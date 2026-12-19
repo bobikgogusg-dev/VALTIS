@@ -1,0 +1,173 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+
+  <Package Name="VALTIS 1.1"
+           Manufacturer="VALTIS Open Source Project"
+           Version="$(var.AppVersion).0"
+           UpgradeCode="8C9B742E-5A3D-4F18-9A14-4F7C51B20E91"
+           Scope="perMachine"
+           Language="1049"
+           Codepage="1251"
+           InstallerVersion="500"
+           Compressed="yes">
+
+    <SummaryInformation Description="VALTIS VPN Client Windows Installer (sing-box + Xray-core + Wintun TUN)"
+                        Manufacturer="VALTIS Open Source Project" />
+
+    <MajorUpgrade Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="Более новая версия VALTIS уже установлена на этом компьютере."
+                  AllowSameVersionUpgrades="yes" />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <!-- Multi-resolution studio icon (256/64/48/32/24/16) for Add/Remove Programs and Shortcuts -->
+    <Icon Id="ValtisAppIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="ValtisAppIcon.ico" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/bobikgogusg-dev/VALTIS" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/bobikgogusg-dev/VALTIS" />
+
+    <!-- Branded WiX UI with ALWAYS-available directory browser (WixUI_InstallDir) -->
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtfPath)" />
+    <WixVariable Id="WixUIBannerBmp" Value="$(var.BannerBmpPath)" />
+    <WixVariable Id="WixUIDialogBmp" Value="$(var.DialogBmpPath)" />
+
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+
+    <StandardDirectory Id="$(var.ProgramFilesFolderId)">
+      <Directory Id="INSTALLFOLDER" Name="VALTIS">
+        <Directory Id="CoreFolder" Name="core" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppProgramMenuFolder" Name="VALTIS" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
+
+    <Feature Id="MainApplication"
+             Title="VALTIS 1.1 VPN Client"
+             Description="Основное приложение VALTIS, Wintun TUN драйвер, ядро Xray-core (XHTTP/ML-KEM-768) и системная служба ValtisNext TUN."
+             Level="1">
+      <ComponentRef Id="ValtisMainExecutable" />
+      <ComponentRef Id="ValtisWintunDll" />
+      <ComponentRef Id="ValtisXrayCore" />
+      <ComponentRef Id="ValtisLegalDocs" />
+      <ComponentRef Id="ValtisShortcuts" />
+      <ComponentRef Id="ValtisUriHandlers" />
+    </Feature>
+
+    <ComponentGroup Id="ProductComponents">
+      <Component Id="ValtisMainExecutable" Directory="INSTALLFOLDER" Guid="2D5B7F4E-6C11-4A84-9F1A-11B090C3E401">
+        <File Id="ValtisNextExe"
+              Name="ValtisNext.exe"
+              Source="$(var.SourceExe)"
+              KeyPath="yes" />
+
+        <!-- Native Windows SCM registration via msiexec.exe (zero external cmd/powershell or temp scripts) -->
+        <ServiceInstall Id="ValtisTUNServiceInstall"
+                        Name="ValtisNext"
+                        DisplayName="VALTIS TUN &amp; WFP Service"
+                        Description="Provides elevation-free Wintun TUN adapter (valtis-tun0) and WFP kill-switch for VALTIS VPN Client."
+                        Type="ownProcess"
+                        Start="auto"
+                        ErrorControl="normal"
+                        Arguments="--service"
+                        Vital="no" />
+
+        <ServiceControl Id="ValtisTUNServiceControl"
+                        Name="ValtisNext"
+                        Start="install"
+                        Stop="both"
+                        Remove="uninstall"
+                        Wait="yes" />
+      </Component>
+
+      <Component Id="ValtisWintunDll" Directory="INSTALLFOLDER" Guid="2D5B7F4E-6C11-4A84-9F1A-11B090C3E402">
+        <File Id="WintunDll" Name="wintun.dll" Source="$(var.SourceWintun)" KeyPath="yes" />
+      </Component>
+
+      <Component Id="ValtisXrayCore" Directory="CoreFolder" Guid="2D5B7F4E-6C11-4A84-9F1A-11B090C3E403">
+        <File Id="XrayExe" Name="xray.exe" Source="$(var.SourceXray)" KeyPath="yes" />
+      </Component>
+
+      <Component Id="ValtisLegalDocs" Directory="INSTALLFOLDER" Guid="2D5B7F4E-6C11-4A84-9F1A-11B090C3E404">
+        <File Id="LicenseFile" Name="LICENSE" Source="$(var.LicensePath)" KeyPath="yes" />
+        <File Id="NoticeFile" Name="NOTICE" Source="$(var.NoticePath)" />
+      </Component>
+
+      <Component Id="ValtisShortcuts" Directory="INSTALLFOLDER" Guid="2D5B7F4E-6C11-4A84-9F1A-11B090C3E405">
+        <Shortcut Id="DesktopShortcut"
+                  Directory="DesktopFolder"
+                  Name="VALTIS"
+                  Description="VALTIS 1.1 VPN Client"
+                  Target="[INSTALLFOLDER]ValtisNext.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="ValtisAppIcon.ico" />
+
+        <Shortcut Id="StartMenuShortcut"
+                  Directory="AppProgramMenuFolder"
+                  Name="VALTIS"
+                  Description="VALTIS 1.1 VPN Client"
+                  Target="[INSTALLFOLDER]ValtisNext.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="ValtisAppIcon.ico" />
+
+        <RemoveFolder Id="RemoveAppProgramMenuFolder" Directory="AppProgramMenuFolder" On="uninstall" />
+        <RegistryValue Root="HKLM"
+                       Key="Software\VALTIS"
+                       Name="InstalledPath"
+                       Type="string"
+                       Value="[INSTALLFOLDER]"
+                       KeyPath="yes" />
+      </Component>
+
+      <Component Id="ValtisUriHandlers" Directory="INSTALLFOLDER" Guid="2D5B7F4E-6C11-4A84-9F1A-11B090C3E406">
+        <RegistryKey Root="HKLM" Key="Software\Classes\valtis">
+          <RegistryValue Type="string" Value="URL:VALTIS Protocol" KeyPath="yes" />
+          <RegistryValue Name="URL Protocol" Type="string" Value="" />
+          <RegistryKey Key="DefaultIcon">
+            <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]ValtisNext.exe&quot;,0" />
+          </RegistryKey>
+          <RegistryKey Key="shell\open\command">
+            <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]ValtisNext.exe&quot; &quot;%1&quot;" />
+          </RegistryKey>
+        </RegistryKey>
+
+        <RegistryKey Root="HKLM" Key="Software\Classes\vltis-ghost">
+          <RegistryValue Type="string" Value="URL:VALTIS GHOST Protocol" />
+          <RegistryValue Name="URL Protocol" Type="string" Value="" />
+          <RegistryKey Key="DefaultIcon">
+            <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]ValtisNext.exe&quot;,0" />
+          </RegistryKey>
+          <RegistryKey Key="shell\open\command">
+            <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]ValtisNext.exe&quot; &quot;%1&quot;" />
+          </RegistryKey>
+        </RegistryKey>
+
+        <RegistryKey Root="HKLM" Key="Software\Classes\vltis-anchor">
+          <RegistryValue Type="string" Value="URL:VALTIS ANCHOR Protocol" />
+          <RegistryValue Name="URL Protocol" Type="string" Value="" />
+          <RegistryKey Key="DefaultIcon">
+            <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]ValtisNext.exe&quot;,0" />
+          </RegistryKey>
+          <RegistryKey Key="shell\open\command">
+            <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]ValtisNext.exe&quot; &quot;%1&quot;" />
+          </RegistryKey>
+        </RegistryKey>
+
+        <RegistryKey Root="HKLM" Key="Software\Classes\vltis-apex">
+          <RegistryValue Type="string" Value="URL:VALTIS APEX Protocol" />
+          <RegistryValue Name="URL Protocol" Type="string" Value="" />
+          <RegistryKey Key="DefaultIcon">
+            <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]ValtisNext.exe&quot;,0" />
+          </RegistryKey>
+          <RegistryKey Key="shell\open\command">
+            <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]ValtisNext.exe&quot; &quot;%1&quot;" />
+          </RegistryKey>
+        </RegistryKey>
+      </Component>
+    </ComponentGroup>
+
+  </Package>
+</Wix>

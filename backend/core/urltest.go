@@ -1,0 +1,1164 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"strings"
+	"sync"
+	"time"
+
+	box "github.com/sagernet/sing-box"
+	"github.com/sagernet/sing-box/common/urltest"
+	"github.com/sagernet/sing-box/option"
+	sjson "github.com/sagernet/sing/common/json"
+	"golang.org/x/sync/semaphore"
+
+	"valtis-next/backend/probe"
+	"valtis-next/backend/protocols/registry"
+	"valtis-next/backend/tunnel"
+)
+
+const (
+	DefaultURLTestPrimary     = "http://cp.cloudflare.com/generate_204"
+	DefaultURLTestFallback    = "http://www.gstatic.com/generate_204"
+	DefaultURLTestTrace       = "http://1.1.1.1/cdn-cgi/trace"
+	DefaultURLTestIpify       = "http://api.ipify.org"
+	DefaultURLTestTimeout     = 3000 * time.Millisecond
+	DefaultURLTestConcurrency = 8
+	DefaultURLTestProbes      = 3
+	DefaultURLTestRetries     = 2 // Initial attempt + 2 retries = 3 attempts before timeout
+)
+
+type probeEndpoint struct {
+	label string
+	url   string
+}
+
+var defaultURLTestEndpoints = []probeEndpoint{
+	{label: "cloudflare", url: DefaultURLTestPrimary},
+	{label: "gstatic", url: DefaultURLTestFallback},
+	{label: "trace", url: DefaultURLTestTrace},
+	{label: "ipify", url: DefaultURLTestIpify},
+}
+
+// URLTestOptions configures real per-protocol Quick Ping batches.
+type URLTestOptions struct {
+	Concurrency      int
+	Timeout          time.Duration
+	Probes           int                  // Default 3 (median of up to 3 probes + jitter)
+	Retries          int                  // Default 2 (3 attempts total before timeout)
+	ProviderEndpoint string               // Provider remote config ping_endpoint override (highest priority)
+	Seed             int64                // Deterministic seed for native VALTIS handshakes
+	Registry         *registry.Registry   // Optional custom provider protocol registry
+	Cache            *probe.QuickTTLCache // Optional 15s live TTL cache
+	Force            bool                 // Bypass cache when true (manual Test all / Force refresh)
+	DisableHostPace  bool                 // Disable inter-probe same-host pacing in unit tests if needed
+}
+
+func isNativeValtisProtocol(proto string, reg *registry.Registry) bool {
+	p := strings.ToLower(strings.TrimSpace(proto))
+	switch p {
+	case "valtis-ghost", "valtis-anchor", "valtis-apex", "valtis-genup", "genup":
+		return true
+	}
+	if reg != nil {
+		for _, cs := range reg.List() {
+			if strings.EqualFold(cs.Name, p) {
+				b := strings.ToLower(strings.TrimSpace(cs.Base))
+				if b == "valtis-ghost" || b == "valtis-anchor" || b == "valtis-apex" || b == "valtis-genup" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func shortProtocolLabel(proto string) string {
+	switch strings.ToLower(strings.TrimSpace(proto)) {
+	case "valtis-ghost":
+		return "GHOST"
+	case "valtis-anchor":
+		return "ANCHOR"
+	case "valtis-apex":
+		return "APEX"
+	case "valtis-genup", "genup":
+		return "GenUp"
+	case "vless":
+		return "VLESS"
+	case "vmess":
+		return "VMess"
+	case "trojan":
+		return "Trojan"
+	case "shadowsocks", "ss":
+		return "SS"
+	case "hysteria2", "hy2":
+		return "HY2"
+	case "tuic":
+		return "TUIC"
+	case "wireguard":
+		return "WG"
+	case "amneziawg":
+		return "AWG"
+	case "socks", "socks5":
+		return "SOCKS5"
+	case "http", "https":
+		return "HTTP"
+	default:
+		if strings.TrimSpace(proto) == "" {
+			return "PROXY"
+		}
+		return strings.ToUpper(strings.TrimSpace(proto))
+	}
+}
+
+func nativeMethodLabel(proto string) string {
+	switch strings.ToLower(strings.TrimSpace(proto)) {
+	case "valtis-ghost":
+		return "GHOST handshake"
+	case "valtis-anchor":
+		return "ANCHOR Noise_NK"
+	case "valtis-apex":
+		return "APEX ladder"
+	case "valtis-genup", "genup":
+		return "GenUp handshake"
+	default:
+		return shortProtocolLabel(proto) + " handshake"
+	}
+}
+
+func urlTestMethodLabel(proto, providerEndpoint string) string {
+	short := shortProtocolLabel(proto)
+	if strings.TrimSpace(providerEndpoint) != "" {
+		return "Provider URLTest via " + short
+	}
+	return "URLTest via " + short
+}
+
+// shouldUseRealURLTest returns true for native VALTIS protocols (always real handshake, never bare TCP)
+// and for all real WAN VPN profiles that have a sing-box outbound.
+// Non-native loopback direct unit-test targets fall back cleanly to TCP quick ping.
+func shouldUseRealURLTest(p Profile) bool {
+	if isNativeValtisProtocol(p.Protocol, nil) {
+		return true
+	}
+	if p.Outbound == nil {
+		return false
+	}
+	typ, _ := p.Outbound["type"].(string)
+	if typ == "" || typ == "direct" || typ == "block" {
+		return false
+	}
+	return probe.ClassifyHost(p.Address) != probe.HostKindLoopback
+}
+
+// RunRealProxyURLTestBatch tests every real VPN profile end-to-end through its actual sing-box outbound
+// or native VALTIS handshake using bounded concurrency (<=8), 3s timeout, 2x retries, and fallback endpoints.
+func RunRealProxyURLTestBatch(
+	ctx context.Context,
+	profiles []Profile,
+	concurrency int,
+	timeout time.Duration,
+	onResult func(probe.QuickResult),
+) {
+	RunRealProxyURLTestBatchWithOpts(ctx, profiles, URLTestOptions{
+		Concurrency: concurrency,
+		Timeout:     timeout,
+		Probes:      DefaultURLTestProbes,
+		Retries:     DefaultURLTestRetries,
+		Force:       true,
+	}, onResult)
+}
+
+// interleaveByHost reorders profiles round-robin by host:port so distinct servers finish first
+// (<500ms first results) and multi-profile shared bridges (e.g. 54 profiles on one RU bridge IP)
+// are never hammered simultaneously.
+func interleaveByHost(profiles []Profile) []Profile {
+	if len(profiles) <= 2 {
+		return profiles
+	}
+	order := make([]string, 0, len(profiles))
+	buckets := make(map[string][]Profile)
+	for _, p := range profiles {
+		key := strings.ToLower(fmt.Sprintf("%s:%d", strings.TrimSpace(p.Address), p.Port))
+		if _, ok := buckets[key]; !ok {
+			order = append(order, key)
+		}
+		buckets[key] = append(buckets[key], p)
+	}
+	out := make([]Profile, 0, len(profiles))
+	for len(out) < len(profiles) {
+		progressed := false
+		for _, k := range order {
+			b := buckets[k]
+			if len(b) == 0 {
+				continue
+			}
+			out = append(out, b[0])
+			buckets[k] = b[1:]
+			progressed = true
+		}
+		if !progressed {
+			break
+		}
+	}
+	return out
+}
+
+type hostPacer struct {
+	mu           sync.Mutex
+	locks        map[string]chan struct{}
+	lastDone     map[string]time.Time
+	minInterval  time.Duration
+	heavyDelay   time.Duration
+	heavyHosts   map[string]bool
+	deadFailCnt  map[string]int
+	deadHosts    map[string]bool
+}
+
+func newHostPacer(minInterval, heavyDelay time.Duration, heavyHosts map[string]bool) *hostPacer {
+	return &hostPacer{
+		locks:       make(map[string]chan struct{}),
+		lastDone:    make(map[string]time.Time),
+		minInterval: minInterval,
+		heavyDelay:  heavyDelay,
+		heavyHosts:  heavyHosts,
+		deadFailCnt: make(map[string]int),
+		deadHosts:   make(map[string]bool),
+	}
+}
+
+func (hp *hostPacer) isDeadHost(key string) bool {
+	hp.mu.Lock()
+	defer hp.mu.Unlock()
+	return hp.deadHosts[key]
+}
+
+func (hp *hostPacer) recordOutcome(key string, res probe.QuickResult) {
+	hp.mu.Lock()
+	defer hp.mu.Unlock()
+	if res.Status == probe.QuickStatusOK || res.Status == probe.QuickStatusDegraded || res.TCPFallbackOK {
+		hp.deadFailCnt[key] = 0
+		return
+	}
+	if res.ErrorCode == "timeout" || res.ErrorCode == "refused" {
+		hp.deadFailCnt[key]++
+		if hp.deadFailCnt[key] >= 2 {
+			hp.deadHosts[key] = true
+		}
+	}
+}
+
+func (hp *hostPacer) acquire(ctx context.Context, key string) (func(), error) {
+	hp.mu.Lock()
+	ch, ok := hp.locks[key]
+	if !ok {
+		ch = make(chan struct{}, 1)
+		hp.locks[key] = ch
+	}
+	delay := hp.minInterval
+	if hp.heavyHosts[key] && hp.heavyDelay > delay {
+		delay = hp.heavyDelay
+	}
+	hp.mu.Unlock()
+
+	select {
+	case ch <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+
+	if delay > 0 && !hp.isDeadHost(key) {
+		hp.mu.Lock()
+		last := hp.lastDone[key]
+		hp.mu.Unlock()
+		if !last.IsZero() {
+			if wait := delay - time.Since(last); wait > 0 {
+				tm := time.NewTimer(wait)
+				select {
+				case <-tm.C:
+				case <-ctx.Done():
+					tm.Stop()
+					<-ch
+					return nil, ctx.Err()
+				}
+			}
+		}
+	}
+
+	return func() {
+		hp.mu.Lock()
+		hp.lastDone[key] = time.Now()
+		hp.mu.Unlock()
+		<-ch
+	}, nil
+}
+
+// canonicalRouteKey builds a network-route fingerprint that collapses sibling profiles differing only
+// by client-side uTLS fingerprint (firefox/chrome) or packet fragmentation while keeping distinct
+// servers, ports, UUIDs, SNIs, Reality keys, and transports strictly separate.
+func canonicalRouteKey(p Profile) string {
+	ob := p.Outbound
+	if ob == nil {
+		return p.ID
+	}
+	strVal := func(m map[string]any, k string) string {
+		if m == nil {
+			return ""
+		}
+		v, _ := m[k].(string)
+		return strings.TrimSpace(v)
+	}
+	cred := strVal(ob, "uuid")
+	if cred == "" {
+		cred = strVal(ob, "password")
+	}
+	flow := strVal(ob, "flow")
+	tlsMap, _ := ob["tls"].(map[string]any)
+	sni := strVal(tlsMap, "server_name")
+	realityMap, _ := tlsMap["reality"].(map[string]any)
+	pbk := strVal(realityMap, "public_key")
+	sid := strVal(realityMap, "short_id")
+	trMap, _ := ob["transport"].(map[string]any)
+	trType := strVal(trMap, "type")
+	trPath := strVal(trMap, "path")
+	trSvc := strVal(trMap, "service_name")
+	return strings.ToLower(fmt.Sprintf("%s|%s:%d|%s|%s|%s|%s|%s|%s|%s|%s",
+		strings.TrimSpace(p.Protocol), strings.TrimSpace(p.Address), p.Port,
+		cred, flow, sni, pbk, sid, trType, trPath, trSvc))
+}
+
+// RunRealProxyURLTestBatchWithOpts runs per-protocol Quick Ping across all given profiles with:
+//   - Bounded global concurrency (<= 8) + per-host pacing (max 1 active probe per host:port)
+//   - Round-robin interleaving across hosts so distinct servers stream results in < 500ms
+//   - 3s timeout + 2x retry (3 attempts) + 4-endpoint fallback chain (provider -> cloudflare -> gstatic -> trace -> ipify)
+//   - Explicit DNS (local + 1.1.1.1 + 8.8.8.8) & explicit outbound tag verification (never direct)
+//   - Active external TUN detection (e.g. happ-xray) & full logging to %TEMP%/valtis-probe.log
+func RunRealProxyURLTestBatchWithOpts(
+	ctx context.Context,
+	profiles []Profile,
+	opts URLTestOptions,
+	onResult func(probe.QuickResult),
+) {
+	if len(profiles) == 0 || onResult == nil {
+		return
+	}
+	if opts.Concurrency <= 0 {
+		opts.Concurrency = DefaultURLTestConcurrency
+	}
+	if opts.Concurrency > probe.MaxQuickConcurrency {
+		opts.Concurrency = probe.MaxQuickConcurrency
+	}
+	if opts.Timeout <= 0 {
+		opts.Timeout = DefaultURLTestTimeout
+	}
+	if opts.Probes <= 0 {
+		opts.Probes = DefaultURLTestProbes
+	}
+	if opts.Retries <= 0 {
+		opts.Retries = DefaultURLTestRetries
+	}
+	if opts.Force && opts.Cache != nil {
+		opts.Cache.Clear()
+	}
+
+	activeTUNs := tunnel.DetectActiveExternalTUNAdapters()
+	tunActive := len(activeTUNs) > 0
+	if tunActive {
+		probe.LogDebug("[quick] active_tun=%v concurrent_probes=%d timeout=%s total=%d",
+			activeTUNs, opts.Concurrency, opts.Timeout, len(profiles))
+	} else {
+		probe.LogDebug("[quick] active_tun=none concurrent_probes=%d timeout=%s total=%d",
+			opts.Concurrency, opts.Timeout, len(profiles))
+	}
+
+	ordered := interleaveByHost(profiles)
+	var nativeProfs []Profile
+	var xrayProfs []Profile
+	var singBoxProfs []Profile
+
+	for _, p := range ordered {
+		if !opts.Force && opts.Cache != nil {
+			if cached, ok := opts.Cache.Get(p.ID); ok {
+				cached.TUNActive = tunActive
+				probe.LogDebug("[quick] loc=%s target=%s:%d final median=%dms jitter=%dms endpoint=%s outbound=%s cache=cached source=url",
+					p.Name, p.Address, p.Port, cached.LatencyMs, cached.JitterMs, cached.EndpointLabel, cached.OutboundUsed)
+				onResult(cached)
+				continue
+			}
+		}
+		if isNativeValtisProtocol(p.Protocol, opts.Registry) {
+			nativeProfs = append(nativeProfs, p)
+		} else if RequiresXrayCore(p) {
+			xrayProfs = append(xrayProfs, p)
+		} else {
+			singBoxProfs = append(singBoxProfs, p)
+		}
+	}
+
+	sem := semaphore.NewWeighted(int64(opts.Concurrency))
+	var wg sync.WaitGroup
+
+	// 1. Native VALTIS protocols (GHOST / ANCHOR / APEX / GenUp): real protocol handshake (median of 3)
+	for _, p := range nativeProfs {
+		if ctx.Err() != nil {
+			onResult(makeURLTestCancelledResult(p, nativeMethodLabel(p.Protocol)))
+			continue
+		}
+		if err := sem.Acquire(ctx, 1); err != nil {
+			onResult(makeURLTestCancelledResult(p, nativeMethodLabel(p.Protocol)))
+			continue
+		}
+		wg.Add(1)
+		go func(prof Profile) {
+			defer wg.Done()
+			defer sem.Release(1)
+			res := runNativeProtocolQuickPing(ctx, prof, opts, tunActive)
+			if opts.Cache != nil && res.Status != probe.QuickStatusUnknown {
+				opts.Cache.Set(prof.ID, res)
+			}
+			onResult(res)
+		}(p)
+	}
+
+	// 1b. Dual-Core Xray profiles (XHTTP / SplitHTTP / ML-KEM-768): real end-to-end URLTest via bundled xray.exe
+	if len(xrayProfs) > 0 {
+		xrayConc := 3
+		if opts.Concurrency < xrayConc {
+			xrayConc = opts.Concurrency
+		}
+		xraySem := semaphore.NewWeighted(int64(xrayConc))
+		for _, p := range xrayProfs {
+			if ctx.Err() != nil {
+				onResult(makeURLTestCancelledResult(p, "URLTest via Xray · XHTTP"))
+				continue
+			}
+			if err := sem.Acquire(ctx, 1); err != nil {
+				onResult(makeURLTestCancelledResult(p, "URLTest via Xray · XHTTP"))
+				continue
+			}
+			if err := xraySem.Acquire(ctx, 1); err != nil {
+				sem.Release(1)
+				onResult(makeURLTestCancelledResult(p, "URLTest via Xray · XHTTP"))
+				continue
+			}
+			wg.Add(1)
+			go func(prof Profile) {
+				defer wg.Done()
+				defer xraySem.Release(1)
+				defer sem.Release(1)
+				res := runXrayQuickPing(ctx, prof, opts, tunActive)
+				if opts.Cache != nil && res.Status != probe.QuickStatusUnknown {
+					opts.Cache.Set(prof.ID, res)
+				}
+				onResult(res)
+			}(p)
+		}
+	}
+
+	// 2. Standard sing-box protocols: shared headless sing-box instance + per-host pacing + 3s retry + endpoint fallback
+	if len(singBoxProfs) > 0 {
+		runSingBoxURLTestGroup(ctx, singBoxProfs, opts, tunActive, sem, &wg, onResult)
+	}
+
+	wg.Wait()
+}
+
+func runXrayQuickPing(ctx context.Context, p Profile, opts URLTestOptions, tunActive bool) probe.QuickResult {
+	label := "URLTest via Xray · XHTTP"
+	hostKind := probe.ClassifyHost(p.Address)
+	ms, epLabel, err := ProbeXrayProfile(ctx, p, opts.Timeout)
+	if err == nil && ms > 0 {
+		st := probe.QuickStatusOK
+		if ms >= probe.SlowLatencyThresholdMs {
+			st = probe.QuickStatusDegraded
+		}
+		probe.LogDebug("[quick-xray] loc=%s target=%s:%d latency=%dms endpoint=%s status=ok",
+			p.Name, p.Address, p.Port, ms, epLabel)
+		return probe.QuickResult{
+			LocationID:    p.ID,
+			Name:          p.Name,
+			Protocol:      p.Protocol,
+			Target:        p.Address,
+			Method:        probe.LayerProtocol,
+			MethodLabel:   label,
+			EndpointLabel: epLabel,
+			OutboundUsed:  "xray-sidecar",
+			TUNActive:     tunActive,
+			Slow:          ms >= probe.SlowLatencyThresholdMs,
+			LatencyMs:     ms,
+			RawProbes:     []int{ms},
+			Status:        st,
+			HostKind:      hostKind,
+			CacheSource:   probe.CacheSourceLive,
+			Timestamp:     time.Now(),
+		}
+	}
+	if ctx.Err() != nil {
+		return makeURLTestCancelledResult(p, label)
+	}
+	// Check raw TCP reachability for honest degraded diagnostics (TCP OK vs dead server)
+	tcpOK := false
+	if p.Address != "" && p.Port > 0 {
+		if c, derr := net.DialTimeout("tcp", net.JoinHostPort(p.Address, fmt.Sprintf("%d", p.Port)), 1200*time.Millisecond); derr == nil {
+			_ = c.Close()
+			tcpOK = true
+		}
+	}
+	errCode := "timeout"
+	if err != nil && strings.Contains(strings.ToLower(err.Error()), "xray.exe") {
+		errCode = "xray_missing"
+	}
+	res := makeURLTestErrorResult(p, label, errCode)
+	res.TUNActive = tunActive
+	res.TCPFallbackOK = tcpOK
+	if tcpOK {
+		res.Status = probe.QuickStatusDegraded
+	}
+	probe.LogDebug("[quick-xray] loc=%s target=%s:%d err=%v tcp_ok=%v", p.Name, p.Address, p.Port, err, tcpOK)
+	return res
+}
+
+func runNativeProtocolQuickPing(ctx context.Context, p Profile, opts URLTestOptions, tunActive bool) probe.QuickResult {
+	label := nativeMethodLabel(p.Protocol)
+	spec := profileToProbeTarget(p, opts.Registry)
+	hostKind := probe.ClassifyHost(p.Address)
+	samples := make([]int, 0, opts.Probes)
+	var lastErrCode string
+	var lastDetail string
+	maxAttempts := opts.Retries + 1
+	if maxAttempts < opts.Probes {
+		maxAttempts = opts.Probes
+	}
+
+	for attempt := 0; attempt < maxAttempts && len(samples) < opts.Probes; attempt++ {
+		if ctx.Err() != nil {
+			return makeURLTestCancelledResult(p, label)
+		}
+		lr := probe.RunProtocolHandshake(ctx, spec, opts.Timeout, opts.Seed+int64(attempt))
+		if ctx.Err() != nil {
+			return makeURLTestCancelledResult(p, label)
+		}
+		if !lr.Success {
+			lastErrCode = lr.ErrorCode
+			if lastErrCode == "" {
+				lastErrCode = "protocol_fail"
+			}
+			probe.LogDebug("[quick] loc=%s target=%s:%d timeout=%s attempt=%d/%d result=-1 status=%s",
+				p.Name, p.Address, p.Port, opts.Timeout, attempt+1, maxAttempts, lastErrCode)
+			// Hard refused/reset errors don't benefit from 3x retries; transient timeouts retry cleanly
+			if lastErrCode == "connection_refused" {
+				break
+			}
+			continue
+		}
+		ms := lr.LatencyMs
+		if ms < 1 {
+			ms = 1
+		}
+		samples = append(samples, ms)
+		if lr.Detail != "" {
+			lastDetail = lr.Detail
+		}
+		probe.LogDebug("[quick] loc=%s target=%s:%d timeout=%s attempt=%d/%d result=%dms status=ok",
+			p.Name, p.Address, p.Port, opts.Timeout, attempt+1, maxAttempts, ms)
+	}
+
+	if len(samples) == 0 {
+		tcpOK := false
+		if hostKind == probe.HostKindWAN {
+			tcpOK, _ = probe.CheckDirectTCPReachable(ctx, p.Address, p.Port, spec.SNI, 1500*time.Millisecond)
+		}
+		probe.LogDebug("[quick] loc=%s final median=-1 jitter=0 tcp_fallback=%v cache=live source=native status=timeout err=%s",
+			p.Name, tcpOK, lastErrCode)
+		return probe.QuickResult{
+			LocationID:    p.ID,
+			Name:          p.Name,
+			Protocol:      p.Protocol,
+			Target:        p.Address,
+			Method:        probe.LayerProtocol,
+			MethodLabel:   label,
+			EndpointLabel: "native",
+			OutboundUsed:  p.Protocol,
+			TUNActive:     tunActive,
+			TCPFallbackOK: tcpOK,
+			LatencyMs:     -1,
+			Status:        probe.QuickStatusTimeout,
+			HostKind:      hostKind,
+			CacheSource:   probe.CacheSourceLive,
+			ErrorCode:     lastErrCode,
+			Timestamp:     time.Now(),
+		}
+	}
+
+	med := probe.MedianInt(samples)
+	jit := probe.StdevInt(samples)
+	if med < 1 {
+		med = 1
+	}
+	st := probe.QuickStatusOK
+	if med > probe.DegradedLatencyMs {
+		st = probe.QuickStatusDegraded
+	}
+	methodLabel := label
+	if strings.EqualFold(p.Protocol, "valtis-apex") && strings.HasPrefix(lastDetail, "step ") {
+		methodLabel = "APEX " + lastDetail
+	}
+	probe.LogDebug("[quick] loc=%s final median=%dms jitter=%dms cache=live source=native", p.Name, med, jit)
+
+	return probe.QuickResult{
+		LocationID:    p.ID,
+		Name:          p.Name,
+		Protocol:      p.Protocol,
+		Target:        p.Address,
+		Method:        probe.LayerProtocol,
+		MethodLabel:   methodLabel,
+		EndpointLabel: "native",
+		OutboundUsed:  p.Protocol,
+		TUNActive:     tunActive,
+		Slow:          med >= probe.SlowLatencyThresholdMs,
+		LatencyMs:     med,
+		JitterMs:      jit,
+		RawProbes:     samples,
+		Status:        st,
+		HostKind:      hostKind,
+		CacheSource:   probe.CacheSourceLive,
+		Timestamp:     time.Now(),
+	}
+}
+
+func runSingBoxURLTestGroup(
+	ctx context.Context,
+	profiles []Profile,
+	opts URLTestOptions,
+	tunActive bool,
+	sem *semaphore.Weighted,
+	wg *sync.WaitGroup,
+	onResult func(probe.QuickResult),
+) {
+	bctx := BuildCoreContext(ctx)
+
+	type routeGroup struct {
+		rep      Profile
+		tag      string
+		siblings []Profile
+	}
+
+	validOutbounds := make([]map[string]any, 0, len(profiles)+1)
+	validEndpoints := make([]map[string]any, 0)
+	groups := make([]*routeGroup, 0, len(profiles))
+	groupByRoute := make(map[string]*routeGroup, len(profiles))
+	hostUniqueRoutes := make(map[string]int, len(profiles))
+
+	for i, p := range profiles {
+		label := urlTestMethodLabel(p.Protocol, opts.ProviderEndpoint)
+		if p.Outbound == nil {
+			onResult(makeURLTestErrorResult(p, label, "config_invalid"))
+			continue
+		}
+		ob := cloneMap(p.Outbound)
+		tag := fmt.Sprintf("ut-%d", i)
+		ob["tag"] = tag
+		isWG := strings.EqualFold(fmt.Sprintf("%v", ob["type"]), "wireguard")
+		if isWG {
+			ob = normalizeWireGuardEndpoint(ob, tag)
+		}
+		rawOb, err := json.Marshal(ob)
+		if err != nil {
+			onResult(makeURLTestErrorResult(p, label, "config_invalid"))
+			continue
+		}
+		if isWG {
+			if _, uerr := sjson.UnmarshalExtendedContext[option.Endpoint](bctx, rawOb); uerr != nil {
+				onResult(makeURLTestErrorResult(p, label, "config_invalid"))
+				continue
+			}
+		} else {
+			if _, uerr := sjson.UnmarshalExtendedContext[option.Outbound](bctx, rawOb); uerr != nil {
+				onResult(makeURLTestErrorResult(p, label, "config_invalid"))
+				continue
+			}
+		}
+
+		// In multi-profile batches, collapse profiles with identical tunnel route (same host/port/uuid/sni/pbk/sid/transport)
+		// so shared bridges are not flooded 4x with redundant Firefox/Chrome/fragment probes.
+		if len(profiles) > 1 {
+			rk := canonicalRouteKey(p)
+			if existing, ok := groupByRoute[rk]; ok {
+				existing.siblings = append(existing.siblings, p)
+				continue
+			}
+			grp := &routeGroup{rep: p, tag: tag}
+			groupByRoute[rk] = grp
+			groups = append(groups, grp)
+		} else {
+			groups = append(groups, &routeGroup{rep: p, tag: tag})
+		}
+
+		if isWG {
+			validEndpoints = append(validEndpoints, ob)
+		} else {
+			validOutbounds = append(validOutbounds, ob)
+		}
+		hk := strings.ToLower(fmt.Sprintf("%s:%d", strings.TrimSpace(p.Address), p.Port))
+		hostUniqueRoutes[hk]++
+	}
+
+	if len(groups) == 0 {
+		return
+	}
+
+	emitGroup := func(grp *routeGroup, res probe.QuickResult) {
+		if opts.Cache != nil && res.Status != probe.QuickStatusUnknown {
+			opts.Cache.Set(grp.rep.ID, res)
+		}
+		onResult(res)
+		for _, sib := range grp.siblings {
+			cp := res
+			cp.LocationID = sib.ID
+			cp.Name = sib.Name
+			cp.Protocol = sib.Protocol
+			cp.MethodLabel = urlTestMethodLabel(sib.Protocol, opts.ProviderEndpoint)
+			if opts.Cache != nil && cp.Status != probe.QuickStatusUnknown {
+				opts.Cache.Set(sib.ID, cp)
+			}
+			onResult(cp)
+		}
+	}
+
+	validOutbounds = append(validOutbounds, map[string]any{
+		"type": "direct",
+		"tag":  "direct",
+	})
+
+	// Explicit DNS servers (local + UDP 1.1.1.1 + 8.8.8.8 fallback via direct) so probe never fails
+	// due to empty DNS configuration; Experimental.CacheFile intentionally omitted (zero cache.db lock contention).
+	doc := map[string]any{
+		"log": map[string]any{
+			"level": "error",
+		},
+		"dns": map[string]any{
+			"servers": []map[string]any{
+				{"type": "local", "tag": "dns-local"},
+				{"type": "udp", "tag": "dns-cf", "server": "1.1.1.1"},
+				{"type": "udp", "tag": "dns-google", "server": "8.8.8.8"},
+			},
+			"final": "dns-local",
+		},
+		"inbounds":  []map[string]any{},
+		"outbounds": validOutbounds,
+		"route": map[string]any{
+			"final":                   "direct",
+			"auto_detect_interface":   true,
+			"default_domain_resolver": "dns-local",
+		},
+	}
+	if len(validEndpoints) > 0 {
+		doc["endpoints"] = validEndpoints
+	}
+
+	rawDoc, err := json.Marshal(doc)
+	if err != nil {
+		for _, grp := range groups {
+			emitGroup(grp, makeURLTestErrorResult(grp.rep, urlTestMethodLabel(grp.rep.Protocol, opts.ProviderEndpoint), "batch_marshal_error"))
+		}
+		return
+	}
+
+	runCtx, cancelBox := context.WithCancel(BuildCoreContext(context.Background()))
+	defer cancelBox()
+
+	boxOpts, err := sjson.UnmarshalExtendedContext[option.Options](runCtx, rawDoc)
+	if err != nil {
+		for _, grp := range groups {
+			emitGroup(grp, makeURLTestErrorResult(grp.rep, urlTestMethodLabel(grp.rep.Protocol, opts.ProviderEndpoint), "batch_parse_error"))
+		}
+		return
+	}
+	// Guarantee zero shared ./cache.db lock file usage in headless probe instances
+	boxOpts.Experimental = nil
+
+	inst, err := box.New(box.Options{
+		Context: runCtx,
+		Options: boxOpts,
+	})
+	if err != nil {
+		probe.LogDebug("[quick] core_init_error err=%v", err)
+		for _, grp := range groups {
+			emitGroup(grp, makeURLTestErrorResult(grp.rep, urlTestMethodLabel(grp.rep.Protocol, opts.ProviderEndpoint), "core_init_error"))
+		}
+		return
+	}
+	if err := inst.Start(); err != nil {
+		probe.LogDebug("[quick] core_start_error err=%v", err)
+		_ = inst.Close()
+		for _, grp := range groups {
+			emitGroup(grp, makeURLTestErrorResult(grp.rep, urlTestMethodLabel(grp.rep.Protocol, opts.ProviderEndpoint), "core_start_error"))
+		}
+		return
+	}
+
+	// Pre-flight DNS check for cp.cloudflare.com (fast, 1.5s) to detect local DNS outage explicitly.
+	dnsCheckCtx, dnsCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	_, dnsLookupErr := net.DefaultResolver.LookupHost(dnsCheckCtx, "cp.cloudflare.com")
+	dnsCancel()
+	if dnsLookupErr != nil && ctx.Err() == nil {
+		probe.LogDebug("[quick] dns_preflight host=cp.cloudflare.com status=dns_fail err=%v (falling back to IP trace endpoint when needed)", dnsLookupErr)
+	}
+
+	heavyHosts := make(map[string]bool)
+	for hk, cnt := range hostUniqueRoutes {
+		if cnt >= 5 {
+			heavyHosts[hk] = true
+		}
+	}
+	paceDelay := 180 * time.Millisecond
+	heavyDelay := 1250 * time.Millisecond
+	if opts.DisableHostPace {
+		paceDelay = 0
+		heavyDelay = 0
+	}
+	pacer := newHostPacer(paceDelay, heavyDelay, heavyHosts)
+
+	var groupWG sync.WaitGroup
+	for _, grp := range groups {
+		label := urlTestMethodLabel(grp.rep.Protocol, opts.ProviderEndpoint)
+		if ctx.Err() != nil {
+			emitGroup(grp, makeURLTestCancelledResult(grp.rep, label))
+			continue
+		}
+		if err := sem.Acquire(ctx, 1); err != nil {
+			emitGroup(grp, makeURLTestCancelledResult(grp.rep, label))
+			continue
+		}
+		wg.Add(1)
+		groupWG.Add(1)
+		go func(item *routeGroup) {
+			defer wg.Done()
+			defer groupWG.Done()
+			defer sem.Release(1)
+
+			hostKey := strings.ToLower(fmt.Sprintf("%s:%d", strings.TrimSpace(item.rep.Address), item.rep.Port))
+			uniqueOnHost := hostUniqueRoutes[hostKey]
+			isSharedHost := uniqueOnHost > 1 && !opts.DisableHostPace
+			isHeavyHost := uniqueOnHost >= 5 && !opts.DisableHostPace
+
+			var releaseHost func()
+			if isSharedHost {
+				var perr error
+				releaseHost, perr = pacer.acquire(ctx, hostKey)
+				if perr != nil {
+					emitGroup(item, makeURLTestCancelledResult(item.rep, urlTestMethodLabel(item.rep.Protocol, opts.ProviderEndpoint)))
+					return
+				}
+			}
+
+			var res probe.QuickResult
+			if isSharedHost && pacer.isDeadHost(hostKey) {
+				// Host already verified unreachable (2 consecutive full 3-attempt timeouts + TCP unreachable)
+				probe.LogDebug("[quick] loc=%s target=%s:%d host_circuit_open=true status=timeout",
+					item.rep.Name, item.rep.Address, item.rep.Port)
+				res = probe.QuickResult{
+					LocationID:    item.rep.ID,
+					Name:          item.rep.Name,
+					Protocol:      item.rep.Protocol,
+					Target:        item.rep.Address,
+					Method:        probe.LayerProtocol,
+					MethodLabel:   urlTestMethodLabel(item.rep.Protocol, opts.ProviderEndpoint),
+					EndpointLabel: buildEndpointChain(opts.ProviderEndpoint)[0].label,
+					OutboundUsed:  item.tag,
+					TUNActive:     tunActive,
+					TCPFallbackOK: false,
+					LatencyMs:     -1,
+					Status:        probe.QuickStatusTimeout,
+					HostKind:      probe.ClassifyHost(item.rep.Address),
+					CacheSource:   probe.CacheSourceLive,
+					ErrorCode:     "timeout",
+					Timestamp:     time.Now(),
+				}
+			} else {
+				res = runOneOutboundURLTest(ctx, inst, item.rep, item.tag, opts, tunActive, isSharedHost, isHeavyHost)
+				if isSharedHost {
+					pacer.recordOutcome(hostKey, res)
+				}
+			}
+			if releaseHost != nil {
+				releaseHost()
+			}
+			emitGroup(item, res)
+		}(grp)
+	}
+	groupWG.Wait()
+	cancelBox()
+	closeDone := make(chan struct{})
+	go func() {
+		_ = inst.Close()
+		close(closeDone)
+	}()
+	select {
+	case <-closeDone:
+	case <-time.After(2 * time.Second):
+	}
+}
+
+func buildEndpointChain(providerEP string) []probeEndpoint {
+	trimmed := strings.TrimSpace(providerEP)
+	if trimmed != "" {
+		// Provider ping_endpoint takes strict top priority, followed by standard fallback chain
+		out := make([]probeEndpoint, 0, 1+len(defaultURLTestEndpoints))
+		out = append(out, probeEndpoint{label: "provider", url: trimmed})
+		out = append(out, defaultURLTestEndpoints...)
+		return out
+	}
+	return defaultURLTestEndpoints
+}
+
+func extractProfileSNI(p Profile) string {
+	if p.Outbound != nil {
+		if t, ok := p.Outbound["tls"].(map[string]any); ok {
+			if sn, ok := t["server_name"].(string); ok && sn != "" {
+				return sn
+			}
+		}
+	}
+	return p.Address
+}
+
+func runOneOutboundURLTest(
+	ctx context.Context,
+	inst *box.Box,
+	p Profile,
+	tag string,
+	opts URLTestOptions,
+	tunActive bool,
+	isSharedHost bool,
+	isHeavyHost bool,
+) probe.QuickResult {
+	providerEP := strings.TrimSpace(opts.ProviderEndpoint)
+	label := urlTestMethodLabel(p.Protocol, providerEP)
+
+	if ctx.Err() != nil {
+		return makeURLTestCancelledResult(p, label)
+	}
+	// Strictly resolve profile outbound tag (NEVER "direct"!)
+	if tag == "" || tag == "direct" {
+		return makeURLTestErrorResult(p, label, "invalid_outbound_tag")
+	}
+	ob, ok := inst.Outbound().Outbound(tag)
+	if !ok || ob == nil {
+		return makeURLTestErrorResult(p, label, "outbound_missing")
+	}
+
+	chain := buildEndpointChain(providerEP)
+	targetProbes := opts.Probes
+	if targetProbes < 1 {
+		targetProbes = DefaultURLTestProbes
+	}
+	// On heavily multiplexed shared bridges (e.g. 14 distinct exit UUIDs on one RU bridge IP),
+	// 1 clean probe per route stays strictly beneath bridge conn/sec rate limits.
+	if isHeavyHost {
+		targetProbes = 1
+	} else if isSharedHost && targetProbes > 2 {
+		targetProbes = 2
+	}
+	maxInitialAttempts := opts.Retries + 1
+	if maxInitialAttempts < 1 {
+		maxInitialAttempts = 3
+	}
+
+	samples := make([]int, 0, targetProbes)
+	var winningEP probeEndpoint
+	var lastErr error
+	var lastErrCode string
+
+	// Phase 1: Establish first successful probe with up to 3 attempts (initial + 2 retries),
+	// rotating through the fallback endpoint chain on each retry with a FRESH timeout context!
+	for attempt := 0; attempt < maxInitialAttempts; attempt++ {
+		if ctx.Err() != nil {
+			return makeURLTestCancelledResult(p, label)
+		}
+		ep := chain[attempt%len(chain)]
+		pCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
+		delay, err := urltest.URLTest(pCtx, ep.url, ob)
+		cancel()
+
+		if ctx.Err() != nil {
+			return makeURLTestCancelledResult(p, label)
+		}
+		if err == nil {
+			ms := int(delay)
+			if ms < 1 {
+				ms = 1
+			}
+			samples = append(samples, ms)
+			winningEP = ep
+			probe.LogDebug("[quick] loc=%s target=%s:%d timeout=%s attempt=%d/%d endpoint=%s outbound=%s conc=%d result=%dms status=ok",
+				p.Name, p.Address, p.Port, opts.Timeout, attempt+1, maxInitialAttempts, ep.label, tag, opts.Concurrency, ms)
+			break
+		}
+
+		lastErr = err
+		lastErrCode = classifyURLTestError(err)
+		probe.LogDebug("[quick] loc=%s target=%s:%d timeout=%s attempt=%d/%d endpoint=%s outbound=%s conc=%d result=timeout status=%s err=%v",
+			p.Name, p.Address, p.Port, opts.Timeout, attempt+1, maxInitialAttempts, ep.label, tag, opts.Concurrency, lastErrCode, err)
+
+		// Hard protocol/transport mismatch (e.g. unsupported xhttp/mlkem768 or refused) won't succeed on another HTTP URL
+		if lastErrCode == "refused" || lastErrCode == "tls_handshake_fail" || lastErrCode == "unsupported_transport" {
+			break
+		}
+	}
+
+	// Phase 2: Once winning endpoint responded, collect remaining probes (up to targetProbes) for stable median + jitter.
+	// If any extra probe times out, median is strictly computed over the successful samples (never fake timeout!).
+	for i := len(samples); i < targetProbes && len(samples) > 0; i++ {
+		if ctx.Err() != nil {
+			return makeURLTestCancelledResult(p, label)
+		}
+		pCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
+		delay, err := urltest.URLTest(pCtx, winningEP.url, ob)
+		cancel()
+		if ctx.Err() != nil {
+			return makeURLTestCancelledResult(p, label)
+		}
+		if err != nil {
+			probe.LogDebug("[quick] loc=%s target=%s:%d probe=%d/%d endpoint=%s outbound=%s result=timeout status=%s",
+				p.Name, p.Address, p.Port, i+1, targetProbes, winningEP.label, tag, classifyURLTestError(err))
+			continue
+		}
+		ms := int(delay)
+		if ms < 1 {
+			ms = 1
+		}
+		samples = append(samples, ms)
+	}
+
+	if len(samples) == 0 {
+		code := lastErrCode
+		if code == "" {
+			code = classifyURLTestError(lastErr)
+		}
+		status := probe.QuickStatusTimeout
+		if code == "dns_fail" || code == "config_invalid" {
+			status = probe.QuickStatusError
+		}
+		// P2 Fix 8: Check physical-NIC TCP/TLS reachability so reachable hosts whose proxy protocol timed out
+		// are classified as degraded ("TCP OK, URLTest timeout") instead of dead!
+		tcpOK := false
+		if ctx.Err() == nil && probe.ClassifyHost(p.Address) == probe.HostKindWAN {
+			tcpOK, _ = probe.CheckDirectTCPReachable(ctx, p.Address, p.Port, extractProfileSNI(p), 1500*time.Millisecond)
+		}
+		probe.LogDebug("[quick] loc=%s final median=-1 jitter=0 outbound=%s tcp_fallback=%v cache=live source=url status=%s err=%s",
+			p.Name, tag, tcpOK, status, code)
+		return probe.QuickResult{
+			LocationID:    p.ID,
+			Name:          p.Name,
+			Protocol:      p.Protocol,
+			Target:        p.Address,
+			Method:        probe.LayerProtocol,
+			MethodLabel:   label,
+			EndpointLabel: chain[0].label,
+			OutboundUsed:  tag,
+			TUNActive:     tunActive,
+			TCPFallbackOK: tcpOK,
+			LatencyMs:     -1,
+			Status:        status,
+			HostKind:      probe.ClassifyHost(p.Address),
+			CacheSource:   probe.CacheSourceLive,
+			ErrorCode:     code,
+			Timestamp:     time.Now(),
+		}
+	}
+
+	med := probe.MedianInt(samples)
+	jit := probe.StdevInt(samples)
+	if med < 1 {
+		med = 1
+	}
+	status := probe.QuickStatusOK
+	if med > probe.DegradedLatencyMs {
+		status = probe.QuickStatusDegraded
+	}
+	probe.LogDebug("[quick] loc=%s final median=%dms jitter=%dms endpoint=%s outbound=%s cache=live source=url",
+		p.Name, med, jit, winningEP.label, tag)
+
+	return probe.QuickResult{
+		LocationID:    p.ID,
+		Name:          p.Name,
+		Protocol:      p.Protocol,
+		Target:        p.Address,
+		Method:        probe.LayerProtocol,
+		MethodLabel:   label,
+		EndpointLabel: winningEP.label,
+		OutboundUsed:  tag,
+		TUNActive:     tunActive,
+		Slow:          med >= probe.SlowLatencyThresholdMs,
+		LatencyMs:     med,
+		JitterMs:      jit,
+		RawProbes:     samples,
+		Status:        status,
+		HostKind:      probe.ClassifyHost(p.Address),
+		CacheSource:   probe.CacheSourceLive,
+		Timestamp:     time.Now(),
+	}
+}
+
+func makeURLTestErrorResult(p Profile, label, code string) probe.QuickResult {
+	return probe.QuickResult{
+		LocationID:  p.ID,
+		Name:        p.Name,
+		Protocol:    p.Protocol,
+		Target:      p.Address,
+		Method:      probe.LayerProtocol,
+		MethodLabel: label,
+		LatencyMs:   -1,
+		Status:      probe.QuickStatusError,
+		HostKind:    probe.ClassifyHost(p.Address),
+		CacheSource: probe.CacheSourceLive,
+		ErrorCode:   code,
+		Timestamp:   time.Now(),
+	}
+}
+
+func makeURLTestCancelledResult(p Profile, label string) probe.QuickResult {
+	return probe.QuickResult{
+		LocationID:  p.ID,
+		Name:        p.Name,
+		Protocol:    p.Protocol,
+		Target:      p.Address,
+		Method:      probe.LayerProtocol,
+		MethodLabel: label,
+		LatencyMs:   -1,
+		Status:      probe.QuickStatusUnknown,
+		HostKind:    probe.ClassifyHost(p.Address),
+		CacheSource: probe.CacheSourceLive,
+		ErrorCode:   "cancelled",
+		Timestamp:   time.Now(),
+	}
+}
+
+func classifyURLTestError(err error) string {
+	if err == nil {
+		return "timeout"
+	}
+	l := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(l, "no such host"), strings.Contains(l, "server misbehaving"), strings.Contains(l, "dns"), strings.Contains(l, "lookup "):
+		return "dns_fail"
+	case strings.Contains(l, "v2ray-http-upgrade"), strings.Contains(l, "unexpected status"):
+		return "unsupported_transport"
+	case strings.Contains(l, "timeout"), strings.Contains(l, "deadline exceeded"):
+		return "timeout"
+	case strings.Contains(l, "refused"):
+		return "refused"
+	case strings.Contains(l, "reset"):
+		return "reset_by_dpi"
+	case strings.Contains(l, "tls"), strings.Contains(l, "handshake"), strings.Contains(l, "certificate"), strings.Contains(l, "reality"):
+		return "tls_handshake_fail"
+	case strings.Contains(l, "eof"):
+		return "eof_closed"
+	default:
+		return "proxy_unreachable"
+	}
+}

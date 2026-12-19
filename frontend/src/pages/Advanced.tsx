@@ -1,0 +1,1370 @@
+import React, { useCallback, useEffect, useState } from 'react'
+import {
+  Activity,
+  AlertTriangle,
+  BarChart3,
+  Bell,
+  Building2,
+  Cpu,
+  Globe,
+  KeyRound,
+  Keyboard,
+  Lock,
+  Network,
+  Palette,
+  Play,
+  RefreshCw,
+  Route,
+  Save,
+  Shield,
+  Sliders,
+  Sparkles,
+  Split,
+  Square,
+  Terminal,
+  type LucideIcon,
+} from 'lucide-react'
+import {
+  CheckForUpdates,
+  GetCrashReportState,
+  GetCustomProtocols,
+  GetPacketTuning,
+  GetPingConfig,
+  GetPingStats,
+  GetProbeDebugLogs,
+  GetProbeEvents,
+  GetProbeSettings,
+  GetServerPool,
+  GetSubscriptionHealth,
+  PreviewCrashReport,
+  RefreshServerPoolHealth,
+  ResolveProviderSubscription,
+  RunPingProbe,
+  SelfHealRefreshSubscriptions,
+  SendCrashReport,
+  SetCloseToTray,
+  SetCrashReportOptIn,
+  SetProxyGuardEnabled,
+  UpdatePacketTuning,
+  UpdatePingConfig,
+  UpdateProbeSettings,
+} from '../../wailsjs/valtis-next/backend/core/coreservice'
+import type { PacketTuningSnapshot, Profile } from '../../wailsjs/valtis-next/backend/core/models'
+import type { Config as PingConfig, Stats as PingStats } from '../../wailsjs/valtis-next/backend/ping/models'
+import type { Node as PoolNode } from '../../wailsjs/valtis-next/backend/pool/models'
+import type {
+  HealthTransitionEvent,
+  Settings as ProbeSettings,
+} from '../../wailsjs/valtis-next/backend/probe/models'
+import type { CustomProtocolSpec } from '../../wailsjs/valtis-next/backend/protocols/registry/models'
+import type { Status as SubHealthStatus } from '../../wailsjs/valtis-next/backend/subscription/models'
+import type { State as CrashState } from '../../wailsjs/valtis-next/backend/telemetry/models'
+import type { CheckResult as UpdateCheckResult } from '../../wailsjs/valtis-next/backend/update/models'
+import valtisLogoPng from '../assets/branding/valtis-logo.png'
+import { AutomationTab } from '../components/AutomationTab'
+import { BackupWebDAVSection } from '../components/BackupWebDAVSection'
+import { useBranding } from '../components/BrandingProvider'
+import { ConnectionsTab } from '../components/ConnectionsTab'
+import { CustomizationTab } from '../components/CustomizationTab'
+import { DNSTab } from '../components/DNSTab'
+import { DiagnosticsTab } from '../components/DiagnosticsTab'
+import { NotificationsTab } from '../components/NotificationsTab'
+import { PingChart } from '../components/PingChart'
+import { PingTest } from '../components/PingTest'
+import { ProbeDetailsModal } from '../components/ProbeDetailsModal'
+import { RoutingTab } from '../components/RoutingTab'
+import { SecurityTab } from '../components/SecurityTab'
+import { stripFlagEmojis } from '../components/ServerIcon'
+import { ShortcutsTab } from '../components/ShortcutsTab'
+import { SplitTunnelTab } from '../components/SplitTunnelTab'
+import { SubscriptionLocationsTab } from '../components/SubscriptionLocationsTab'
+import { TunnelTab } from '../components/TunnelTab'
+import { SegmentControl, TactileButton, ToggleSwitch } from '../components/ui/Controls'
+import { Tooltip } from '../components/ui/Tooltip'
+import { useI18n } from '../i18n'
+import { useConnectionStore } from '../stores/useConnectionStore'
+import { useServersStore } from '../stores/useServersStore'
+import { useSettingsStore } from '../stores/useSettingsStore'
+
+interface AdvancedPageProps {
+  initialTab?: string
+  onBack: () => void
+}
+
+type AdvTab =
+  | 'security'
+  | 'tunnel'
+  | 'keyinfo'
+  | 'routing'
+  | 'split'
+  | 'dns'
+  | 'auto'
+  | 'connections'
+  | 'ping'
+  | 'packets'
+  | 'custom'
+  | 'stats'
+  | 'logs'
+  | 'notifications'
+  | 'shortcuts'
+  | 'provider'
+  | 'system'
+
+const PING_TYPES = [
+  { id: 'tcp', label: 'TCP Handshake (порт 443, по умолчанию)' },
+  { id: 'tls', label: 'TLS Handshake (SNI)' },
+  { id: 'icmp', label: 'ICMP Echo (требует прав администратора, fallback -> TCP)' },
+  { id: 'protocol', label: 'Custom Protocol (GHOST/ANCHOR/APEX)' },
+  { id: 'throughput', label: 'Throughput Probe (100 KB)' },
+]
+
+const PROBE_LAYERS = [
+  { bit: 2, name: 'TCP', desc: 'L1 Handshake (Quick + Full)', adminWarn: false },
+  { bit: 4, name: 'TLS', desc: 'L2 SNI Handshake (Full)', adminWarn: false },
+  { bit: 8, name: 'Protocol', desc: 'L3 GHOST / ANCHOR / APEX / VLESS (Full)', adminWarn: false },
+  { bit: 1, name: 'ICMP', desc: 'L4 Echo (опционально)', adminWarn: true },
+]
+
+const SIDEBAR_GROUPS: { group: string; items: { id: AdvTab; label: string; icon: LucideIcon }[] }[] = [
+  {
+    group: 'Основное',
+    items: [
+      { id: 'security', label: 'Безопасность', icon: Shield },
+      { id: 'tunnel', label: 'Туннель', icon: Network },
+      { id: 'keyinfo', label: 'Ключ и локации', icon: KeyRound },
+      { id: 'routing', label: 'Маршруты', icon: Route },
+      { id: 'split', label: 'Split Tunneling', icon: Split },
+      { id: 'dns', label: 'DNS', icon: Globe },
+    ],
+  },
+  {
+    group: 'Сеть и пробы',
+    items: [
+      { id: 'connections', label: 'Соединения', icon: Activity },
+      { id: 'auto', label: 'Автоматизация', icon: Sparkles },
+      { id: 'ping', label: 'Пинг и пробы', icon: Activity },
+      { id: 'packets', label: 'Пакеты', icon: Sliders },
+      { id: 'custom', label: 'Кастомизация', icon: Palette },
+    ],
+  },
+  {
+    group: 'Система',
+    items: [
+      { id: 'stats', label: 'Статистика', icon: BarChart3 },
+      { id: 'logs', label: 'Логи ядра', icon: Terminal },
+      { id: 'notifications', label: 'Уведомления', icon: Bell },
+      { id: 'shortcuts', label: 'Горячие клавиши', icon: Keyboard },
+      { id: 'provider', label: 'Провайдер', icon: Building2 },
+      { id: 'system', label: 'Система', icon: Cpu },
+    ],
+  },
+]
+
+const VALID_TABS = new Set<AdvTab>(SIDEBAR_GROUPS.flatMap((g) => g.items.map((i) => i.id)))
+
+export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab }) => {
+  const normalizedInitial: AdvTab =
+    initialTab && VALID_TABS.has(initialTab as AdvTab) ? (initialTab as AdvTab) : 'security'
+  const [tab, setTab] = useState<AdvTab>(normalizedInitial)
+
+  useEffect(() => {
+    if (initialTab && VALID_TABS.has(initialTab as AdvTab)) {
+      setTab(initialTab as AdvTab)
+    }
+  }, [initialTab])
+  const { lang, setLang, t } = useI18n()
+  const { settings, saving, save } = useSettingsStore()
+  const { logs, refreshLogs, refreshKillSwitchService } = useConnectionStore()
+  const {
+    profiles,
+    probeResults,
+    refreshingIds,
+    streamingLayers,
+    fullProbeState,
+    speedTestingIds,
+    probeProgress,
+    lastQuickElapsedMs,
+    busyPing,
+    sync: syncServers,
+    syncProbes,
+    startQuickPingAll,
+    forceRefreshAll,
+    cancelQuickPing,
+    startFullProbe,
+    cancelFullProbe,
+    runSpeedTest,
+  } = useServersStore()
+  const { brand, providerState, loading: providerBusy, error: providerErr, loadFromURL, resetToVanilla } = useBranding()
+
+  // Core protocol & system preferences
+  const [protocolMode, setProtocolMode] = useState(settings?.protocolMode || 'native')
+  const [preferredProto, setPreferredProto] = useState(settings?.preferredProto || 'valtis-apex')
+  const [killSwitch, setKillSwitch] = useState(settings?.killSwitch ?? true)
+  const [batteryMode, setBatteryMode] = useState(settings?.batteryMode ?? false)
+  const [closeToTray, setCloseToTray] = useState(settings?.closeToTray ?? true)
+  const [proxyGuard, setProxyGuard] = useState(settings?.proxyGuard ?? true)
+  const [seed, setSeed] = useState(String(settings?.seed ?? 42))
+
+  // Probe & Ping
+  const [pingCfg, setPingCfg] = useState<PingConfig | null>(null)
+  const [pingStats, setPingStats] = useState<PingStats | null>(null)
+  const [probeCfg, setProbeCfg] = useState<ProbeSettings | null>(null)
+  const [probeEvents, setProbeEvents] = useState<HealthTransitionEvent[]>([])
+  const [probeDebugLogs, setProbeDebugLogs] = useState<string[]>([])
+  const [probeModalProfile, setProbeModalProfile] = useState<Profile | null>(null)
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  const [pingBusy, setPingBusy] = useState(false)
+  const [pingMsg, setPingMsg] = useState('')
+
+  // Packet Tuning
+  const [pktSnap, setPktSnap] = useState<PacketTuningSnapshot | null>(null)
+  const [sniDraft, setSniDraft] = useState('')
+  const [alpnDraft, setAlpnDraft] = useState('h2, http/1.1')
+  const [pktMsg, setPktMsg] = useState('')
+  const [pktSaving, setPktSaving] = useState(false)
+
+  // Provider Mode
+  const [provURL, setProvURL] = useState('')
+  const [provPubKey, setProvPubKey] = useState('')
+  const [provUUID, setProvUUID] = useState('')
+  const [provMsg, setProvMsg] = useState('')
+  const [customProtos, setCustomProtos] = useState<CustomProtocolSpec[]>([])
+
+  // System
+  const [updRes, setUpdRes] = useState<UpdateCheckResult | null>(null)
+  const [updMsg, setUpdMsg] = useState('')
+  const [crashState, setCrashState] = useState<CrashState | null>(null)
+  const [crashPreview, setCrashPreview] = useState('')
+  const [crashEndpoint, setCrashEndpoint] = useState('')
+  const [crashMsg, setCrashMsg] = useState('')
+  const [poolNodes, setPoolNodes] = useState<PoolNode[]>([])
+  const [subHealth, setSubHealth] = useState<SubHealthStatus | null>(null)
+
+  const loadAdvancedData = useCallback(async () => {
+    try {
+      const [pc, ps, prCfg, prEv, prLogs, pk, cp, cs, pn, sh] = await Promise.all([
+        GetPingConfig(),
+        GetPingStats(),
+        GetProbeSettings(),
+        GetProbeEvents(),
+        GetProbeDebugLogs(),
+        GetPacketTuning(),
+        GetCustomProtocols(),
+        GetCrashReportState(),
+        GetServerPool(),
+        GetSubscriptionHealth(),
+      ])
+      setPingCfg(pc)
+      setPingStats(ps)
+      setProbeCfg(prCfg)
+      setProbeEvents(prEv || [])
+      setProbeDebugLogs(prLogs || [])
+      setPktSnap(pk)
+      setSniDraft((pk.tuning.sniPool || []).join(', '))
+      setAlpnDraft((pk.tuning.alpn || []).join(', '))
+      setCustomProtos(cp || [])
+      setCrashState(cs)
+      setPoolNodes(pn || [])
+      setSubHealth(sh)
+      if (cs?.pendingReport) {
+        setCrashPreview(await PreviewCrashReport().catch(() => ''))
+      }
+    } catch {
+      // Ignore in browser preview without Wails runtime
+    }
+  }, [])
+
+  useEffect(() => {
+    void refreshLogs()
+    void refreshKillSwitchService()
+    void loadAdvancedData()
+    const id = window.setInterval(() => setNowMs(Date.now()), 10_000)
+    return () => window.clearInterval(id)
+  }, [refreshLogs, refreshKillSwitchService, loadAdvancedData])
+
+  useEffect(() => {
+    if (!settings) return
+    setProtocolMode(settings.protocolMode)
+    setPreferredProto(settings.preferredProto)
+    setKillSwitch(settings.killSwitch)
+    setBatteryMode(settings.batteryMode)
+    setSeed(String(settings.seed))
+  }, [settings])
+
+  const saveGeneralPatch = async (overrides: Partial<{ killSwitch: boolean; protocolMode: string; preferredProto: string; batteryMode: boolean; seed: number }>) => {
+    await save({
+      ...(settings || {}),
+      protocolMode: overrides.protocolMode ?? protocolMode,
+      preferredProto: overrides.preferredProto ?? preferredProto,
+      mode: settings?.mode || 'proxy',
+      dnsMode: settings?.dnsMode || 'doh',
+      customDns: settings?.customDns || 'https://1.1.1.1/dns-query',
+      killSwitch: overrides.killSwitch ?? killSwitch,
+      batteryMode: overrides.batteryMode ?? batteryMode,
+      sendHwid: settings?.sendHwid ?? true,
+      seed: overrides.seed ?? (Number(seed) || 42),
+      splitProcesses: settings?.splitProcesses || [],
+      mixedPort: settings?.mixedPort || 2080,
+    })
+  }
+
+  const handleSaveProbeSettings = async () => {
+    if (!probeCfg) return
+    setPingMsg('')
+    try {
+      const updated = await UpdateProbeSettings(probeCfg)
+      setProbeCfg(updated)
+      if (pingCfg) {
+        const upPing = await UpdatePingConfig({ ...pingCfg, intervalSec: updated.intervalSec })
+        setPingCfg(upPing)
+      }
+      await syncProbes()
+      setPingMsg('Настройки probe-движка сохранены (интервал с джиттером +/-30%).')
+    } catch (e: unknown) {
+      setPingMsg(e instanceof Error ? e.message : String(e))
+    }
+  }
+
+  const handleToggleProbeLayer = (bit: number) => {
+    if (!probeCfg) return
+    const nextMask = (probeCfg.layersMask & bit) !== 0 ? probeCfg.layersMask & ~bit : probeCfg.layersMask | bit
+    setProbeCfg({ ...probeCfg, layersMask: nextMask === 0 ? 2 : nextMask })
+  }
+
+  const handleTestAllLocations = async () => {
+    setPingMsg('')
+    await startQuickPingAll(true)
+    try {
+      const ev = await GetProbeEvents()
+      setProbeEvents(ev || [])
+    } catch {}
+  }
+
+  const handleRunProbe = async (overrideType?: string) => {
+    if (!pingCfg) return
+    setPingBusy(true)
+    setPingMsg('')
+    try {
+      const type = overrideType || pingCfg.type
+      const target = type === 'throughput' ? pingCfg.throughputUrl || pingCfg.endpoint : pingCfg.endpoint
+      const sample = await RunPingProbe(type, target, pingCfg.sniDonor)
+      const st = await GetPingStats()
+      setPingStats(st)
+      const fbPrefix = sample.fallbackNotice ? `${sample.fallbackNotice} · ` : ''
+      setPingMsg(
+        sample.ok
+          ? `${fbPrefix}OK: ${sample.latencyMs.toFixed(1)} ms (${sample.type.toUpperCase()})${sample.throughputMbps ? ` · ${sample.throughputMbps.toFixed(1)} Mbps` : ''}`
+          : `Ошибка: ${sample.error}`,
+      )
+    } catch (e: unknown) {
+      setPingMsg(e instanceof Error ? e.message : String(e))
+    } finally {
+      setPingBusy(false)
+    }
+  }
+
+  const handleSavePackets = async () => {
+    if (!pktSnap) return
+    setPktSaving(true)
+    setPktMsg('')
+    try {
+      const next = {
+        ...pktSnap.tuning,
+        sniPool: sniDraft
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+        alpn: alpnDraft
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+      }
+      const updated = await UpdatePacketTuning(next)
+      setPktSnap(updated)
+      setSniDraft((updated.tuning.sniPool || []).join(', '))
+      setAlpnDraft((updated.tuning.alpn || []).join(', '))
+      setPktMsg('Пакетные настройки применены (Hot Reload).')
+    } catch (e: unknown) {
+      setPktMsg(e instanceof Error ? e.message : String(e))
+    } finally {
+      setPktSaving(false)
+    }
+  }
+
+  const handleLoadProvider = async () => {
+    setProvMsg('')
+    const ok = await loadFromURL(provURL, provPubKey)
+    if (ok) {
+      await loadAdvancedData()
+      setProvMsg('Подписанный конфиг провайдера применен.')
+    }
+  }
+
+  const handleImportProviderSub = async () => {
+    setProvMsg('')
+    try {
+      const list = await ResolveProviderSubscription(provUUID)
+      await syncServers()
+      setProvMsg(`Подписка провайдера загружена (${list.length} серверов).`)
+    } catch (e: unknown) {
+      setProvMsg(e instanceof Error ? e.message : String(e))
+    }
+  }
+
+  const lockedMap = pktSnap?.constraints.locked || {}
+  const lockReasons = pktSnap?.constraints.lockReasons || {}
+  const isLocked = (k: string) => Boolean(lockedMap[k])
+
+  return (
+    <div className="flex-1 min-h-0 flex overflow-hidden bg-[#090B0E] vt-page-enter">
+      {/* Left Fixed Precision Sidebar */}
+      <aside className="w-[220px] shrink-0 border-r border-white/[0.08] bg-[#0D1016] overflow-y-auto py-3 px-2.5 space-y-4">
+        {SIDEBAR_GROUPS.map((grp) => (
+          <div key={grp.group} className="space-y-0.5">
+            <div className="px-2.5 pb-1 text-[10px] font-mono uppercase tracking-wider text-[#64748B]">
+              {grp.group}
+            </div>
+            {grp.items.map((item) => {
+              const Icon = item.icon
+              const active = tab === item.id
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setTab(item.id)}
+                  className={`vt-btn w-full justify-start px-2.5 py-2 rounded-lg text-xs ${
+                    active
+                      ? 'bg-[#171C24] text-[#F8FAFC] font-medium border border-white/10 shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_1px_3px_rgba(0,0,0,0.45)]'
+                      : 'text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.04] border border-transparent'
+                  }`}
+                >
+                  <Icon
+                    className={`w-4 h-4 shrink-0 ${active ? 'text-valtis-cyan' : 'text-[#64748B]'}`}
+                    strokeWidth={1.6}
+                  />
+                  <span className="truncate">{item.label}</span>
+                </button>
+              )
+            })}
+          </div>
+        ))}
+      </aside>
+
+      {/* Right Scrollable Settings Content Pane */}
+      <main className="flex-1 min-w-0 overflow-y-auto bg-[#090B0E] px-6 py-5">
+        <div className="max-w-3xl mx-auto">
+          {tab === 'connections' && <ConnectionsTab />}
+          {tab === 'security' && (
+            <SecurityTab
+              killSwitchEnabled={killSwitch}
+              onToggleKillSwitch={(next) => {
+                setKillSwitch(next)
+                void saveGeneralPatch({ killSwitch: next })
+              }}
+            />
+          )}
+
+          {tab === 'tunnel' && <TunnelTab />}
+          {tab === 'keyinfo' && <SubscriptionLocationsTab />}
+          {tab === 'routing' && <RoutingTab />}
+          {tab === 'split' && <SplitTunnelTab />}
+          {tab === 'dns' && <DNSTab />}
+          {tab === 'auto' && <AutomationTab />}
+          {tab === 'custom' && <CustomizationTab />}
+          {tab === 'stats' && <DiagnosticsTab />}
+          {tab === 'notifications' && <NotificationsTab />}
+          {tab === 'shortcuts' && <ShortcutsTab />}
+
+          {/* LOGS TAB */}
+          {tab === 'logs' && (
+            <div className="space-y-4 text-xs">
+              <div className="flex items-center justify-between gap-3 pb-3 border-b border-[#262626]">
+                <div>
+                  <h2 className="text-sm font-semibold text-[#EDEDED]">Логи ядра sing-box</h2>
+                  <p className="text-[#8A8A8A] mt-0.5">Поток событий встроенного движка, входящих портов и DNS.</p>
+                </div>
+                <TactileButton
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => void refreshLogs()}
+                  icon={<RefreshCw className="w-3.5 h-3.5 text-[#94A3B8]" strokeWidth={1.6} />}
+                >
+                  <span>Обновить</span>
+                </TactileButton>
+              </div>
+              <pre className="p-3.5 rounded-lg bg-[#141414] border border-[#262626] font-mono text-[11px] leading-relaxed text-[#EDEDED] max-h-[65vh] overflow-y-auto whitespace-pre-wrap select-text">
+                {logs.length > 0 ? logs.join('\n') : 'Логи появятся после запуска подключения.'}
+              </pre>
+            </div>
+          )}
+
+          {/* PING & PROBE TAB */}
+          {tab === 'ping' && probeCfg && (
+            <div className="space-y-6 text-xs">
+              <div className="flex items-center justify-between gap-3 pb-3 border-b border-[#262626]">
+                <div>
+                  <h2 className="text-sm font-semibold text-[#EDEDED]">Пинг и 5-уровневый Probe</h2>
+                  <p className="text-[#8A8A8A] mt-0.5">
+                    Реальный per-protocol URLTest / handshake, медиана из 3 проб, джиттер и мониторинг деградации.
+                  </p>
+                </div>
+                <TactileButton
+                  variant="primary"
+                  size="sm"
+                  onClick={() => void handleSaveProbeSettings()}
+                  icon={<Save className="w-3.5 h-3.5" strokeWidth={1.7} />}
+                >
+                  <span>Сохранить</span>
+                </TactileButton>
+              </div>
+
+              {/* Flat Settings Rows */}
+              <div className="rounded-lg border border-[#262626] bg-[#141414] divide-y divide-[#262626]">
+                <div className="px-4 py-3 space-y-2">
+                  <div className="flex justify-between">
+                    <span className="text-[#EDEDED] font-medium">Интервал HealthMonitor (джиттер +/-30%)</span>
+                    <span className="font-mono text-[#00FFFF]">{probeCfg.intervalSec}s</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={5}
+                    max={300}
+                    value={probeCfg.intervalSec}
+                    onChange={(e) => setProbeCfg({ ...probeCfg, intervalSec: Number(e.target.value) })}
+                    className="w-full accent-[#00FFFF]"
+                  />
+                </div>
+
+                <div className="px-4 py-3 space-y-2">
+                  <div className="text-[#EDEDED] font-medium">Активные слои Full Probe</div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {PROBE_LAYERS.map((layer) => {
+                      const checked = (probeCfg.layersMask & layer.bit) !== 0
+                      return (
+                        <label
+                          key={layer.bit}
+                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-md bg-[#0A0A0A] border border-[#262626] cursor-pointer hover:bg-[#1E1E1E]"
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => handleToggleProbeLayer(layer.bit)}
+                              className="accent-[#00FFFF]"
+                            />
+                            <span className="font-mono font-medium text-[#EDEDED]">{layer.name}</span>
+                            <span className="text-[10px] text-[#8A8A8A] truncate">{layer.desc}</span>
+                          </span>
+                          {layer.adminWarn && (
+                            <Tooltip content="ICMP на Windows требует прав администратора">
+                              <span className="shrink-0 text-[10px] font-mono text-[#F59E0B]">admin</span>
+                            </Tooltip>
+                          )}
+                        </label>
+                      )
+                    })}
+                  </div>
+                </div>
+
+                <div className="px-4 py-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="space-y-1">
+                    <Tooltip content="Объем тестового скачивания при ручном запуске Speed test (не расходует трафик в фоне)">
+                      <span className="text-[11px] text-[#8A8A8A] inline-block">Размер Data-пробы (100..1024 KB)</span>
+                    </Tooltip>
+                    <input
+                      type="number"
+                      min={100}
+                      max={1024}
+                      value={probeCfg.dataProbeKb}
+                      onChange={(e) => setProbeCfg({ ...probeCfg, dataProbeKb: Number(e.target.value) })}
+                      className="w-full px-2.5 py-1.5 rounded-md bg-[#0A0A0A] border border-[#262626] font-mono text-[#EDEDED] focus:outline-none focus:border-[#00FFFF]"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <Tooltip content="Приоритетный HTTP-endpoint для end-to-end URLTest пинга (fallback: Cloudflare -> gstatic -> trace)">
+                      <span className="text-[11px] text-[#8A8A8A] inline-block">Provider ping_endpoint / Data URL</span>
+                    </Tooltip>
+                    <input
+                      value={probeCfg.providerEndpoint}
+                      onChange={(e) => setProbeCfg({ ...probeCfg, providerEndpoint: e.target.value })}
+                      placeholder="http://cp.cloudflare.com/generate_204"
+                      className="w-full px-2.5 py-1.5 rounded-md bg-[#0A0A0A] border border-[#262626] font-mono text-[#EDEDED] placeholder-[#5A5A5A] focus:outline-none focus:border-[#00FFFF]"
+                    />
+                  </label>
+                </div>
+
+                <div className="px-4 py-3 flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-[#F8FAFC] font-medium">Auto-disable мертвых локаций</div>
+                    <div className="text-[11px] text-[#94A3B8]">Приглушать и опускать вниз списка после 3 подряд RED</div>
+                  </div>
+                  <ToggleSwitch
+                    checked={probeCfg.autoDisableDead}
+                    ariaLabel="Auto-disable мертвых локаций"
+                    onChange={(v) => setProbeCfg({ ...probeCfg, autoDisableDead: v })}
+                  />
+                </div>
+
+                <div className="px-4 py-3 flex flex-wrap items-center gap-2">
+                  {busyPing ? (
+                    <TactileButton
+                      variant="danger"
+                      size="sm"
+                      onClick={() => void cancelQuickPing()}
+                      icon={<Square className="w-3 h-3 fill-current" strokeWidth={1.6} />}
+                    >
+                      <span>Отменить</span>
+                    </TactileButton>
+                  ) : (
+                    <>
+                      <TactileButton
+                        variant="accent"
+                        size="sm"
+                        disabled={profiles.length === 0}
+                        onClick={() => void handleTestAllLocations()}
+                        icon={<Play className="w-3.5 h-3.5" strokeWidth={1.6} />}
+                      >
+                        <span>Проверить все локации</span>
+                      </TactileButton>
+                      <TactileButton
+                        variant="secondary"
+                        size="sm"
+                        disabled={profiles.length === 0}
+                        onClick={() => void forceRefreshAll()}
+                      >
+                        Force refresh
+                      </TactileButton>
+                    </>
+                  )}
+                  {pingCfg && (
+                    <>
+                      <select
+                        value={pingCfg.type}
+                        onChange={(e) => setPingCfg({ ...pingCfg, type: e.target.value })}
+                        className="px-2.5 py-1.5 rounded-md bg-[#0A0A0A] border border-[#262626] text-[11px] text-[#EDEDED]"
+                      >
+                        {PING_TYPES.map((pt) => {
+                          const allowed = !pingCfg.allowedTypes?.length || pingCfg.allowedTypes.includes(pt.id)
+                          return (
+                            <option key={pt.id} value={pt.id} disabled={!allowed}>
+                              {pt.label}
+                              {!allowed ? ' (запрещено провайдером)' : ''}
+                            </option>
+                          )
+                        })}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={pingBusy}
+                        onClick={() => void handleRunProbe()}
+                        className="px-3 py-1.5 rounded-md bg-[#0A0A0A] hover:bg-[#1E1E1E] border border-[#262626] text-[#EDEDED] disabled:opacity-40"
+                      >
+                        {pingBusy ? 'Замер...' : 'Замер активного'}
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {probeProgress && probeProgress.total > 0 && (busyPing || probeProgress.done > 0) && (
+                <div className="rounded-lg border border-[#262626] bg-[#141414] px-4 py-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between font-mono text-[11px]">
+                    <span className="text-[#EDEDED] truncate">
+                      {busyPing
+                        ? `Прогресс: ${probeProgress.done}/${probeProgress.total} · ${stripFlagEmojis(probeProgress.currentName || '...')}`
+                        : `Готово: ${probeProgress.done}/${probeProgress.total}${lastQuickElapsedMs > 0 ? ` за ${lastQuickElapsedMs} ms` : ''}`}
+                    </span>
+                    <span className="text-[#00FFFF] shrink-0">
+                      {Math.round((probeProgress.done / Math.max(1, probeProgress.total)) * 100)}%
+                    </span>
+                  </div>
+                  <div className="w-full h-1 bg-[#262626] overflow-hidden">
+                    <div
+                      className="h-full bg-[#00FFFF] transition-all duration-150"
+                      style={{
+                        width: `${Math.min(100, Math.round((probeProgress.done / Math.max(1, probeProgress.total)) * 100))}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {pingMsg && (
+                <div className="px-3 py-2 rounded-md bg-[#141414] border border-[#262626] font-mono text-[11px] text-[#EDEDED]">
+                  {pingMsg}
+                </div>
+              )}
+
+              {/* Chart & Degradation Events */}
+              <div className="rounded-lg border border-[#262626] bg-[#141414] p-4 space-y-3">
+                <div className="font-medium text-[#EDEDED]">История задержек</div>
+                <PingChart stats={pingStats} />
+                {probeEvents.length > 0 && (
+                  <div className="pt-2 border-t border-[#262626] space-y-1 font-mono text-[10px]">
+                    {probeEvents.slice(-6).reverse().map((ev, idx) => (
+                      <div key={idx} className="flex justify-between text-[#F59E0B]">
+                        <span className="truncate">
+                          {ev.locationId}: {ev.fromHealth} -&gt; {ev.toHealth} ({ev.reason})
+                        </span>
+                        <span className="text-[#5A5A5A] shrink-0">{ev.timestamp.slice(11, 19)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Per-Location Table */}
+              {profiles.length > 0 && (
+                <div className="rounded-lg border border-[#262626] bg-[#141414] overflow-hidden">
+                  <div className="px-4 py-2.5 border-b border-[#262626] flex items-center justify-between">
+                    <span className="font-medium text-[#EDEDED]">Статус локаций</span>
+                    <span className="text-[10px] font-mono text-[#5A5A5A]">Quick кэш 15с · Full кэш 60с</span>
+                  </div>
+                  <div className="max-h-60 overflow-y-auto divide-y divide-[#262626]">
+                    {profiles.map((p) => {
+                      const res = probeResults[p.id]
+                      const isRed = Boolean(res?.protocolTested && res.health === 'RED')
+                      return (
+                        <div key={p.id} className={`px-4 py-2 flex items-center justify-between gap-3 ${isRed ? 'opacity-50' : ''}`}>
+                          <div className="min-w-0">
+                            <div className="text-[#EDEDED] truncate">{stripFlagEmojis(p.name)}</div>
+                            <div className="text-[10px] font-mono text-[#5A5A5A]">{p.address}</div>
+                          </div>
+                          <PingTest
+                            result={res}
+                            protocol={p.protocol}
+                            quickRunning={busyPing}
+                            refreshing={Boolean(refreshingIds[p.id])}
+                            nowMs={nowMs}
+                            fullProgress={fullProbeState[p.id]}
+                            onClick={() => {
+                              setProbeModalProfile(p)
+                              void startFullProbe(p.id, false)
+                            }}
+                          />
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Probe Debug Log */}
+              <div className="rounded-lg border border-[#262626] bg-[#141414] p-4 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-[#EDEDED]">Лог проб (%TEMP%/valtis-probe.log)</span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        setProbeDebugLogs((await GetProbeDebugLogs()) || [])
+                      } catch {}
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#1E1E1E] border border-[#262626] text-[#8A8A8A] hover:text-[#EDEDED]"
+                  >
+                    <RefreshCw className="w-3 h-3" strokeWidth={1.5} />
+                    <span>Обновить</span>
+                  </button>
+                </div>
+                <pre className="p-2.5 rounded bg-[#0A0A0A] border border-[#262626] font-mono text-[10px] leading-relaxed text-[#8A8A8A] max-h-36 overflow-y-auto whitespace-pre-wrap">
+                  {probeDebugLogs.length > 0 ? probeDebugLogs.slice(-30).join('\n') : 'Лог появится после запуска проверки.'}
+                </pre>
+              </div>
+
+              <ProbeDetailsModal
+                open={Boolean(probeModalProfile)}
+                profile={probeModalProfile}
+                result={probeModalProfile ? probeResults[probeModalProfile.id] : undefined}
+                streamedLayers={probeModalProfile ? streamingLayers[probeModalProfile.id] : undefined}
+                fullProgress={probeModalProfile ? fullProbeState[probeModalProfile.id] : undefined}
+                speedTesting={Boolean(probeModalProfile && speedTestingIds[probeModalProfile.id])}
+                onReprobe={async (id) => {
+                  await startFullProbe(id, true)
+                }}
+                onCancel={async (id) => {
+                  await cancelFullProbe(id)
+                }}
+                onSpeedTest={async (id) => {
+                  await runSpeedTest(id)
+                }}
+                onClose={() => setProbeModalProfile(null)}
+              />
+            </div>
+          )}
+
+          {/* PACKETS TAB */}
+          {tab === 'packets' && pktSnap && (
+            <div className="space-y-6 text-xs">
+              <div className="flex items-center justify-between gap-3 pb-3 border-b border-[#262626]">
+                <div>
+                  <h2 className="text-sm font-semibold text-[#EDEDED]">Пакетный тюнинг</h2>
+                  <p className="text-[#8A8A8A] mt-0.5">{pktSnap.sniSummary}</p>
+                </div>
+                <TactileButton
+                  variant="primary"
+                  size="sm"
+                  loading={pktSaving}
+                  onClick={() => void handleSavePackets()}
+                  icon={<Save className="w-3.5 h-3.5" strokeWidth={1.7} />}
+                >
+                  <span>{pktSaving ? 'Применение...' : 'Применить'}</span>
+                </TactileButton>
+              </div>
+
+              {(pktSnap.warnings.length > 0 || pktSnap.tuning.mtu < 1000 || pktSnap.tuning.paddingBudget > 0.2) && (
+                <div className="px-3.5 py-2.5 rounded-md bg-[#141414] border border-[#F59E0B]/40 text-[#F59E0B] space-y-1">
+                  <div className="flex items-center gap-1.5 font-medium">
+                    <AlertTriangle className="w-4 h-4" strokeWidth={1.5} />
+                    <span>Предупреждение: агрессивные пакетные параметры</span>
+                  </div>
+                  {pktSnap.tuning.mtu < 1000 && <div className="text-[11px]">MTU ниже 1000 может снизить скорость.</div>}
+                  {pktSnap.tuning.paddingBudget > 0.2 && <div className="text-[11px]">Padding выше 20% повышает оверхед.</div>}
+                </div>
+              )}
+
+              <div className="rounded-lg border border-[#262626] bg-[#141414] divide-y divide-[#262626]">
+                <div className="px-4 py-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <label className="space-y-1">
+                    <span className="flex items-center justify-between text-[11px] text-[#8A8A8A]">
+                      <span>MTU (576..1500)</span>
+                      {isLocked('mtu') && (
+                        <Tooltip content={lockReasons.mtu || 'Заблокировано политикой провайдера'}>
+                          <span>
+                            <Lock className="w-3 h-3 text-[#F59E0B]" strokeWidth={1.5} />
+                          </span>
+                        </Tooltip>
+                      )}
+                    </span>
+                    <input
+                      type="number"
+                      min={576}
+                      max={1500}
+                      disabled={isLocked('mtu')}
+                      value={pktSnap.tuning.mtu}
+                      onChange={(e) => setPktSnap({ ...pktSnap, tuning: { ...pktSnap.tuning, mtu: Number(e.target.value) } })}
+                      className="w-full px-2.5 py-1.5 rounded-md bg-[#0A0A0A] border border-[#262626] font-mono text-[#EDEDED] disabled:opacity-50 focus:outline-none focus:border-[#00FFFF]"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="flex items-center justify-between text-[11px] text-[#8A8A8A]">
+                      <span>TCP MSS Clamping</span>
+                      {isLocked('tcp_mss_clamping') && <Lock className="w-3 h-3 text-[#F59E0B]" strokeWidth={1.5} />}
+                    </span>
+                    <select
+                      disabled={isLocked('tcp_mss_clamping')}
+                      value={pktSnap.tuning.tcpMssClamping}
+                      onChange={(e) => setPktSnap({ ...pktSnap, tuning: { ...pktSnap.tuning, tcpMssClamping: e.target.value } })}
+                      className="w-full px-2.5 py-1.5 rounded-md bg-[#0A0A0A] border border-[#262626] text-[#EDEDED] disabled:opacity-50"
+                    >
+                      <option value="auto">Auto (MTU - 40)</option>
+                      <option value="fixed">Fixed</option>
+                      <option value="off">Off</option>
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="flex items-center justify-between text-[11px] text-[#8A8A8A]">
+                      <span>GHOST Fragmentation</span>
+                      {isLocked('fragmentation') && <Lock className="w-3 h-3 text-[#F59E0B]" strokeWidth={1.5} />}
+                    </span>
+                    <select
+                      disabled={isLocked('fragmentation')}
+                      value={pktSnap.tuning.fragmentation}
+                      onChange={(e) => setPktSnap({ ...pktSnap, tuning: { ...pktSnap.tuning, fragmentation: e.target.value } })}
+                      className="w-full px-2.5 py-1.5 rounded-md bg-[#0A0A0A] border border-[#262626] text-[#EDEDED] disabled:opacity-50"
+                    >
+                      <option value="off">Off</option>
+                      <option value="stealth">Stealth</option>
+                      <option value="aggressive">Aggressive</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div className="px-4 py-3 grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <label className="space-y-1">
+                    <span className="flex items-center justify-between text-[11px] text-[#8A8A8A]">
+                      <span>Padding Budget</span>
+                      <span className="font-mono text-[#EDEDED]">{Math.round(pktSnap.tuning.paddingBudget * 100)}%</span>
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={30}
+                      disabled={isLocked('padding_budget')}
+                      value={Math.round(pktSnap.tuning.paddingBudget * 100)}
+                      onChange={(e) => setPktSnap({ ...pktSnap, tuning: { ...pktSnap.tuning, paddingBudget: Number(e.target.value) / 100 } })}
+                      className="w-full accent-[#00FFFF] disabled:opacity-50"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="flex items-center justify-between text-[11px] text-[#8A8A8A]">
+                      <span>Jitter Budget</span>
+                      <span className="font-mono text-[#EDEDED]">{pktSnap.tuning.jitterBudgetMs} ms</span>
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      disabled={isLocked('jitter_budget_ms')}
+                      value={pktSnap.tuning.jitterBudgetMs}
+                      onChange={(e) => setPktSnap({ ...pktSnap, tuning: { ...pktSnap.tuning, jitterBudgetMs: Number(e.target.value) } })}
+                      className="w-full accent-[#00FFFF] disabled:opacity-50"
+                    />
+                  </label>
+                </div>
+
+                <div className="px-4 py-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-[#8A8A8A]">uTLS Fingerprint</span>
+                    <select
+                      disabled={isLocked('utls_fingerprint')}
+                      value={pktSnap.tuning.utlsFingerprint}
+                      onChange={(e) => setPktSnap({ ...pktSnap, tuning: { ...pktSnap.tuning, utlsFingerprint: e.target.value } })}
+                      className="w-full px-2.5 py-1.5 rounded-md bg-[#0A0A0A] border border-[#262626] text-[#EDEDED] disabled:opacity-50"
+                    >
+                      <option value="chrome">Chrome</option>
+                      <option value="firefox">Firefox</option>
+                      <option value="safari">Safari</option>
+                      <option value="randomized">Randomized</option>
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-[#8A8A8A]">Keep-Alive Min (s)</span>
+                    <input
+                      type="number"
+                      min={10}
+                      max={90}
+                      disabled={isLocked('keep_alive')}
+                      value={pktSnap.tuning.keepAliveMinSec}
+                      onChange={(e) => setPktSnap({ ...pktSnap, tuning: { ...pktSnap.tuning, keepAliveMinSec: Number(e.target.value) } })}
+                      className="w-full px-2.5 py-1.5 rounded-md bg-[#0A0A0A] border border-[#262626] font-mono text-[#EDEDED] disabled:opacity-50"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-[#8A8A8A]">Keep-Alive Max (s)</span>
+                    <input
+                      type="number"
+                      min={20}
+                      max={180}
+                      disabled={isLocked('keep_alive')}
+                      value={pktSnap.tuning.keepAliveMaxSec}
+                      onChange={(e) => setPktSnap({ ...pktSnap, tuning: { ...pktSnap.tuning, keepAliveMaxSec: Number(e.target.value) } })}
+                      className="w-full px-2.5 py-1.5 rounded-md bg-[#0A0A0A] border border-[#262626] font-mono text-[#EDEDED] disabled:opacity-50"
+                    />
+                  </label>
+                </div>
+
+                <div className="px-4 py-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-[#8A8A8A]">ALPN (через запятую)</span>
+                    <input
+                      value={alpnDraft}
+                      disabled={isLocked('alpn')}
+                      onChange={(e) => setAlpnDraft(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-md bg-[#0A0A0A] border border-[#262626] font-mono text-[#EDEDED] disabled:opacity-50"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-[#8A8A8A]">SNI Pool (доноры)</span>
+                    <input
+                      value={sniDraft}
+                      disabled={isLocked('sni_pool') || !pktSnap.constraints.allowUserSniExtend}
+                      onChange={(e) => setSniDraft(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-md bg-[#0A0A0A] border border-[#262626] font-mono text-[#EDEDED] disabled:opacity-50"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {pktMsg && (
+                <div className="px-3 py-2 rounded-md bg-[#141414] border border-[#22C55E]/40 text-[#22C55E] font-mono text-[11px]">
+                  {pktMsg}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* PROVIDER TAB */}
+          {tab === 'provider' && (
+            <div className="space-y-6 text-xs">
+              <div className="flex items-center justify-between gap-3 pb-3 border-b border-[#262626]">
+                <div>
+                  <h2 className="text-sm font-semibold text-[#EDEDED]">Provider Mode (Whitelabel)</h2>
+                  <p className="text-[#8A8A8A] mt-0.5">Подписанная Ed25519 удаленная конфигурация и реестр кастомных протоколов.</p>
+                </div>
+                <span className="px-2 py-0.5 rounded bg-[#141414] border border-[#262626] font-mono text-[10px] text-[#8A8A8A]">
+                  {providerState?.enabled ? `${providerState.source} · Ed25519 OK` : 'vanilla VALTIS'}
+                </span>
+              </div>
+
+              <div className="rounded-lg border border-[#262626] bg-[#141414] divide-y divide-[#262626]">
+                <div className="px-4 py-3 space-y-2.5">
+                  <label className="block space-y-1">
+                    <span className="text-[11px] text-[#8A8A8A]">Remote Config URL</span>
+                    <input
+                      value={provURL}
+                      onChange={(e) => setProvURL(e.target.value)}
+                      placeholder="https://provider.example.com/valtis-config.json"
+                      className="w-full px-2.5 py-1.5 rounded-md bg-[#0A0A0A] border border-[#262626] font-mono text-[#EDEDED] placeholder-[#5A5A5A] focus:outline-none focus:border-[#00FFFF]"
+                    />
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-[11px] text-[#8A8A8A]">Pinned Ed25519 Public Key (опционально)</span>
+                    <input
+                      value={provPubKey}
+                      onChange={(e) => setProvPubKey(e.target.value)}
+                      placeholder="Base64 публичный ключ"
+                      className="w-full px-2.5 py-1.5 rounded-md bg-[#0A0A0A] border border-[#262626] font-mono text-[#EDEDED] placeholder-[#5A5A5A] focus:outline-none focus:border-[#00FFFF]"
+                    />
+                  </label>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <TactileButton
+                      variant="primary"
+                      size="sm"
+                      loading={providerBusy}
+                      disabled={!provURL.trim()}
+                      onClick={() => void handleLoadProvider()}
+                    >
+                      Загрузить конфиг
+                    </TactileButton>
+                    <TactileButton
+                      variant="danger"
+                      size="sm"
+                      disabled={providerBusy || !providerState?.enabled}
+                      onClick={() => void resetToVanilla().then(() => loadAdvancedData())}
+                    >
+                      Сбросить на VALTIS
+                    </TactileButton>
+                  </div>
+                </div>
+
+                {providerState?.subscriptionUrl && (
+                  <div className="px-4 py-3 space-y-2">
+                    <div className="text-[11px] text-[#8A8A8A]">Подписка провайдера ({providerState.subscriptionUrl})</div>
+                    <div className="flex gap-2">
+                      <input
+                        value={provUUID}
+                        onChange={(e) => setProvUUID(e.target.value)}
+                        placeholder="Введите UUID"
+                        className="flex-1 px-2.5 py-1.5 rounded-md bg-[#0A0A0A] border border-[#262626] font-mono text-[#EDEDED]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handleImportProviderSub()}
+                        className="px-3 py-1.5 rounded-md bg-[#1E1E1E] border border-[#262626] text-[#00FFFF]"
+                      >
+                        Импорт
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="px-4 py-3 space-y-1.5">
+                  <div className="text-[11px] font-medium text-[#8A8A8A]">Заблокированные настройки (locked_settings)</div>
+                  {providerState?.locks && providerState.locks.length > 0 ? (
+                    <div className="space-y-1 font-mono text-[11px]">
+                      {providerState.locks.map((lk) => (
+                        <div key={lk.key} className="flex items-center justify-between text-[#F59E0B]">
+                          <span>
+                            {lk.key} = {String(lk.value)}
+                          </span>
+                          <span className="text-[10px] text-[#5A5A5A]">{lk.reason}</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="text-[#5A5A5A]">Нет ограничений (ванильный VALTIS).</div>
+                  )}
+                </div>
+
+                <div className="px-4 py-3 space-y-1.5">
+                  <div className="text-[11px] font-medium text-[#8A8A8A]">Плагинные протоколы ({customProtos.length})</div>
+                  {customProtos.length > 0 ? (
+                    <div className="space-y-1.5">
+                      {customProtos.map((cp) => (
+                        <div key={cp.name} className="p-2.5 rounded bg-[#0A0A0A] border border-[#262626] font-mono">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[#00FFFF]">{cp.name}</span>
+                            <span className="text-[10px] text-[#8A8A8A]">
+                              {cp.uri_prefix} · base: {cp.base}
+                            </span>
+                          </div>
+                          {cp.notes && <div className="text-[11px] text-[#5A5A5A] mt-0.5">{cp.notes}</div>}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="text-[#5A5A5A]">Встроенные протоколы: GHOST, ANCHOR, APEX, GenUp, VLESS, VMess, Trojan, SS, HY2.</div>
+                  )}
+                </div>
+              </div>
+
+              {(providerErr || provMsg) && (
+                <div className="px-3 py-2 rounded-md bg-[#141414] border border-[#262626] font-mono text-[11px] text-[#EDEDED]">
+                  {providerErr || provMsg}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* SYSTEM TAB */}
+          {tab === 'system' && (
+            <div className="space-y-6 text-xs">
+              <div className="flex items-center justify-between gap-3 pb-3 border-b border-[#262626]">
+                <div>
+                  <h2 className="text-sm font-semibold text-[#EDEDED]">Система и обновления</h2>
+                  <p className="text-[#8A8A8A] mt-0.5">Протокол по умолчанию, язык, пул серверов, обновления и отчеты об ошибках.</p>
+                </div>
+                <TactileButton
+                  variant="primary"
+                  size="sm"
+                  loading={saving}
+                  onClick={() => void saveGeneralPatch({})}
+                  icon={<Save className="w-3.5 h-3.5" strokeWidth={1.7} />}
+                >
+                  <span>{saving ? 'Сохранение...' : 'Сохранить'}</span>
+                </TactileButton>
+              </div>
+
+              {/* Core Engine & Language Rows */}
+              <div className="rounded-lg border border-[#262626] bg-[#141414] divide-y divide-[#262626]">
+                <div className="px-4 py-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-[#8A8A8A]">Режим протоколов</span>
+                    <select
+                      value={protocolMode}
+                      onChange={(e) => setProtocolMode(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-md bg-[#0A0A0A] border border-[#262626] text-[#EDEDED]"
+                    >
+                      <option value="native">Native (GHOST / ANCHOR / APEX)</option>
+                      <option value="compat">Compat (VLESS / SS / HY2)</option>
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-[#8A8A8A]">Предпочтительный протокол</span>
+                    <select
+                      value={preferredProto}
+                      onChange={(e) => setPreferredProto(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-md bg-[#0A0A0A] border border-[#262626] text-[#EDEDED]"
+                    >
+                      <option value="valtis-apex">VALTIS-APEX</option>
+                      <option value="valtis-genup">VALTIS-GENUP</option>
+                      <option value="valtis-ghost">VALTIS-GHOST</option>
+                      <option value="valtis-anchor">VALTIS-ANCHOR</option>
+                      <option value="vless">VLESS + Reality</option>
+                      <option value="shadowsocks">Shadowsocks</option>
+                      <option value="hysteria2">Hysteria2</option>
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-[#8A8A8A]">Deterministic Seed</span>
+                    <input
+                      type="number"
+                      value={seed}
+                      onChange={(e) => setSeed(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-md bg-[#0A0A0A] border border-[#262626] font-mono text-[#EDEDED]"
+                    />
+                  </label>
+                </div>
+
+                <div className="px-4 py-3 flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-[#F8FAFC] font-medium">Сворачивать в трей при закрытии окна</div>
+                    <div className="text-[11px] text-[#94A3B8]">Крестик прячет окно в трей без разрыва VPN (как в Happ и Telegram)</div>
+                  </div>
+                  <ToggleSwitch
+                    checked={closeToTray}
+                    onChange={(v) => {
+                      setCloseToTray(v)
+                      void SetCloseToTray(v)
+                    }}
+                    ariaLabel="Close to Tray"
+                  />
+                </div>
+
+                <div className="px-4 py-3 flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-[#F8FAFC] font-medium">System Proxy Guard</div>
+                    <div className="text-[11px] text-[#94A3B8]">Автовосстановление системного прокси, если его сбило другое приложение</div>
+                  </div>
+                  <ToggleSwitch
+                    checked={proxyGuard}
+                    onChange={(v) => {
+                      setProxyGuard(v)
+                      void SetProxyGuardEnabled(v)
+                    }}
+                    ariaLabel="System Proxy Guard"
+                  />
+                </div>
+
+                <div className="px-4 py-3 flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-[#F8FAFC] font-medium">Battery Mode (ANCHOR 0% shaping)</div>
+                    <div className="text-[11px] text-[#94A3B8]">Минимизирует расход батареи и трафика</div>
+                  </div>
+                  <ToggleSwitch checked={batteryMode} onChange={setBatteryMode} ariaLabel="Battery Mode" />
+                </div>
+
+                <div className="px-4 py-3 flex items-center justify-between gap-4">
+                  <span className="text-[#F8FAFC] font-medium">{t('general.language')}</span>
+                  <SegmentControl
+                    value={lang}
+                    options={[
+                      { id: 'ru', label: 'RU' },
+                      { id: 'en', label: 'EN' },
+                    ]}
+                    onChange={(code) => setLang(code)}
+                  />
+                </div>
+              </div>
+
+              {/* Backup (.valtis-backup) & WebDAV Cloud Sync */}
+              <BackupWebDAVSection />
+
+              {/* Updates & Subscription Health & Pool */}
+              <div className="rounded-lg border border-[#262626] bg-[#141414] divide-y divide-[#262626]">
+                <div className="px-4 py-3 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-[#EDEDED] font-medium">{t('system.updateTitle')}</div>
+                    <div className="text-[11px] font-mono text-[#5A5A5A] truncate">
+                      {updMsg || updRes?.message || `Channel: ${providerState?.updateChannel || 'не задан'}`}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void (async () => {
+                        setUpdMsg('')
+                        try {
+                          const res = await CheckForUpdates()
+                          setUpdRes(res)
+                          setUpdMsg(res.message)
+                        } catch (e: unknown) {
+                          setUpdMsg(e instanceof Error ? e.message : String(e))
+                        }
+                      })()
+                    }
+                    className="px-3 py-1.5 rounded-md bg-[#1E1E1E] border border-[#262626] text-[#00FFFF] shrink-0"
+                  >
+                    Проверить
+                  </button>
+                </div>
+
+                <div className="px-4 py-3 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-[#EDEDED] font-medium">{t('system.subHealth')}</div>
+                    <div className="text-[11px] font-mono text-[#8A8A8A] truncate">
+                      {subHealth ? (lang === 'en' ? subHealth.summaryEn : subHealth.summaryRu) : 'idle'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void (async () => {
+                        try {
+                          const st = await SelfHealRefreshSubscriptions(true)
+                          setSubHealth(st)
+                        } catch {
+                          setSubHealth(await GetSubscriptionHealth())
+                        }
+                      })()
+                    }
+                    className="px-3 py-1.5 rounded-md bg-[#1E1E1E] border border-[#262626] text-[#EDEDED] shrink-0"
+                  >
+                    Обновить
+                  </button>
+                </div>
+
+                <div className="px-4 py-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[#EDEDED] font-medium">Server Pool &amp; APEX Failover ({poolNodes.length})</span>
+                    <button
+                      type="button"
+                      onClick={() => void RefreshServerPoolHealth().then(setPoolNodes)}
+                      className="px-2.5 py-1 rounded bg-[#1E1E1E] border border-[#262626] text-[#00FFFF]"
+                    >
+                      Health-check
+                    </button>
+                  </div>
+                  {poolNodes.length > 0 && (
+                    <div className="max-h-28 overflow-y-auto divide-y divide-[#262626] font-mono text-[11px]">
+                      {poolNodes.slice(0, 6).map((n) => (
+                        <div key={n.id} className="py-1 flex items-center justify-between">
+                          <span className="truncate text-[#EDEDED]">{n.name}</span>
+                          <span className={n.bestNow ? 'text-[#22C55E]' : 'text-[#8A8A8A]'}>
+                            {n.bestNow ? 'best · ' : ''}
+                            {n.latencyMs > 0 ? `${n.latencyMs}ms` : '--'}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Privacy-First Crash Reports */}
+              <div className="rounded-lg border border-[#262626] bg-[#141414] divide-y divide-[#262626]">
+                <div className="px-4 py-3 flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-[#F8FAFC] font-medium">{t('system.crashTitle')}</div>
+                    <div className="text-[11px] text-[#94A3B8]">
+                      По умолчанию выключено. Без IP, UUID и URL серверов. Отправка только вручную.
+                    </div>
+                  </div>
+                  <ToggleSwitch
+                    checked={Boolean(crashState?.optInEnabled)}
+                    ariaLabel="Crash reports opt-in"
+                    onChange={(checked) => void SetCrashReportOptIn(checked).then(setCrashState)}
+                  />
+                </div>
+
+                <div className="px-4 py-3 space-y-2">
+                  <input
+                    value={crashEndpoint}
+                    onChange={(e) => setCrashEndpoint(e.target.value)}
+                    placeholder="https://provider.example/crash-reports"
+                    className="w-full px-2.5 py-1.5 rounded-md bg-[#0A0A0A] border border-[#262626] font-mono text-[#EDEDED] placeholder-[#5A5A5A]"
+                  />
+                  <pre className="p-2.5 rounded bg-[#0A0A0A] border border-[#262626] font-mono text-[10px] text-[#8A8A8A] max-h-28 overflow-y-auto whitespace-pre-wrap">
+                    {crashPreview || 'Сбоев не зафиксировано.'}
+                  </pre>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-[11px] text-[#8A8A8A]">{crashMsg}</span>
+                    <button
+                      type="button"
+                      disabled={!crashState?.optInEnabled || !crashState?.pendingReport || !crashEndpoint.trim()}
+                      onClick={() =>
+                        void (async () => {
+                          setCrashMsg('')
+                          try {
+                            await SendCrashReport(crashEndpoint)
+                            setCrashState(await GetCrashReportState())
+                            setCrashPreview('')
+                            setCrashMsg('Отчет отправлен.')
+                          } catch (e: unknown) {
+                            setCrashMsg(e instanceof Error ? e.message : String(e))
+                          }
+                        })()
+                      }
+                      className="px-3 py-1.5 rounded-md bg-[#1E1E1E] border border-[#262626] text-[#00FFFF] disabled:opacity-40"
+                    >
+                      {t('system.sendReport')}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* About Footer */}
+              <div className="rounded-lg border border-[#262626] bg-[#141414] px-4 py-3 flex items-center gap-3">
+                <img src={brand.logo_url || valtisLogoPng} alt={brand.name || 'VALTIS'} className="w-8 h-8 rounded-lg object-contain" />
+                <div>
+                  <div className="text-xs font-semibold text-[#EDEDED]">{brand.name && brand.name !== 'VALTIS_NEXT' ? brand.name : 'VALTIS'} 1.1</div>
+                  <div className="text-[11px] font-mono text-[#5A5A5A]">GPL-3.0 · sing-box 1.14.9 + Xray 26.11.9 · Windows Desktop</div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </main>
+    </div>
+  )
+}

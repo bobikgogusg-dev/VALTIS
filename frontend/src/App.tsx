@@ -1,0 +1,413 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Events } from '@wailsio/runtime'
+import { ArrowLeft, Search, Settings, ShieldCheck } from 'lucide-react'
+import {
+  GetNotificationSettings,
+  GetTunnelStatus,
+  RequestAppQuit,
+  SetLanguage,
+} from '../wailsjs/valtis-next/backend/core/coreservice'
+import type { TunnelStatus } from '../wailsjs/valtis-next/backend/tunnel/models'
+import valtisLogoPng from './assets/branding/valtis-logo.png'
+import { BrandingProvider, useBranding } from './components/BrandingProvider'
+import { CommandPalette } from './components/CommandPalette'
+import { ConfirmModal } from './components/ConfirmModal'
+import { stripFlagEmojis } from './components/ServerIcon'
+import { StatusBar } from './components/StatusBar'
+import { Toaster } from './components/Toaster'
+import { TactileButton } from './components/ui/Controls'
+import { Tooltip } from './components/ui/Tooltip'
+import { I18nProvider, useI18n } from './i18n'
+import { AdvancedPage } from './pages/Advanced'
+import { MainPage } from './pages/Main'
+import { useConnectionStore } from './stores/useConnectionStore'
+import { useServersStore } from './stores/useServersStore'
+import { useSettingsStore } from './stores/useSettingsStore'
+import { pushToast, type ToastKind } from './stores/useToastStore'
+import { playSoundEffect, setSoundEffectsEnabled } from './utils/sounds'
+
+function mapBackendToastKind(kind?: string): ToastKind {
+  switch ((kind || '').toLowerCase()) {
+    case 'connect':
+    case 'success':
+      return 'success'
+    case 'error':
+      return 'error'
+    case 'warning':
+    case 'warn':
+    case 'degradation':
+      return 'warn'
+    case 'copy':
+      return 'copy'
+    default:
+      return 'info'
+  }
+}
+
+function AppShell() {
+  const [page, setPage] = useState<'main' | 'advanced'>('main')
+  const [advancedInitialTab, setAdvancedInitialTab] = useState<string>('security')
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [confirmQuitOpen, setConfirmQuitOpen] = useState(false)
+  const [tunnelStatus, setTunnelStatus] = useState<TunnelStatus | null>(null)
+
+  const { brand, providerState } = useBranding()
+  const { t } = useI18n()
+  const status = useConnectionStore((s) => s.status)
+  const metrics = useConnectionStore((s) => s.metrics)
+  const connect = useConnectionStore((s) => s.connect)
+  const disconnect = useConnectionStore((s) => s.disconnect)
+  const syncConn = useConnectionStore((s) => s.sync)
+  const syncLive = useConnectionStore((s) => s.syncLive)
+
+  const profiles = useServersStore((s) => s.profiles)
+  const activeProfileId = useServersStore((s) => s.activeProfileId)
+  const probeResults = useServersStore((s) => s.probeResults)
+  const syncServers = useServersStore((s) => s.sync)
+  const initProbeEvents = useServersStore((s) => s.initProbeEvents)
+  const refreshSubscription = useServersStore((s) => s.refreshSubscription)
+  const startQuickPingAll = useServersStore((s) => s.startQuickPingAll)
+  const selectProfile = useServersStore((s) => s.selectProfile)
+  const syncSettings = useSettingsStore((s) => s.sync)
+
+  const openAdvancedTab = useCallback((tab = 'security') => {
+    setAdvancedInitialTab(tab)
+    setPage('advanced')
+  }, [])
+
+  const isConnected = status?.state === 'CONNECTED'
+  const isConnecting = status?.state === 'CONNECTING' || status?.state === 'RECONNECTING'
+
+  const activeProfile = useMemo(
+    () => profiles.find((p) => p.id === activeProfileId) || profiles[0] || null,
+    [profiles, activeProfileId],
+  )
+  const activeProbe = activeProfile ? probeResults[activeProfile.id] : undefined
+
+  const handleToggleConnect = useCallback(async () => {
+    if (isConnected || isConnecting) {
+      await disconnect()
+      return
+    }
+    if (activeProfile) {
+      playSoundEffect('connect')
+      await connect(activeProfile.id)
+    } else {
+      pushToast({ kind: 'warn', message: 'Нет выбранного сервера. Добавьте подписку или ключ.' })
+    }
+  }, [isConnected, isConnecting, disconnect, connect, activeProfile])
+
+  const handleConnectSpecific = useCallback(
+    async (profileId: string) => {
+      await selectProfile(profileId)
+      playSoundEffect('connect')
+      await connect(profileId)
+      setPage('main')
+    },
+    [selectProfile, connect],
+  )
+
+  useEffect(() => {
+    const unsub = initProbeEvents()
+    void syncConn()
+    void syncServers()
+    void syncSettings()
+    void GetNotificationSettings()
+      .then((cfg) => {
+        if (cfg) setSoundEffectsEnabled(Boolean(cfg.soundEffects))
+      })
+      .catch(() => {})
+    return () => unsub()
+  }, [initProbeEvents, syncConn, syncServers, syncSettings])
+
+  useEffect(() => {
+    void GetTunnelStatus()
+      .then((ts) => setTunnelStatus(ts))
+      .catch(() => {})
+  }, [status?.state, page])
+
+  // Live traffic speed polling while connected (lightweight GetState+GetMetrics only, no Named Pipe poll)
+  useEffect(() => {
+    if (!isConnected) return
+    const id = window.setInterval(() => {
+      void syncLive()
+    }, 1500)
+    return () => window.clearInterval(id)
+  }, [isConnected, syncLive])
+
+  // Subscribe to backend notifications, tray navigation, and tray connect/disconnect refreshes
+  useEffect(() => {
+    let offNotif = () => {}
+    let offNav = () => {}
+    let offState = () => {}
+    try {
+      offNotif = Events.On('valtis:notification', (ev: unknown) => {
+        const raw = (ev as { data?: unknown })?.data
+        const item = (Array.isArray(raw) ? raw[0] : raw) as
+          | { kind?: string; title?: string; message?: string }
+          | undefined
+        if (!item?.message) return
+        const kind = mapBackendToastKind(item.kind)
+        if (kind === 'success') playSoundEffect('connected')
+        if (kind === 'error') playSoundEffect('error')
+        pushToast({
+          kind,
+          title: item.title,
+          message: item.message,
+          action:
+            kind === 'error'
+              ? { label: 'Диагностика', onClick: () => openAdvancedTab('tunnel') }
+              : kind === 'warn'
+                ? { label: 'Подробнее', onClick: () => openAdvancedTab('tunnel') }
+                : undefined,
+        })
+      })
+
+      offNav = Events.On('valtis:navigate', (ev: unknown) => {
+        const raw = (ev as { data?: unknown })?.data
+        const payload = (Array.isArray(raw) ? raw[0] : raw) as { page?: string; tab?: string } | undefined
+        if (payload?.page === 'advanced') {
+          openAdvancedTab(payload.tab || 'security')
+        } else if (payload?.page === 'main') {
+          setPage('main')
+        }
+      })
+
+      offState = Events.On('valtis:state-refresh', () => {
+        void syncConn()
+        void syncServers()
+      })
+    } catch {}
+    return () => {
+      offNotif()
+      offNav()
+      offState()
+    }
+  }, [openAdvancedTab, syncConn, syncServers])
+
+  // V4.4 Global Keyboard Shortcuts (Ctrl+K, Ctrl+,, Ctrl+Shift+C, Ctrl+R, Ctrl+Q, Esc)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const ctrl = e.ctrlKey || e.metaKey
+      const keyLower = e.key.toLowerCase()
+      const targetTag = ((e.target as HTMLElement | null)?.tagName || '').toLowerCase()
+      const isEditable =
+        targetTag === 'input' ||
+        targetTag === 'textarea' ||
+        targetTag === 'select' ||
+        Boolean((e.target as HTMLElement | null)?.isContentEditable)
+
+      if (ctrl && keyLower === 'k') {
+        e.preventDefault()
+        setPaletteOpen((v) => !v)
+        return
+      }
+      if (ctrl && e.key === ',') {
+        e.preventDefault()
+        setPage((p) => (p === 'main' ? 'advanced' : 'main'))
+        return
+      }
+      if (ctrl && e.shiftKey && keyLower === 'c') {
+        e.preventDefault()
+        void handleToggleConnect()
+        return
+      }
+      if (ctrl && keyLower === 'r' && !isEditable) {
+        e.preventDefault()
+        void refreshSubscription()
+        return
+      }
+      if (ctrl && keyLower === 'q') {
+        e.preventDefault()
+        if (isConnected || isConnecting) {
+          setConfirmQuitOpen(true)
+        } else {
+          void RequestAppQuit()
+        }
+        return
+      }
+      if (e.key === 'Escape' && page === 'advanced' && !paletteOpen && !confirmQuitOpen && !isEditable) {
+        setPage('main')
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [handleToggleConnect, refreshSubscription, isConnected, isConnecting, page, paletteOpen, confirmQuitOpen])
+
+  const displayBrandName =
+    brand.name && brand.name !== 'VALTIS_NEXT' ? brand.name : 'VALTIS'
+
+  const tunnelModeUpper = (tunnelStatus?.activeMode || status?.mode || 'mixed')
+    .replace('system_proxy', 'SYSPROXY')
+    .toUpperCase()
+  const tunnelPortText =
+    tunnelModeUpper === 'TUN'
+      ? '· valtis-tun0'
+      : tunnelStatus?.systemProxyApplied && tunnelStatus?.activePorts?.http
+        ? `:${tunnelStatus.activePorts.http} · WinINET`
+        : tunnelStatus?.activePorts?.socks5
+          ? `:${tunnelStatus.activePorts.socks5}`
+          : ''
+
+  const activeName = activeProfile ? stripFlagEmojis(activeProfile.name) : ''
+  const activeLatency =
+    activeProbe && activeProbe.latencyMs >= 0
+      ? activeProbe.subMs && activeProbe.latencyMs === 0
+        ? '<1ms'
+        : `${activeProbe.latencyMs}ms`
+      : metrics?.latencyMs && metrics.latencyMs > 0
+        ? `${metrics.latencyMs}ms`
+        : ''
+
+  return (
+    <div className="dark h-screen w-screen overflow-hidden flex flex-col bg-[#090B0E] text-[#F1F5F9] select-none">
+      {/* Precision Hardware Top Header */}
+      <header className="shrink-0 h-[50px] px-4 border-b border-white/[0.08] flex items-center justify-between bg-[#0D1016] shadow-[inset_0_-1px_0_rgba(0,0,0,0.6)]">
+        <div className="flex items-center gap-2.5 min-w-0">
+          {page === 'advanced' && (
+            <Tooltip content={t('nav.main')} shortcut="Esc" side="bottom">
+              <TactileButton
+                variant="secondary"
+                size="xs"
+                aria-label="Вернуться на главный экран"
+                onClick={() => setPage('main')}
+                icon={<ArrowLeft className="w-3.5 h-3.5" strokeWidth={1.6} />}
+              >
+                <span>Главная</span>
+              </TactileButton>
+            </Tooltip>
+          )}
+
+          <div className="flex items-center gap-2.5 min-w-0">
+            <img
+              src={brand.logo_url || valtisLogoPng}
+              alt={brand.name || 'VALTIS'}
+              className="w-7 h-7 rounded-[7px] object-contain shrink-0"
+            />
+            <span className="text-[13px] font-semibold tracking-[0.12em] text-[#F8FAFC] truncate">
+              {displayBrandName}
+            </span>
+            <span className="px-1.5 py-0.5 rounded bg-[#141922] border border-white/[0.08] text-[10px] font-mono text-[#64748B]">
+              1.1
+            </span>
+            {providerState?.enabled && brand.show_powered_by && (
+              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#141922] text-[#94A3B8] border border-white/[0.08]">
+                Powered by VALTIS
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <Tooltip content="Быстрый поиск локаций, настроек и действий" shortcut="Ctrl+K" side="bottom">
+            <button
+              type="button"
+              aria-label="Открыть палитру команд"
+              onClick={() => setPaletteOpen(true)}
+              className="vt-btn vt-btn-secondary px-2.5 py-1 text-[11px] font-mono rounded-lg text-[#94A3B8]"
+            >
+              <Search className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />
+              <span className="hidden md:inline">Команды</span>
+              <kbd className="px-1 py-0.2 rounded bg-[#0B0E13] border border-white/10 text-[9px] text-[#64748B]">
+                Ctrl+K
+              </kbd>
+            </button>
+          </Tooltip>
+
+          <Tooltip content="Панель защиты: ON/OFF Guard, Рукопожатие uTLS и ТСПУ 16 КБ" side="bottom">
+            <button
+              type="button"
+              aria-label="Открыть панель защиты ТСПУ"
+              onClick={() => openAdvancedTab('security')}
+              className={`vt-btn px-2.5 py-1 text-[11px] font-mono rounded-lg border ${
+                isConnected
+                  ? 'bg-[#10B981]/10 border-[#10B981]/35 text-[#34D399]'
+                  : 'bg-[#141922] border-white/[0.08] text-[#94A3B8] hover:text-[#F8FAFC] hover:border-white/15'
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />
+              <span className="hidden sm:inline">{isConnected ? 'Щит активен' : 'Защита ТСПУ'}</span>
+            </button>
+          </Tooltip>
+
+          <Tooltip content={page === 'main' ? 'Открыть настройки' : 'Вернуться к серверам'} shortcut="Ctrl+," side="bottom">
+            <TactileButton
+              variant={page === 'advanced' ? 'accent' : 'secondary'}
+              size="sm"
+              aria-label={page === 'main' ? 'Настройки' : 'К серверам'}
+              onClick={() => (page === 'main' ? openAdvancedTab('security') : setPage('main'))}
+              icon={<Settings className="w-3.5 h-3.5" strokeWidth={1.6} />}
+            >
+              <span>{page === 'main' ? 'Настройки' : 'К серверам'}</span>
+            </TactileButton>
+          </Tooltip>
+        </div>
+      </header>
+
+      {/* Main Content Area */}
+      {page === 'main' ? (
+        <MainPage onOpenAdvanced={openAdvancedTab} />
+      ) : (
+        <AdvancedPage initialTab={advancedInitialTab} onBack={() => setPage('main')} />
+      )}
+
+      {/* V4.9 24px Persistent Status Bar */}
+      <StatusBar
+        version="1.1"
+        tunnelMode={tunnelModeUpper}
+        tunnelPort={tunnelPortText}
+        state={status?.state || 'IDLE'}
+        serverName={activeName}
+        latencyText={activeLatency}
+        downBps={metrics?.downBps || 0}
+        upBps={metrics?.upBps || 0}
+        activeConns={metrics?.activeConns || 0}
+        onOpenConnections={() => openAdvancedTab('connections')}
+        onOpenLogs={() => openAdvancedTab('logs')}
+        onOpenDiagnostics={() => openAdvancedTab('tunnel')}
+      />
+
+      {/* V4.2 Global In-App Toast Stack */}
+      <Toaster />
+
+      {/* V4.4 Global Command Palette (Ctrl+K) */}
+      <CommandPalette
+        open={paletteOpen}
+        isConnected={isConnected}
+        profiles={profiles}
+        probeResults={probeResults}
+        onClose={() => setPaletteOpen(false)}
+        onToggleConnect={() => void handleToggleConnect()}
+        onConnectProfile={(id) => void handleConnectSpecific(id)}
+        onRefreshSubs={() => void refreshSubscription()}
+        onPingAll={() => void startQuickPingAll(true)}
+        onOpenSettingsTab={(tab) => openAdvancedTab(tab)}
+      />
+
+      {/* V4.4 Quit Confirmation when VPN is Connected */}
+      <ConfirmModal
+        open={confirmQuitOpen}
+        heading="Выйти из VALTIS?"
+        description="Сейчас активно VPN-соединение. При выходе туннель будет безопасно остановлен, а системный прокси Windows восстановлен."
+        confirmLabel="Отключить и выйти"
+        onConfirm={() => {
+          setConfirmQuitOpen(false)
+          void RequestAppQuit()
+        }}
+        onCancel={() => setConfirmQuitOpen(false)}
+      />
+    </div>
+  )
+}
+
+function App() {
+  return (
+    <I18nProvider onBackendLangChange={(lang) => void SetLanguage(lang)}>
+      <BrandingProvider>
+        <AppShell />
+      </BrandingProvider>
+    </I18nProvider>
+  )
+}
+
+export default App

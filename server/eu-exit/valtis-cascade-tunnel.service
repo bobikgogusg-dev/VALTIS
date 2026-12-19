@@ -1,0 +1,25 @@
+[Unit]
+Description=VALTIS_NEXT Reverse SSH Cascade Watchdog (EU -> RU)
+After=network-online.target valtis-eu-exit.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/valtis/cascade.env
+# RU_ENTRY_IP and RU_ENTRY_SSH_PORT are defined in /etc/valtis/cascade.env on EU-VDS only.
+# Private key /etc/valtis/ru_entry_ed25519 never leaves EU-VDS.
+ExecStart=/usr/bin/ssh -N -T \
+  -i /etc/valtis/ru_entry_ed25519 \
+  -o BatchMode=yes \
+  -o StrictHostKeyChecking=accept-new \
+  -o ExitOnForwardFailure=yes \
+  -o ServerAliveInterval=25 \
+  -o ServerAliveCountMax=3 \
+  -p ${RU_ENTRY_SSH_PORT} \
+  -R 0.0.0.0:443:127.0.0.1:8443 \
+  tunnel@${RU_ENTRY_IP}
+Restart=always
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

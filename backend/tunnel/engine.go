@@ -1,0 +1,626 @@
+package tunnel
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// ConflictError carries structured conflict metadata (port / tun / provider) for actionable UI fixes.
+type ConflictError struct {
+	Kind          string
+	PortLabel     string // "socks5" | "http" | "tproxy"
+	Message       string
+	SuggestedPort int
+	SuggestedMode TunnelMode
+}
+
+func (e *ConflictError) Error() string { return e.Message }
+
+// Engine orchestrates all 6 VALTIS_NEXT tunnel modes (TUN, TProxy, SOCKS5, HTTP, System Proxy, Mixed),
+// enforces Provider Policy, checks port/TUN conflicts, builds sing-box inbounds, and manages WinINET System Proxy.
+type Engine struct {
+	mu               sync.Mutex
+	cfg              TunnelConfig
+	policy           ProviderPolicy
+	sysProxy         *SystemProxyManager
+	storagePath      string
+	loadedFromDisk   bool
+	active           bool
+	activeMode       TunnelMode
+	activePorts      map[string]int
+	killSwitchActive bool
+	lastConflict     *ConflictError
+	proxyGuard       bool
+	guardStop        chan struct{}
+	guardTargetAddr  string
+
+	// Injectable probes for deterministic testing without touching host NICs or sockets.
+	tunDetector func() []string
+	portChecker func(addr string, port int) error
+}
+
+// NewEngine constructs a Tunnel Engine with optional storage directory and SystemProxyStore.
+func NewEngine(storageDir string, proxyStore SystemProxyStore) *Engine {
+	e := &Engine{
+		cfg:         DefaultConfig(),
+		sysProxy:    NewSystemProxyManager(proxyStore),
+		activePorts: map[string]int{},
+		proxyGuard:  true,
+		tunDetector: DetectActiveExternalTUNAdapters,
+		portChecker: checkTCPPortFree,
+	}
+	if storageDir != "" {
+		e.storagePath = filepath.Join(storageDir, "tunnel_config.json")
+		if err := e.loadLocked(); err == nil {
+			e.loadedFromDisk = true
+		}
+	}
+	return e
+}
+
+// HasPersistedConfig reports whether tunnel_config.json existed on disk when the engine initialized.
+func (e *Engine) HasPersistedConfig() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.loadedFromDisk
+}
+
+// SetDetectors injects custom TUN and port checks (for deterministic unit/integration tests).
+func (e *Engine) SetDetectors(tunFn func() []string, portFn func(addr string, port int) error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if tunFn != nil {
+		e.tunDetector = tunFn
+	}
+	if portFn != nil {
+		e.portChecker = portFn
+	}
+}
+
+func (e *Engine) loadLocked() error {
+	if e.storagePath == "" {
+		return nil
+	}
+	b, err := os.ReadFile(e.storagePath)
+	if err != nil {
+		return err
+	}
+	var cfg TunnelConfig
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		return err
+	}
+	if err := cfg.NormalizeAndValidate(); err != nil {
+		return err
+	}
+	e.cfg = cfg
+	return nil
+}
+
+func (e *Engine) saveLocked() {
+	if e.storagePath == "" {
+		return
+	}
+	b, err := json.MarshalIndent(e.cfg, "", "  ")
+	if err != nil {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(e.storagePath), 0o700)
+	_ = os.WriteFile(e.storagePath, b, 0o600)
+}
+
+// Config returns a copy of the persisted TunnelConfig.
+func (e *Engine) Config() TunnelConfig {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return cloneConfig(e.cfg)
+}
+
+// SetProviderPolicy applies provider-enforced allowed modes and default mode (Invariant #20).
+func (e *Engine) SetProviderPolicy(policy ProviderPolicy) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	clean := make([]TunnelMode, 0, len(policy.AllowedModes))
+	for _, m := range policy.AllowedModes {
+		if parsed, err := ParseMode(string(m)); err == nil {
+			clean = append(clean, parsed)
+		}
+	}
+	policy.AllowedModes = clean
+	if policy.DefaultMode != "" {
+		if parsed, err := ParseMode(string(policy.DefaultMode)); err == nil {
+			policy.DefaultMode = parsed
+		} else {
+			policy.DefaultMode = ""
+		}
+	}
+	e.policy = policy
+
+	// If current mode violates provider allowlist, automatically switch to provider default or first allowed mode.
+	if !e.policy.IsAllowed(e.cfg.Mode) {
+		if e.policy.DefaultMode != "" && e.policy.IsAllowed(e.policy.DefaultMode) {
+			e.cfg.Mode = e.policy.DefaultMode
+		} else if len(e.policy.AllowedModes) > 0 {
+			e.cfg.Mode = e.policy.AllowedModes[0]
+		}
+		e.saveLocked()
+	}
+}
+
+// UpdateConfig validates and persists TunnelConfig, enforcing Provider Policy.
+func (e *Engine) UpdateConfig(next TunnelConfig) (TunnelStatus, error) {
+	if err := next.NormalizeAndValidate(); err != nil {
+		return e.Status(), err
+	}
+	e.mu.Lock()
+	if e.policy.Locked && next.Mode != e.cfg.Mode {
+		ce := &ConflictError{
+			Kind:          "provider",
+			Message:       "Режим туннеля заблокирован политикой провайдера.",
+			SuggestedMode: e.cfg.Mode,
+		}
+		e.lastConflict = ce
+		e.mu.Unlock()
+		return e.Status(), ce
+	}
+	if !e.policy.IsAllowed(next.Mode) {
+		sug := e.policy.DefaultMode
+		if sug == "" && len(e.policy.AllowedModes) > 0 {
+			sug = e.policy.AllowedModes[0]
+		}
+		ce := &ConflictError{
+			Kind:          "provider",
+			Message:       fmt.Sprintf("Режим %s запрещен политикой провайдера.", strings.ToUpper(string(next.Mode))),
+			SuggestedMode: sug,
+		}
+		e.lastConflict = ce
+		e.mu.Unlock()
+		return e.Status(), ce
+	}
+	// Preserve existing per-profile overrides when caller omits map
+	if len(next.ProfileModes) == 0 && len(e.cfg.ProfileModes) > 0 {
+		next.ProfileModes = cloneProfileModes(e.cfg.ProfileModes)
+	}
+	e.cfg = next
+	e.lastConflict = nil
+	e.saveLocked()
+	e.mu.Unlock()
+	return e.Status(), nil
+}
+
+// SetProfileMode assigns or clears (when mode=="") a per-profile tunnel mode override (Invariant #19).
+func (e *Engine) SetProfileMode(profileID string, mode TunnelMode) (TunnelStatus, error) {
+	if strings.TrimSpace(profileID) == "" {
+		return e.Status(), errors.New("tunnel: empty profile id")
+	}
+	e.mu.Lock()
+	if mode == "" {
+		delete(e.cfg.ProfileModes, profileID)
+		e.saveLocked()
+		e.mu.Unlock()
+		return e.Status(), nil
+	}
+	parsed, err := ParseMode(string(mode))
+	if err != nil {
+		e.mu.Unlock()
+		return e.Status(), err
+	}
+	if !e.policy.IsAllowed(parsed) {
+		ce := &ConflictError{
+			Kind:    "provider",
+			Message: fmt.Sprintf("Режим %s запрещен политикой провайдера.", strings.ToUpper(string(parsed))),
+		}
+		e.lastConflict = ce
+		e.mu.Unlock()
+		return e.Status(), ce
+	}
+	if e.cfg.ProfileModes == nil {
+		e.cfg.ProfileModes = map[string]TunnelMode{}
+	}
+	e.cfg.ProfileModes[profileID] = parsed
+	e.saveLocked()
+	e.mu.Unlock()
+	return e.Status(), nil
+}
+
+// EffectiveConfig resolves the tunnel config for profileID (per-profile override -> global config -> provider constraint).
+func (e *Engine) EffectiveConfig(profileID string) TunnelConfig {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	eff := cloneConfig(e.cfg)
+	if profileID != "" {
+		if pm, ok := e.cfg.ProfileModes[profileID]; ok && IsValidMode(pm) && e.policy.IsAllowed(pm) {
+			eff.Mode = pm
+		}
+	}
+	return eff
+}
+
+// Prepare validates conflicts (provider policy, TUN adapter collisions, port availability) and constructs
+// exact sing-box inbound JSON maps for the resolved mode.
+func (e *Engine) Prepare(profileID string, killSwitchRequested bool) (TunnelConfig, []map[string]any, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	eff := cloneConfig(e.cfg)
+	if profileID != "" {
+		if pm, ok := e.cfg.ProfileModes[profileID]; ok && IsValidMode(pm) {
+			eff.Mode = pm
+		}
+	}
+	if err := eff.NormalizeAndValidate(); err != nil {
+		return eff, nil, err
+	}
+	if !e.policy.IsAllowed(eff.Mode) {
+		sug := e.policy.DefaultMode
+		if sug == "" && len(e.policy.AllowedModes) > 0 {
+			sug = e.policy.AllowedModes[0]
+		}
+		ce := &ConflictError{
+			Kind:          "provider",
+			Message:       fmt.Sprintf("Режим %s запрещен политикой провайдера.", strings.ToUpper(string(eff.Mode))),
+			SuggestedMode: sug,
+		}
+		e.lastConflict = ce
+		return eff, nil, ce
+	}
+
+	// Check external TUN adapter conflict (e.g., active happ-xray or WireGuard TUN)
+	if eff.UsesTUN() && e.tunDetector != nil {
+		if conflicts := e.tunDetector(); len(conflicts) > 0 {
+			ce := &ConflictError{
+				Kind:          "tun",
+				Message:       fmt.Sprintf("Обнаружен активный TUN-адаптер (%s). Отключите другой VPN или переключитесь на SOCKS5.", strings.Join(conflicts, ", ")),
+				SuggestedMode: ModeSOCKS5,
+			}
+			e.lastConflict = ce
+			return eff, nil, ce
+		}
+	}
+
+	// Check port conflicts before launching sing-box
+	listen := eff.EffectiveListenAddr()
+	checkPorts := e.requiredPorts(eff)
+	usedInConfig := map[int]bool{}
+	for _, p := range checkPorts {
+		usedInConfig[p] = true
+	}
+	for label, port := range checkPorts {
+		if e.portChecker != nil {
+			if err := e.portChecker(listen, port); err != nil {
+				sug := e.suggestFreePortLocked(listen, port, usedInConfig)
+				ce := &ConflictError{
+					Kind:          "port",
+					PortLabel:     label,
+					Message:       fmt.Sprintf("Порт %d (%s) уже занят другим приложением. Предлагаем свободный порт %d.", port, strings.ToUpper(label), sug),
+					SuggestedPort: sug,
+				}
+				e.lastConflict = ce
+				return eff, nil, ce
+			}
+		}
+	}
+
+	inbounds := BuildSingBoxInbounds(eff, killSwitchRequested)
+	e.lastConflict = nil
+	return eff, inbounds, nil
+}
+
+// ApplyPostStart activates OS-side state (e.g. WinINET System Proxy) after sing-box binds cleanly.
+func (e *Engine) ApplyPostStart(eff TunnelConfig, killSwitchRequested bool) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	// Ensure stale System Proxy is cleared if switching to a mode that doesn't use it.
+	e.stopProxyGuardLocked()
+	if !eff.UsesSystemProxy() {
+		_ = e.sysProxy.Restore()
+		_, _ = e.sysProxy.ClearStaleLocalhostProxy()
+	} else {
+		addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(eff.HTTPPort))
+		if err := e.sysProxy.Apply(addr); err != nil {
+			return err
+		}
+		if e.proxyGuard {
+			e.startProxyGuardLocked(addr)
+		}
+	}
+
+	e.active = true
+	e.activeMode = eff.Mode
+	e.activePorts = e.requiredPorts(eff)
+	e.killSwitchActive = killSwitchRequested && (eff.KillSwitchSupport() == KillSwitchFull || eff.KillSwitchSupport() == KillSwitchPartial)
+	e.lastConflict = nil
+	return nil
+}
+
+// SetProxyGuardEnabled toggles Clash Verge-style System Proxy Guard auto-repair while connected.
+func (e *Engine) SetProxyGuardEnabled(enabled bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.proxyGuard = enabled
+	if !enabled {
+		e.stopProxyGuardLocked()
+	} else if e.active && e.guardTargetAddr != "" {
+		e.startProxyGuardLocked(e.guardTargetAddr)
+	}
+}
+
+func (e *Engine) startProxyGuardLocked(addr string) {
+	e.stopProxyGuardLocked()
+	e.guardTargetAddr = addr
+	stopCh := make(chan struct{})
+	e.guardStop = stopCh
+	go func(target string, stop <-chan struct{}) {
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				e.mu.Lock()
+				stillActive := e.active && e.proxyGuard && e.guardTargetAddr == target
+				sp := e.sysProxy
+				e.mu.Unlock()
+				if !stillActive {
+					return
+				}
+				if sp != nil {
+					applied, curAddr := sp.IsApplied()
+					if !applied || curAddr != target {
+						_ = sp.Apply(target)
+					}
+				}
+			}
+		}
+	}(addr, stopCh)
+}
+
+func (e *Engine) stopProxyGuardLocked() {
+	if e.guardStop != nil {
+		close(e.guardStop)
+		e.guardStop = nil
+	}
+	e.guardTargetAddr = ""
+}
+
+// Stop tears down OS-side proxy state (guaranteed WinINET restore!) and resets active tracking.
+func (e *Engine) Stop() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.stopProxyGuardLocked()
+	err := e.sysProxy.Restore()
+	e.active = false
+	e.activePorts = map[string]int{}
+	e.killSwitchActive = false
+	return err
+}
+
+// Status returns a complete, React-ready TunnelStatus snapshot.
+func (e *Engine) Status() TunnelStatus {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	effMode := e.cfg.Mode
+	if e.active && e.activeMode != "" {
+		effMode = e.activeMode
+	}
+	tmpCfg := cloneConfig(e.cfg)
+	tmpCfg.Mode = effMode
+
+	ksSupport := tmpCfg.KillSwitchSupport()
+	ksWarning := ""
+	switch ksSupport {
+	case KillSwitchNone:
+		ksWarning = "Kill Switch не работает в этом режиме. Для полной защиты системы выберите TUN или Mixed (с TUN)."
+	case KillSwitchPartial:
+		ksWarning = "Kill Switch в TProxy защищает перенаправленный TCP/UDP трафик, но не ICMP/raw."
+	}
+
+	sysApplied, sysAddr := e.sysProxy.IsApplied()
+	allowed := append([]TunnelMode(nil), e.policy.AllowedModes...)
+	if len(allowed) == 0 {
+		allowed = AllModeIDs()
+	}
+
+	portsCopy := make(map[string]int, len(e.activePorts))
+	for k, v := range e.activePorts {
+		portsCopy[k] = v
+	}
+
+	st := TunnelStatus{
+		Active:              e.active,
+		ActiveMode:          effMode,
+		Config:              cloneConfig(e.cfg),
+		EffectiveListenAddr: e.cfg.EffectiveListenAddr(),
+		ActivePorts:         portsCopy,
+		KillSwitchSupport:   ksSupport,
+		KillSwitchActive:    e.active && e.killSwitchActive,
+		KillSwitchWarning:   ksWarning,
+		SystemProxyApplied:  sysApplied,
+		SystemProxyAddress:  sysAddr,
+		AllowedModes:        allowed,
+		ProviderLocked:      e.policy.Locked,
+		Modes:               AllModes(),
+	}
+	if e.lastConflict != nil {
+		st.ConflictKind = e.lastConflict.Kind
+		st.ConflictPortLabel = e.lastConflict.PortLabel
+		st.ConflictMessage = e.lastConflict.Message
+		st.SuggestedPort = e.lastConflict.SuggestedPort
+		st.SuggestedMode = e.lastConflict.SuggestedMode
+	}
+	return st
+}
+
+func (e *Engine) requiredPorts(cfg TunnelConfig) map[string]int {
+	ports := map[string]int{}
+	switch cfg.Mode {
+	case ModeSOCKS5:
+		ports["socks5"] = cfg.SOCKS5Port
+	case ModeHTTP, ModeSystemProxy:
+		ports["http"] = cfg.HTTPPort
+	case ModeTProxy:
+		ports["tproxy"] = cfg.TProxyPort
+	case ModeMixed:
+		if cfg.Mixed.EnableSOCKS5 {
+			ports["socks5"] = cfg.SOCKS5Port
+		}
+		if cfg.Mixed.EnableHTTP || cfg.Mixed.EnableSystemProxy {
+			ports["http"] = cfg.HTTPPort
+		}
+	}
+	return ports
+}
+
+func (e *Engine) suggestFreePortLocked(addr string, startPort int, exclude map[int]bool) int {
+	for p := startPort + 1; p <= startPort+150 && p <= 65535; p++ {
+		if exclude != nil && exclude[p] {
+			continue
+		}
+		if e.portChecker(addr, p) == nil {
+			return p
+		}
+	}
+	ln, err := net.Listen("tcp", net.JoinHostPort(addr, "0"))
+	if err == nil {
+		defer ln.Close()
+		if ta, ok := ln.Addr().(*net.TCPAddr); ok {
+			return ta.Port
+		}
+	}
+	return startPort + 1000
+}
+
+// CheckPortFree probes whether TCP addr:port is currently free to bind.
+func CheckPortFree(addr string, port int) error {
+	return checkTCPPortFree(addr, port)
+}
+
+func checkTCPPortFree(addr string, port int) error {
+	ln, err := net.Listen("tcp", net.JoinHostPort(addr, strconv.Itoa(port)))
+	if err != nil {
+		return err
+	}
+	_ = ln.Close()
+	return nil
+}
+
+// BuildSingBoxInbounds constructs sing-box 1.14 inbound maps for all 6 tunnel modes.
+func BuildSingBoxInbounds(cfg TunnelConfig, killSwitch bool) []map[string]any {
+	listen := cfg.EffectiveListenAddr()
+	var users []map[string]any
+	if strings.TrimSpace(cfg.Username) != "" {
+		users = []map[string]any{{
+			"username": strings.TrimSpace(cfg.Username),
+			"password": cfg.Password,
+		}}
+	}
+
+	makeTUN := func() map[string]any {
+		mtu := cfg.MTU
+		if mtu < 576 || mtu > 9000 {
+			mtu = 1420
+		}
+		return map[string]any{
+			"type":           "tun",
+			"tag":            "tun-in",
+			"interface_name": "valtis-tun0",
+			"address":        []string{"172.19.0.1/30"},
+			"mtu":            mtu,
+			"auto_route":     true,
+			"strict_route":   true,
+			"stack":          "mixed",
+		}
+	}
+	makeSOCKS := func() map[string]any {
+		m := map[string]any{
+			"type":        "socks",
+			"tag":         "socks-in",
+			"listen":      listen,
+			"listen_port": cfg.SOCKS5Port,
+		}
+		if len(users) > 0 {
+			m["users"] = users
+		}
+		return m
+	}
+	makeHTTP := func() map[string]any {
+		m := map[string]any{
+			"type":        "http",
+			"tag":         "http-in",
+			"listen":      listen,
+			"listen_port": cfg.HTTPPort,
+		}
+		if len(users) > 0 {
+			m["users"] = users
+		}
+		return m
+	}
+	makeTProxy := func() map[string]any {
+		// Linux uses native sing-box tproxy inbound; Windows pairs WFP ALE_CONNECT_REDIRECT with mixed inbound.
+		if runtime.GOOS == "linux" {
+			return map[string]any{
+				"type":        "tproxy",
+				"tag":         "tproxy-in",
+				"listen":      listen,
+				"listen_port": cfg.TProxyPort,
+			}
+		}
+		return map[string]any{
+			"type":        "mixed",
+			"tag":         "tproxy-in",
+			"listen":      listen,
+			"listen_port": cfg.TProxyPort,
+		}
+	}
+
+	inbounds := make([]map[string]any, 0, 4)
+	switch cfg.Mode {
+	case ModeTUN:
+		inbounds = append(inbounds, makeTUN())
+	case ModeTProxy:
+		inbounds = append(inbounds, makeTProxy())
+	case ModeSOCKS5:
+		inbounds = append(inbounds, makeSOCKS())
+	case ModeHTTP, ModeSystemProxy:
+		inbounds = append(inbounds, makeHTTP())
+	case ModeMixed:
+		if cfg.Mixed.EnableTUN {
+			inbounds = append(inbounds, makeTUN())
+		}
+		if cfg.Mixed.EnableSOCKS5 {
+			inbounds = append(inbounds, makeSOCKS())
+		}
+		if cfg.Mixed.EnableHTTP || cfg.Mixed.EnableSystemProxy {
+			inbounds = append(inbounds, makeHTTP())
+		}
+	default:
+		inbounds = append(inbounds, makeSOCKS())
+	}
+	return inbounds
+}
+
+func cloneConfig(c TunnelConfig) TunnelConfig {
+	cp := c
+	cp.ProfileModes = cloneProfileModes(c.ProfileModes)
+	return cp
+}
+
+func cloneProfileModes(m map[string]TunnelMode) map[string]TunnelMode {
+	out := make(map[string]TunnelMode, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}

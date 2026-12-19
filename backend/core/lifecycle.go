@@ -1,0 +1,508 @@
+package core
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	box "github.com/sagernet/sing-box"
+	"github.com/sagernet/sing-box/common/trafficcontrol"
+	sblog "github.com/sagernet/sing-box/log"
+
+	"valtis-next/backend/state"
+)
+
+// CoreBridge abstracts the underlying VPN core lifecycle so platform and UI layers remain decoupled.
+type CoreBridge interface {
+	Start(cfg RuntimeConfig) error
+	Stop() error
+	Reload(cfg RuntimeConfig) error
+	Status() state.Status
+	Metrics() Metrics
+}
+
+// StateHook is invoked synchronously on backend state transitions (used by Windows WFP/TUN hooks).
+type StateHook func(st state.ConnectionState, cfg RuntimeConfig) error
+
+// RemoteTUNRunner delegates privileged sing-box TUN lifecycle (Wintun adapter creation/teardown)
+// to the LocalSystem Windows Service (ValtisNext) so the unprivileged desktop GUI runs without UAC.
+type RemoteTUNRunner interface {
+	IsAvailable() bool
+	StartTUN(rawJSON []byte) (string, error)
+	StopTUN() error
+	TUNStatus() (active bool, iface string, err error)
+	TUNMetrics() (TrafficSnapshot, error)
+	CloseTUNConnection(id string) error
+}
+
+func hasTUNInbound(inbounds []map[string]any) bool {
+	for _, in := range inbounds {
+		if typ, _ := in["type"].(string); strings.EqualFold(typ, "tun") {
+			return true
+		}
+	}
+	return false
+}
+
+// SingBoxEngine implements CoreBridge over an embedded sing-box library instance.
+type SingBoxEngine struct {
+	mu           sync.Mutex
+	logMu        sync.Mutex
+	stateSvc     *state.StateService
+	inst         *box.Box
+	cancel       context.CancelFunc
+	trafficMgr   *trafficcontrol.Manager
+	lastUpBytes  int64
+	lastDnBytes  int64
+	lastSampleAt time.Time
+	remoteTUN    RemoteTUNRunner
+	remoteActive bool
+	xraySidecar  *XraySidecar
+	lastCfg      RuntimeConfig
+	startedAt    time.Time
+	metrics      Metrics
+	logs         []string
+	hooks        []StateHook
+}
+
+var _ CoreBridge = (*SingBoxEngine)(nil)
+
+// NewSingBoxEngine creates a new engine tied to the authoritative StateService.
+func NewSingBoxEngine(stateSvc *state.StateService) *SingBoxEngine {
+	if stateSvc == nil {
+		stateSvc = state.NewStateService()
+	}
+	return &SingBoxEngine{
+		stateSvc: stateSvc,
+		metrics: Metrics{
+			State: state.StateIdle,
+		},
+		logs: make([]string, 0, 128),
+	}
+}
+
+// AddStateHook registers a platform hook (e.g. Windows WFP kill-switch or sleep/wake handler).
+func (e *SingBoxEngine) AddStateHook(h StateHook) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if h != nil {
+		e.hooks = append(e.hooks, h)
+	}
+}
+
+// SetRemoteTUNRunner attaches the LocalSystem Windows Service IPC runner for elevation-free TUN mode.
+func (e *SingBoxEngine) SetRemoteTUNRunner(r RemoteTUNRunner) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.remoteTUN = r
+}
+
+// HasRemoteTUNService reports whether the privileged ValtisNext TUN service is running and reachable.
+func (e *SingBoxEngine) HasRemoteTUNService() bool {
+	e.mu.Lock()
+	r := e.remoteTUN
+	e.mu.Unlock()
+	return r != nil && r.IsAvailable()
+}
+
+// XrayPID returns the PID of VALTIS's own bundled Xray sidecar process (0 when not active).
+func (e *SingBoxEngine) XrayPID() int {
+	e.mu.Lock()
+	sc := e.xraySidecar
+	e.mu.Unlock()
+	return sc.PID()
+}
+
+// QueryRemoteTUNStatus returns live reachability and Wintun adapter status from the service.
+func (e *SingBoxEngine) QueryRemoteTUNStatus() (running bool, active bool, iface string) {
+	e.mu.Lock()
+	r := e.remoteTUN
+	e.mu.Unlock()
+	if r == nil {
+		return false, false, ""
+	}
+	act, ifc, err := r.TUNStatus()
+	if err != nil {
+		return false, false, ""
+	}
+	return true, act, ifc
+}
+
+// AppendLog adds a timestamped entry to the bounded in-memory log buffer (lock-independent from lifecycle mu).
+func (e *SingBoxEngine) AppendLog(level, msg string) {
+	e.appendLogLocked(level, msg)
+}
+
+func (e *SingBoxEngine) appendLogLocked(level, msg string) {
+	line := fmt.Sprintf("%s [%s] %s", time.Now().UTC().Format("15:04:05"), level, msg)
+	e.logMu.Lock()
+	e.logs = append(e.logs, line)
+	if len(e.logs) > 400 {
+		e.logs = e.logs[len(e.logs)-400:]
+	}
+	e.logMu.Unlock()
+}
+
+// GetLogs returns a copy of buffered core logs.
+func (e *SingBoxEngine) GetLogs() []string {
+	e.logMu.Lock()
+	defer e.logMu.Unlock()
+	cp := make([]string, len(e.logs))
+	copy(cp, e.logs)
+	return cp
+}
+
+type engineLogAdapter struct {
+	engine *SingBoxEngine
+}
+
+func (a engineLogAdapter) WriteMessage(level sblog.Level, message string) {
+	if a.engine == nil {
+		return
+	}
+	lvl := "INFO"
+	switch {
+	case level <= sblog.LevelError:
+		lvl = "ERR"
+	case level == sblog.LevelWarn:
+		lvl = "WARN"
+	}
+	a.engine.AppendLog("sing-box/"+lvl, message)
+}
+
+// Start launches the embedded sing-box core with the supplied RuntimeConfig.
+func (e *SingBoxEngine) Start(cfg RuntimeConfig) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if e.inst != nil || e.remoteActive {
+		e.stopLocked()
+	}
+
+	if _, err := e.stateSvc.Transition(state.EventConnectRequested, ""); err != nil {
+		return err
+	}
+	e.appendLogLocked("INFO", fmt.Sprintf("starting core: profile=%s protocol=%s mode=%s", cfg.Profile.Name, cfg.Profile.Protocol, cfg.Mode))
+
+	// Dual-Core routing: profiles using Xray-only transports/encryption (XHTTP / SplitHTTP / ML-KEM-768)
+	// launch bundled Xray-core on a local loopback SOCKS5 port and chain into sing-box for TUN, routing & live stats.
+	var launchedXray *XraySidecar
+	if RequiresXrayCore(cfg.Profile) {
+		sc, xerr := StartXraySidecar(cfg.Profile)
+		if xerr != nil {
+			_, _ = e.stateSvc.Transition(state.EventConnectError, xerr.Error())
+			e.metrics.State = state.StateIdle
+			e.metrics.LastError = xerr.Error()
+			e.appendLogLocked("ERR", "Xray-core sidecar failed: "+xerr.Error())
+			return xerr
+		}
+		launchedXray = sc
+		cfg.XrayBypassHost = cfg.Profile.Address
+		cfg.Profile.Outbound = map[string]any{
+			"type":        "socks",
+			"tag":         "proxy",
+			"server":      "127.0.0.1",
+			"server_port": sc.Port(),
+		}
+		e.appendLogLocked("INFO", fmt.Sprintf("Xray-core dual-core sidecar active on 127.0.0.1:%d (XHTTP/ML-KEM-768 -> sing-box %s)", sc.Port(), cfg.Mode))
+	}
+	stopLaunchedXray := func() {
+		if launchedXray != nil {
+			launchedXray.Stop()
+			launchedXray = nil
+		}
+	}
+
+	needsTUN := strings.EqualFold(cfg.Mode, "tun") || hasTUNInbound(cfg.Inbounds)
+	if needsTUN && e.remoteTUN != nil && e.remoteTUN.IsAvailable() {
+		raw, rerr := BuildSingBoxJSON(cfg)
+		if rerr != nil {
+			stopLaunchedXray()
+			_, _ = e.stateSvc.Transition(state.EventConnectError, rerr.Error())
+			e.metrics.State = state.StateIdle
+			e.metrics.LastError = rerr.Error()
+			e.appendLogLocked("ERR", rerr.Error())
+			return rerr
+		}
+		iface, serr := e.remoteTUN.StartTUN(raw)
+		if serr != nil {
+			stopLaunchedXray()
+			_, _ = e.stateSvc.Transition(state.EventConnectError, serr.Error())
+			e.metrics.State = state.StateIdle
+			e.metrics.LastError = serr.Error()
+			e.appendLogLocked("ERR", "service TUN start failed: "+serr.Error())
+			return serr
+		}
+		for _, h := range e.hooks {
+			if err := h(state.StateConnecting, cfg); err != nil {
+				_ = e.remoteTUN.StopTUN()
+				stopLaunchedXray()
+				_, _ = e.stateSvc.Transition(state.EventConnectError, err.Error())
+				e.metrics.State = state.StateIdle
+				e.metrics.LastError = err.Error()
+				e.appendLogLocked("ERR", "fail-closed platform hook rejected service TUN: "+err.Error())
+				return err
+			}
+		}
+		e.remoteActive = true
+		e.xraySidecar = launchedXray
+		e.lastCfg = cfg
+		e.startedAt = time.Now().UTC()
+		e.lastUpBytes = 0
+		e.lastDnBytes = 0
+		e.lastSampleAt = time.Now()
+		_, _ = e.stateSvc.Transition(state.EventConnectSucceeded, "")
+		e.metrics.State = state.StateConnected
+		e.metrics.ActiveProfile = cfg.Profile.Name
+		e.metrics.Protocol = cfg.Profile.Protocol
+		e.metrics.LastError = ""
+		e.appendLogLocked("INFO", fmt.Sprintf("sing-box TUN adapter active via ValtisNext service (%s)", iface))
+		for _, h := range e.hooks {
+			if err := h(state.StateConnected, cfg); err != nil {
+				e.appendLogLocked("WARN", "post-connect hook warning: "+err.Error())
+			}
+		}
+		return nil
+	}
+
+	inst, cancel, err := NewSingBoxInstanceWithLogger(context.Background(), cfg, engineLogAdapter{engine: e})
+	if err != nil {
+		stopLaunchedXray()
+		_, _ = e.stateSvc.Transition(state.EventConnectError, err.Error())
+		e.metrics.State = state.StateIdle
+		e.metrics.LastError = err.Error()
+		e.appendLogLocked("ERR", err.Error())
+		return err
+	}
+
+	if err := inst.Start(); err != nil {
+		_ = inst.Close()
+		cancel()
+		// Fallback for antivirus/HIPS sandboxes (e.g. Kaspersky blocking bbolt cache-file open):
+		// retry in pure in-memory mode (logWriter=nil -> sing-box disables cache-file completely).
+		if strings.Contains(strings.ToLower(err.Error()), "cache-file") {
+			e.appendLogLocked("WARN", "cache-file restricted by host security policy ("+err.Error()+"); retrying core in memory-only mode")
+			memInst, memCancel, memErr := NewSingBoxInstanceWithLogger(context.Background(), cfg, nil)
+			if memErr == nil {
+				if startErr := memInst.Start(); startErr == nil {
+					inst = memInst
+					cancel = memCancel
+					err = nil
+				} else {
+					_ = memInst.Close()
+					memCancel()
+					err = startErr
+				}
+			} else {
+				err = memErr
+			}
+		}
+		if err != nil {
+			stopLaunchedXray()
+			if needsTUN && (strings.Contains(strings.ToLower(err.Error()), "access is denied") || strings.Contains(strings.ToLower(err.Error()), "wintun") || strings.Contains(strings.ToLower(err.Error()), "tun")) {
+				err = fmt.Errorf("не удалось создать TUN-адаптер valtis-tun0: служба ValtisNext не запущена (установите через VALTIS-Setup или кнопку «Установить TUN-службу» в Настройки -> Туннель). Детали: %w", err)
+			}
+			_, _ = e.stateSvc.Transition(state.EventConnectError, err.Error())
+			e.metrics.State = state.StateIdle
+			e.metrics.LastError = err.Error()
+			e.appendLogLocked("ERR", "sing-box start failed: "+err.Error())
+			return err
+		}
+	}
+
+	// Fail-closed: run pre-connect platform hooks (e.g. Windows WFP kill switch) BEFORE entering CONNECTED.
+	for _, h := range e.hooks {
+		if err := h(state.StateConnecting, cfg); err != nil {
+			_ = inst.Close()
+			cancel()
+			stopLaunchedXray()
+			_, _ = e.stateSvc.Transition(state.EventConnectError, err.Error())
+			e.metrics.State = state.StateIdle
+			e.metrics.LastError = err.Error()
+			e.appendLogLocked("ERR", "fail-closed platform hook rejected connection: "+err.Error())
+			return err
+		}
+	}
+
+	e.inst = inst
+	e.cancel = cancel
+	e.xraySidecar = launchedXray
+	tm := trafficcontrol.NewManager()
+	if r := inst.Router(); r != nil {
+		r.AppendTracker(tm)
+	}
+	e.trafficMgr = tm
+	e.lastUpBytes = 0
+	e.lastDnBytes = 0
+	e.lastSampleAt = time.Now()
+	e.lastCfg = cfg
+	e.startedAt = time.Now().UTC()
+	_, _ = e.stateSvc.Transition(state.EventConnectSucceeded, "")
+
+	e.metrics.State = state.StateConnected
+	e.metrics.ActiveProfile = cfg.Profile.Name
+	e.metrics.Protocol = cfg.Profile.Protocol
+	e.metrics.LastError = ""
+	e.appendLogLocked("INFO", "sing-box core connected")
+
+	for _, h := range e.hooks {
+		if err := h(state.StateConnected, cfg); err != nil {
+			e.appendLogLocked("WARN", "post-connect hook warning: "+err.Error())
+		}
+	}
+	return nil
+}
+
+// Stop shuts down the active sing-box instance cleanly and notifies platform hooks.
+func (e *SingBoxEngine) Stop() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.stopLocked()
+	return nil
+}
+
+func (e *SingBoxEngine) stopLocked() {
+	if e.remoteActive && e.remoteTUN != nil {
+		_ = e.remoteTUN.StopTUN()
+		e.remoteActive = false
+	}
+	if e.trafficMgr != nil {
+		e.trafficMgr.CloseAllConnections()
+		e.trafficMgr = nil
+	}
+	if e.inst != nil {
+		_ = e.inst.Close()
+		e.inst = nil
+	}
+	if e.cancel != nil {
+		e.cancel()
+		e.cancel = nil
+	}
+	if e.xraySidecar != nil {
+		e.xraySidecar.Stop()
+		e.xraySidecar = nil
+	}
+	_, _ = e.stateSvc.Transition(state.EventDisconnect, "")
+	e.metrics.State = state.StateIdle
+	e.metrics.DownBps = 0
+	e.metrics.UpBps = 0
+	e.metrics.TotalDown = 0
+	e.metrics.TotalUp = 0
+	e.metrics.ActiveConns = 0
+	e.lastUpBytes = 0
+	e.lastDnBytes = 0
+	e.appendLogLocked("INFO", "sing-box core stopped")
+
+	for _, h := range e.hooks {
+		_ = h(state.StateIdle, e.lastCfg)
+	}
+}
+
+// Reload atomically stops and restarts the core with updated configuration.
+func (e *SingBoxEngine) Reload(cfg RuntimeConfig) error {
+	_ = e.Stop()
+	return e.Start(cfg)
+}
+
+// Status returns the authoritative state machine status.
+func (e *SingBoxEngine) Status() state.Status {
+	st, _ := e.stateSvc.GetStatus()
+	return st
+}
+
+// TrafficSnapshot computes live upload/download speed, session totals, and active connections
+// for both local sing-box instances and LocalSystem service TUN instances.
+func (e *SingBoxEngine) TrafficSnapshot() TrafficSnapshot {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if e.metrics.State != state.StateConnected {
+		return TrafficSnapshot{Connections: []ActiveConnection{}}
+	}
+
+	var totalUp, totalDown int64
+	var conns []ActiveConnection
+	if e.remoteActive && e.remoteTUN != nil {
+		if snap, err := e.remoteTUN.TUNMetrics(); err == nil {
+			totalUp = snap.TotalUpBytes
+			totalDown = snap.TotalDownBytes
+			conns = snap.Connections
+		}
+	} else if e.trafficMgr != nil {
+		totalUp, totalDown, conns = SnapshotTrafficManager(e.trafficMgr)
+	}
+	if conns == nil {
+		conns = []ActiveConnection{}
+	}
+
+	now := time.Now()
+	dt := now.Sub(e.lastSampleAt).Seconds()
+	upBps := e.metrics.UpBps
+	dnBps := e.metrics.DownBps
+	if dt >= 0.4 {
+		dUp := totalUp - e.lastUpBytes
+		dDn := totalDown - e.lastDnBytes
+		if dUp < 0 {
+			dUp = 0
+		}
+		if dDn < 0 {
+			dDn = 0
+		}
+		upBps = int64(float64(dUp) / dt)
+		dnBps = int64(float64(dDn) / dt)
+		e.lastUpBytes = totalUp
+		e.lastDnBytes = totalDown
+		e.lastSampleAt = now
+		e.metrics.UpBps = upBps
+		e.metrics.DownBps = dnBps
+	}
+	e.metrics.TotalUp = totalUp
+	e.metrics.TotalDown = totalDown
+	e.metrics.ActiveConns = len(conns)
+
+	return TrafficSnapshot{
+		UpBps:          upBps,
+		DownBps:        dnBps,
+		TotalUpBytes:   totalUp,
+		TotalDownBytes: totalDown,
+		ActiveCount:    len(conns),
+		Connections:    conns,
+	}
+}
+
+// CloseConnection terminates a single active connection by ID.
+func (e *SingBoxEngine) CloseConnection(id string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.remoteActive && e.remoteTUN != nil {
+		return e.remoteTUN.CloseTUNConnection(id) == nil
+	}
+	return CloseTrafficConnection(e.trafficMgr, id)
+}
+
+// CloseAllConnections terminates all active connections.
+func (e *SingBoxEngine) CloseAllConnections() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.remoteActive && e.remoteTUN != nil {
+		_ = e.remoteTUN.CloseTUNConnection("*")
+		return
+	}
+	CloseAllTrafficConnections(e.trafficMgr)
+}
+
+// Metrics returns a thread-safe snapshot of runtime telemetry with live traffic speed updates.
+func (e *SingBoxEngine) Metrics() Metrics {
+	if e.Status().State == state.StateConnected {
+		_ = e.TrafficSnapshot()
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	m := e.metrics
+	if m.State == state.StateConnected && !e.startedAt.IsZero() {
+		m.UptimeSec = int64(time.Since(e.startedAt).Seconds())
+	}
+	return m
+}

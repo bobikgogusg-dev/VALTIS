@@ -1,0 +1,235 @@
+name: VALTIS_NEXT Release (SignPath Authenticode)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Release version (e.g. 1.1.3)"
+        required: false
+        default: "1.1.3"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    outputs:
+      artifact_id: ${{ steps.upload_unsigned.outputs.artifact-id }}
+      version: ${{ steps.meta.outputs.version }}
+      commit: ${{ steps.meta.outputs.commit }}
+      build_date: ${{ steps.meta.outputs.build_date }}
+    env:
+      GO_TAGS: "with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,badlinkname"
+      PROD_TAGS: "production,with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,wv2runtime.browser,badlinkname"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Wails v3 CLI and go-winres
+        shell: pwsh
+        run: |
+          go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+          go install github.com/tc-hib/go-winres@v0.3.3
+
+      - name: Resolve reproducible release metadata
+        id: meta
+        shell: pwsh
+        run: |
+          $ver = "${{ github.event.inputs.release_version }}"
+          if ([string]::IsNullOrWhiteSpace($ver)) {
+            $tag = "${{ github.ref_name }}"
+            $ver = $tag -replace '^v', ''
+            if ([string]::IsNullOrWhiteSpace($ver) -or $ver -eq 'main') { $ver = "1.1.0" }
+          }
+          $commit = (git rev-parse --short HEAD)
+          $unix = (git show -s --format=%ct HEAD)
+          $bdate = [DateTimeOffset]::FromUnixTimeSeconds([long]$unix).UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ")
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "commit=$commit" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "build_date=$bdate" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Generate Wails bindings and build frontend
+        shell: pwsh
+        run: |
+          wails3 generate bindings -ts -d frontend/wailsjs -clean=true
+          Push-Location frontend
+          npm ci --no-audit --no-fund
+          npm run build
+          Pop-Location
+
+      - name: Verify tests before release build
+        shell: pwsh
+        run: |
+          go vet -tags "$env:GO_TAGS" ./...
+          go test -count=1 -tags "$env:GO_TAGS" -ldflags "-checklinkname=0" ./backend/...
+          ./tests/run_all.ps1
+
+      - name: Build multi-arch Windows binaries (amd64, arm64, 386)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = "${{ steps.meta.outputs.version }}"
+          $commit = "${{ steps.meta.outputs.commit }}"
+          $bdate = "${{ steps.meta.outputs.build_date }}"
+          $ldflags = "-H windowsgui -checklinkname=0 -X main.version=$ver -X main.commit=$commit -X main.buildDate=$bdate"
+          $map = @{ amd64 = "windows-x64"; arm64 = "windows-arm64"; "386" = "windows-x86" }
+          New-Item -ItemType Directory -Force -Path dist-unsigned | Out-Null
+
+          foreach ($arch in @("amd64", "arm64", "386")) {
+            $sub = Join-Path "dist-unsigned" $map[$arch]
+            New-Item -ItemType Directory -Force -Path $sub | Out-Null
+            $exe = Join-Path $sub "ValtisNext.exe"
+            Remove-Item -Force -ErrorAction SilentlyContinue rsrc_windows_*.syso
+            try {
+              go-winres make --in winres/winres.json --arch $arch --out rsrc
+              $env:CGO_ENABLED = "0"
+              $env:GOOS = "windows"
+              $env:GOARCH = $arch
+              go build -buildvcs=true -tags "$env:PROD_TAGS" -ldflags "$ldflags" -o $exe .
+            } finally {
+              Remove-Item -Force -ErrorAction SilentlyContinue rsrc_windows_*.syso
+            }
+            $vi = (Get-Item $exe).VersionInfo
+            foreach ($f in @("CompanyName","FileDescription","FileVersion","InternalName","LegalCopyright","OriginalFilename","ProductName","ProductVersion")) {
+              if ([string]::IsNullOrWhiteSpace($vi.$f)) { throw "Missing VersionInfo field $f in $exe" }
+            }
+          }
+
+          $lines = Get-ChildItem dist-unsigned -Recurse -Filter "*.exe" | Sort-Object FullName | ForEach-Object {
+            $rel = $_.FullName.Substring((Resolve-Path dist-unsigned).Path.Length + 1).Replace('\', '/')
+            $h = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant()
+            "$h  $rel"
+          }
+          [System.IO.File]::WriteAllText("dist-unsigned/SHA256SUMS.unsigned.txt", (($lines -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding($false)))
+
+      - name: Build native Windows MSI installers (x64, arm64, x86)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          ./scripts/ensure_xray.ps1 -Arch all
+          dotnet tool install --global wix --version 5.0.2
+          wix extension add -g WixToolset.UI.wixext/5.0.2
+          $ver = "${{ steps.meta.outputs.version }}"
+          ./scripts/build_msi.ps1 -Arch all -Version $ver -BuildsRoot dist-unsigned
+
+      - name: Upload unsigned Windows build artifact
+        id: upload_unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-unsigned
+          path: dist-unsigned/
+
+  sign-windows:
+    needs: build-windows
+    runs-on: windows-latest
+    steps:
+      - name: Check SignPath Foundation credentials
+        id: check_signpath
+        shell: pwsh
+        env:
+          SP_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SP_ORG: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:SP_TOKEN) -or [string]::IsNullOrWhiteSpace($env:SP_ORG)) {
+            Write-Host "SignPath secrets not configured yet; skipping signing step (unsigned artifacts remain available in windows-unsigned)."
+            "enabled=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } else {
+            "enabled=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
+
+      - name: Submit Authenticode signing request to SignPath Foundation
+        if: steps.check_signpath.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ secrets.SIGNPATH_PROJECT_SLUG || 'VALTIS' }}
+          signing-policy-slug: ${{ secrets.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ secrets.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG || 'msi-and-exe-signing' }}
+          github-artifact-id: ${{ needs.build-windows.outputs.artifact_id }}
+          wait-for-completion: true
+          output-artifact-directory: signed/
+
+      - name: Verify Authenticode signatures and recompute SHA256SUMS.txt
+        if: steps.check_signpath.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $bins = Get-ChildItem signed -Recurse -File | Where-Object { $_.Extension -in @('.exe', '.msi') } | Sort-Object FullName
+          if ($bins.Count -eq 0) { throw "No signed .msi/.exe artifacts found in signed/" }
+          $root = (Resolve-Path signed).Path
+          $lines = @()
+          foreach ($bin in $bins) {
+            $sig = Get-AuthenticodeSignature $bin.FullName
+            Write-Host "$($bin.FullName) -> Status=$($sig.Status) Signer=$($sig.SignerCertificate.Subject)"
+            if ($sig.Status -ne "Valid") {
+              throw "Authenticode verification failed for $($bin.FullName): $($sig.Status)"
+            }
+            $rel = $bin.FullName.Substring($root.Length + 1).Replace('\', '/')
+            $h = (Get-FileHash -Algorithm SHA256 $bin.FullName).Hash.ToLowerInvariant()
+            $lines += "$h  $rel"
+          }
+          [System.IO.File]::WriteAllText("signed/SHA256SUMS.txt", (($lines -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding($false)))
+
+      - name: Upload signed Windows release bundle
+        if: steps.check_signpath.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-signed
+          path: signed/
+
+      - name: Attach signed installers, binaries and SHA256SUMS.txt to draft release
+        if: steps.check_signpath.outputs.enabled == 'true' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $shaBlock = Get-Content signed/SHA256SUMS.txt -Raw
+          $notes = @"
+          VALTIS $tag (Windows Signed Release)
+
+          Signed: yes (SignPath Foundation Authenticode) | Commit: ${{ needs.build-windows.outputs.commit }}
+          Free code signing provided by SignPath.io, certificate by SignPath Foundation.
+
+          Verify signature:
+          ```powershell
+          Get-AuthenticodeSignature .\VALTIS-*.msi
+          ```
+
+          SHA256SUMS.txt (computed strictly after Authenticode signing):
+          ```
+          $shaBlock
+          ```
+          "@
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          Get-ChildItem signed/installer -Filter "*.msi" -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item $_.FullName (Join-Path release-assets $_.Name) -Force
+          }
+          Copy-Item signed/windows-x64/ValtisNext.exe release-assets/ValtisNext-windows-x64.exe
+          Copy-Item signed/windows-arm64/ValtisNext.exe release-assets/ValtisNext-windows-arm64.exe
+          Copy-Item signed/windows-x86/ValtisNext.exe release-assets/ValtisNext-windows-x86.exe
+          $flatLines = Get-ChildItem release-assets -File | Where-Object { $_.Extension -in @('.exe', '.msi') } | Sort-Object Name | ForEach-Object {
+            $h = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant()
+            "$h  $($_.Name)"
+          }
+          [System.IO.File]::WriteAllText("release-assets/SHA256SUMS.txt", (($flatLines -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding($false)))
+          gh release create $tag release-assets/* --draft --title "VALTIS $tag" --notes $notes

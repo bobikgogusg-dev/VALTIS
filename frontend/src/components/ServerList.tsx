@@ -1,0 +1,1620 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Activity,
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  ClipboardPaste,
+  Code2,
+  Copy,
+  CreditCard,
+  Edit3,
+  ExternalLink,
+  Globe,
+  GripVertical,
+  History,
+  ImagePlus,
+  KeyRound,
+  Layers,
+  Megaphone,
+  MessageCircle,
+  MoreHorizontal,
+  Palette,
+  Pin,
+  PinOff,
+  Play,
+  Plus,
+  QrCode,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Send,
+  Shield,
+  Sparkles,
+  Square,
+  Tag,
+  Trash2,
+  Zap,
+} from 'lucide-react'
+import { OpenExternalURL } from '../../wailsjs/valtis-next/backend/core/coreservice'
+import type {
+  LocationCustomizationSnapshot,
+  ProbeProgress,
+  Profile,
+  QuickLink,
+  Subscription,
+} from '../../wailsjs/valtis-next/backend/core/models'
+import type { ProbeResult } from '../../wailsjs/valtis-next/backend/probe/models'
+import { Health } from '../../wailsjs/valtis-next/backend/probe/models'
+import type { FullProbeProgress } from '../stores/useServersStore'
+import { copyWithToast } from '../utils/clipboard'
+import { formatProtocolLabel } from '../utils/protocolLabel'
+import { cardFontClass, LocationDivider } from './CardStyleModal'
+import { ConfirmModal } from './ConfirmModal'
+import { PingTest } from './PingTest'
+import { QRModal } from './QRModal'
+import { RawJSONModal } from './RawJSONModal'
+import { COUNTRIES, ServerIcon, stripFlagEmojis } from './ServerIcon'
+import { ContextMenu, type ContextMenuItem } from './ui/ContextMenu'
+import { TactileButton } from './ui/Controls'
+import { Tooltip } from './ui/Tooltip'
+
+interface ServerListProps {
+  profiles: Profile[]
+  subscriptions?: Subscription[]
+  manualPinned?: boolean
+  manualCollapsed?: boolean
+  busySubId?: string
+  activeProfileId: string
+  autoMode?: boolean
+  bestServerId?: string
+  subHealthText?: string
+  protocolFilter: string
+  probeResults: Record<string, ProbeResult>
+  refreshingIds?: Record<string, boolean>
+  fullProbeState?: Record<string, FullProbeProgress>
+  probeProgress?: ProbeProgress | null
+  autoDisableDead?: boolean
+  customSnap?: LocationCustomizationSnapshot | null
+  busyImport: boolean
+  busyPing: boolean
+  initialLoading?: boolean
+  hwidText?: string
+  error?: string
+  notice?: string
+  onSelect: (id: string) => void
+  onConnectProfile?: (id: string) => void
+  onQuickRename?: (profile: Profile, nextName: string) => Promise<void>
+  onSelectAuto?: () => void
+  onDelete: (id: string) => void
+  onToggleSubPin?: (subId: string) => Promise<void>
+  onToggleSubCollapse?: (subId: string) => Promise<void>
+  onSetAllSubsCollapsed?: (collapsed: boolean) => Promise<void>
+  onRefreshSingleSub?: (subId: string) => Promise<void>
+  onDeleteSubscription?: (subId: string) => Promise<void>
+  onFilterChange: (proto: string) => void
+  onOpenIconPicker: (profile: Profile) => void
+  onOpenStylePicker: (profile: Profile) => void
+  onOpenMetaEditor?: (profile: Profile) => void
+  onReorder?: (orderedIds: string[]) => Promise<void>
+  onRestoreDeleted?: (ids: string[]) => Promise<void>
+  onOpenProbeDetails: (profile: Profile) => void
+  onImport: (raw: string) => Promise<boolean>
+  onRefresh: () => Promise<void>
+  onPingAll: () => Promise<void>
+  onForceRefreshPing: () => Promise<void>
+  onCancelPing: () => Promise<void>
+}
+
+const FILTERS = [
+  { id: 'ALL', label: 'Все' },
+  { id: 'valtis-genup', label: 'GenUp' },
+  { id: 'valtis-ghost', label: 'GHOST' },
+  { id: 'valtis-anchor', label: 'ANCHOR' },
+  { id: 'valtis-apex', label: 'APEX' },
+  { id: 'vless', label: 'VLESS' },
+  { id: 'vmess', label: 'VMess' },
+  { id: 'trojan', label: 'Trojan' },
+  { id: 'shadowsocks', label: 'SS' },
+  { id: 'hysteria2', label: 'HY2' },
+  { id: 'wireguard', label: 'WG' },
+  { id: 'amneziawg', label: 'AWG' },
+]
+
+function protocolDescription(p: Profile): string {
+  switch ((p.protocol || '').toLowerCase()) {
+    case 'valtis-ghost':
+      return 'VALTIS-GHOST · скорость + маскировка трафика'
+    case 'valtis-anchor':
+      return 'VALTIS-ANCHOR · надежный фолбэк с Noise_NK'
+    case 'valtis-apex':
+      return 'VALTIS-APEX · адаптивная лестница протоколов'
+    case 'valtis-genup':
+    case 'genup':
+      return 'VALTIS-GenUp · адаптивный анти-DPI/ML транспорт'
+    case 'vless':
+      return `${formatProtocolLabel(p)} · легковесный прокси-транспорт`
+    case 'hysteria2':
+    case 'hy2':
+      return 'Hysteria2 · QUIC-транспорт для сетей с потерями'
+    default:
+      return `${formatProtocolLabel(p)} · совместимый протокол`
+  }
+}
+
+function countryNameRu(code?: string): string {
+  const c = (code || '').toUpperCase()
+  const hit = COUNTRIES.find((x) => x.code === c)
+  return hit ? hit.ru : c || 'Локация'
+}
+
+export const ServerList: React.FC<ServerListProps> = ({
+  profiles,
+  subscriptions = [],
+  manualPinned = false,
+  manualCollapsed = false,
+  busySubId = '',
+  activeProfileId,
+  autoMode,
+  bestServerId,
+  subHealthText,
+  protocolFilter,
+  probeResults,
+  refreshingIds,
+  fullProbeState,
+  probeProgress,
+  autoDisableDead = true,
+  customSnap,
+  busyImport,
+  busyPing,
+  initialLoading = false,
+  hwidText,
+  error,
+  notice,
+  onSelect,
+  onConnectProfile,
+  onQuickRename,
+  onSelectAuto,
+  onDelete,
+  onToggleSubPin,
+  onToggleSubCollapse,
+  onSetAllSubsCollapsed,
+  onRefreshSingleSub,
+  onDeleteSubscription,
+  onFilterChange,
+  onOpenIconPicker,
+  onOpenStylePicker,
+  onOpenMetaEditor,
+  onReorder,
+  onRestoreDeleted,
+  onOpenProbeDetails,
+  onImport,
+  onRefresh,
+  onPingAll,
+  onForceRefreshPing,
+  onCancelPing,
+}) => {
+  const [showAdd, setShowAdd] = useState(false)
+  const [showRestore, setShowRestore] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [tagFilter, setTagFilter] = useState('ALL')
+  const [subFilter, setSubFilter] = useState('ALL')
+  const [confirmDeleteSub, setConfirmDeleteSub] = useState<{ id: string; title: string } | null>(null)
+  const [qrState, setQrState] = useState<{ open: boolean; mode: 'scan' | 'show'; profile: Profile | null }>({
+    open: false,
+    mode: 'scan',
+    profile: null,
+  })
+  const [rawJsonTarget, setRawJsonTarget] = useState<Profile | null>(null)
+  const [dragId, setDragId] = useState<string | null>(null)
+  const [dragOverId, setDragOverId] = useState<string | null>(null)
+  const [draft, setDraft] = useState('')
+  const [clipErr, setClipErr] = useState('')
+  const [nowMs, setNowMs] = useState(() => Date.now())
+
+  // Inline rename state (triggered from right-click ContextMenu -> Переименовать)
+  const [renamingId, setRenamingId] = useState<string | null>(null)
+  const [renameDraft, setRenameDraft] = useState('')
+
+  // Unified right-click context menu state (V4.3)
+  const [ctxMenu, setCtxMenu] = useState<{ open: boolean; x: number; y: number; items: ContextMenuItem[] }>({
+    open: false,
+    x: 0,
+    y: 0,
+    items: [],
+  })
+
+  const listRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 10_000)
+    return () => window.clearInterval(id)
+  }, [])
+
+  const overrides = customSnap?.overrides || {}
+  const deletedList = customSnap?.deleted || []
+
+  const allTags = useMemo(() => {
+    const set = new Set<string>(['VIP', 'Игры', '4K', 'AI'])
+    for (const ov of Object.values(overrides)) {
+      for (const t of ov?.tags || []) set.add(t)
+    }
+    return Array.from(set)
+  }, [overrides])
+
+  const filtered = useMemo(() => {
+    let base = protocolFilter === 'ALL' ? profiles : profiles.filter((p) => p.protocol === protocolFilter)
+    if (tagFilter !== 'ALL') {
+      base = base.filter((p) => (overrides[p.id]?.tags || []).includes(tagFilter))
+    }
+    const q = searchQuery.trim().toLowerCase()
+    if (q) {
+      base = base.filter((p) => {
+        const ov = overrides[p.id]
+        const displayName = (ov?.customName || p.name).toLowerCase()
+        const tagsStr = (ov?.tags || []).join(' ').toLowerCase()
+        const grpStr = (ov?.group || '').toLowerCase()
+        return displayName.includes(q) || p.address.toLowerCase().includes(q) || tagsStr.includes(q) || grpStr.includes(q)
+      })
+    }
+    if (!autoDisableDead) return base
+    return [...base].sort((a, b) => {
+      const aDead = probeResults[a.id]?.autoDisabled ? 1 : 0
+      const bDead = probeResults[b.id]?.autoDisabled ? 1 : 0
+      return aDead - bDead
+    })
+  }, [profiles, protocolFilter, tagFilter, searchQuery, overrides, probeResults, autoDisableDead])
+
+  const handleDropOn = async (targetId: string) => {
+    setDragOverId(null)
+    if (!dragId || dragId === targetId || !onReorder) return
+    const ids = profiles.map((p) => p.id)
+    const fromIdx = ids.indexOf(dragId)
+    const toIdx = ids.indexOf(targetId)
+    if (fromIdx < 0 || toIdx < 0) return
+    ids.splice(fromIdx, 1)
+    ids.splice(toIdx, 0, dragId)
+    setDragId(null)
+    await onReorder(ids)
+  }
+
+  const protoCounts = useMemo(() => {
+    const counts: Record<string, number> = { ALL: profiles.length }
+    for (const p of profiles) {
+      counts[p.protocol] = (counts[p.protocol] || 0) + 1
+    }
+    return counts
+  }, [profiles])
+
+  interface SubSection {
+    id: string
+    title: string
+    subtitle: string
+    description: string
+    quickLinks: QuickLink[]
+    pinned: boolean
+    collapsed: boolean
+    isManual: boolean
+    totalCount: number
+    workingCount: number
+    deadCount: number
+    checkedCount: number
+    items: Profile[]
+    hasActive: boolean
+  }
+
+  const formatTrafficShort = (used: number, total: number): string => {
+    if (!total || total <= 0) return ''
+    const gb = (b: number) => (b / (1024 * 1024 * 1024)).toFixed(b >= 10 * 1024 * 1024 * 1024 ? 0 : 1)
+    return `${gb(used)} / ${gb(total)} ГБ`
+  }
+
+  const renderQuickLinkIcon = (kind: string) => {
+    switch (kind) {
+      case 'support':
+        return <MessageCircle className="w-3 h-3 shrink-0" strokeWidth={1.5} />
+      case 'telegram':
+        return <Send className="w-3 h-3 shrink-0" strokeWidth={1.5} />
+      case 'announce':
+        return <Megaphone className="w-3 h-3 shrink-0" strokeWidth={1.5} />
+      case 'renew':
+        return <CreditCard className="w-3 h-3 shrink-0" strokeWidth={1.5} />
+      case 'web':
+        return <Globe className="w-3 h-3 shrink-0" strokeWidth={1.5} />
+      default:
+        return <ExternalLink className="w-3 h-3 shrink-0" strokeWidth={1.5} />
+    }
+  }
+
+  const sections = useMemo<SubSection[]>(() => {
+    const knownSubIds = new Set(subscriptions.map((s) => s.id))
+    const totalBySub: Record<string, number> = {}
+    const workingBySub: Record<string, number> = {}
+    const deadBySub: Record<string, number> = {}
+    const activeBySub: Record<string, boolean> = {}
+
+    for (const p of profiles) {
+      const key = p.subId && knownSubIds.has(p.subId) ? p.subId : '__manual__'
+      totalBySub[key] = (totalBySub[key] || 0) + 1
+      if (p.id === activeProfileId) activeBySub[key] = true
+
+      const pr = probeResults[p.id]
+      if (pr) {
+        const isRed = Boolean(pr.protocolTested && pr.health === Health.HealthRed)
+        const isDead = Boolean(isRed || pr.autoDisabled || (!pr.locationAlive && pr.latencyMs < 0))
+        const isAlive = Boolean(!isDead && (pr.locationAlive || pr.latencyMs > 0 || (pr.subMs && pr.latencyMs === 0)))
+        if (isAlive) {
+          workingBySub[key] = (workingBySub[key] || 0) + 1
+        } else if (isDead) {
+          deadBySub[key] = (deadBySub[key] || 0) + 1
+        }
+      } else if (p.latencyMs > 0) {
+        workingBySub[key] = (workingBySub[key] || 0) + 1
+      } else if (p.latencyMs < 0) {
+        deadBySub[key] = (deadBySub[key] || 0) + 1
+      }
+    }
+
+    const filteredBySub: Record<string, Profile[]> = {}
+    for (const p of filtered) {
+      const key = p.subId && knownSubIds.has(p.subId) ? p.subId : '__manual__'
+      if (!filteredBySub[key]) filteredBySub[key] = []
+      filteredBySub[key].push(p)
+    }
+
+    const list: SubSection[] = subscriptions.map((s) => {
+      const metaParts: string[] = []
+      if (s.expire && s.expire > 0) {
+        const dt = new Date(s.expire * 1000)
+        metaParts.push(`до ${dt.toLocaleDateString('ru-RU')}`)
+      }
+      const trafficStr = formatTrafficShort((s.upload || 0) + (s.download || 0), s.total || 0)
+      if (trafficStr) metaParts.push(trafficStr)
+      if (metaParts.length === 0 && s.url) {
+        try {
+          metaParts.push(new URL(s.url).host)
+        } catch {}
+      }
+      const working = workingBySub[s.id] || 0
+      const dead = deadBySub[s.id] || 0
+      return {
+        id: s.id,
+        title: s.name || metaParts[0] || 'Подписка',
+        subtitle: metaParts.join(' · '),
+        description: (s.description || '').trim(),
+        quickLinks: Array.isArray(s.quickLinks) ? s.quickLinks : [],
+        pinned: Boolean(s.pinned),
+        collapsed: Boolean(s.collapsed),
+        isManual: false,
+        totalCount: totalBySub[s.id] || 0,
+        workingCount: working,
+        deadCount: dead,
+        checkedCount: working + dead,
+        items: filteredBySub[s.id] || [],
+        hasActive: Boolean(activeBySub[s.id]),
+      }
+    })
+
+    if ((totalBySub['__manual__'] || 0) > 0) {
+      const working = workingBySub['__manual__'] || 0
+      const dead = deadBySub['__manual__'] || 0
+      list.push({
+        id: '__manual__',
+        title: 'Отдельные ключи',
+        subtitle: 'Добавлены вручную',
+        description: '',
+        quickLinks: [],
+        pinned: Boolean(manualPinned),
+        collapsed: Boolean(manualCollapsed),
+        isManual: true,
+        totalCount: totalBySub['__manual__'] || 0,
+        workingCount: working,
+        deadCount: dead,
+        checkedCount: working + dead,
+        items: filteredBySub['__manual__'] || [],
+        hasActive: Boolean(activeBySub['__manual__']),
+      })
+    }
+
+    list.sort((a, b) => Number(b.pinned) - Number(a.pinned))
+    return list
+  }, [subscriptions, profiles, filtered, probeResults, activeProfileId, manualPinned, manualCollapsed])
+
+  const visibleSections = useMemo(() => {
+    if (subFilter === 'ALL') return sections
+    const match = sections.filter((s) => s.id === subFilter)
+    return match.length > 0 ? match : sections
+  }, [sections, subFilter])
+
+  const flatVisibleProfiles = useMemo(() => {
+    const out: Profile[] = []
+    for (const sec of visibleSections) {
+      const forceOpenBySearch = searchQuery.trim().length > 0 && sec.items.length > 0
+      if (!sec.collapsed || forceOpenBySearch) {
+        out.push(...sec.items)
+      }
+    }
+    return out
+  }, [visibleSections, searchQuery])
+
+  const allCollapsed = useMemo(
+    () => sections.length > 0 && sections.every((s) => s.collapsed),
+    [sections],
+  )
+
+  const hasActiveFilter = Boolean(searchQuery.trim() || protocolFilter !== 'ALL' || tagFilter !== 'ALL' || subFilter !== 'ALL')
+
+  const resetAllFilters = () => {
+    setSearchQuery('')
+    onFilterChange('ALL')
+    setTagFilter('ALL')
+    setSubFilter('ALL')
+  }
+
+  const handlePasteClipboard = async () => {
+    setClipErr('')
+    try {
+      const text = await navigator.clipboard.readText()
+      if (!text || !text.trim()) {
+        setClipErr('Буфер обмена пуст. Скопируйте ссылку подписки или ключ VPN.')
+        return
+      }
+      const ok = await onImport(text)
+      if (ok) {
+        setShowAdd(false)
+        setDraft('')
+      }
+    } catch {
+      setShowAdd(true)
+      setClipErr('Нажмите Ctrl+V в поле ниже и нажмите «Импорт».')
+    }
+  }
+
+  const handleAdd = async () => {
+    if (!draft.trim()) return
+    setClipErr('')
+    const ok = await onImport(draft)
+    if (ok) {
+      setDraft('')
+      setShowAdd(false)
+    }
+  }
+
+  // Build ContextMenu items for a Server Row (V4.3)
+  const openServerContextMenu = (x: number, y: number, p: Profile, displayName: string) => {
+    const items: ContextMenuItem[] = [
+      {
+        id: 'connect',
+        label: 'Подключиться',
+        icon: <Play className="w-3.5 h-3.5 text-[#22C55E]" strokeWidth={1.6} />,
+        shortcut: 'Enter',
+        onSelect: () => {
+          if (onConnectProfile) onConnectProfile(p.id)
+          else onSelect(p.id)
+        },
+      },
+      {
+        id: 'probe',
+        label: 'Пинговать (Full probe)',
+        icon: <Activity className="w-3.5 h-3.5 text-[#00FFFF]" strokeWidth={1.6} />,
+        onSelect: () => onOpenProbeDetails(p),
+      },
+      { id: 'sep-1', separator: true },
+      {
+        id: 'copy-uri',
+        label: 'Копировать конфиг',
+        icon: <Copy className="w-3.5 h-3.5 text-[#94A3B8]" strokeWidth={1.6} />,
+        shortcut: 'Ctrl+C',
+        disabled: !p.rawUri,
+        onSelect: () => void copyWithToast(p.rawUri || `${p.protocol}://${p.address}:${p.port}`, 'конфиг'),
+      },
+      {
+        id: 'show-qr',
+        label: 'Показать QR-код',
+        icon: <QrCode className="w-3.5 h-3.5 text-[#00FFFF]" strokeWidth={1.6} />,
+        disabled: !p.rawUri,
+        onSelect: () => setQrState({ open: true, mode: 'show', profile: p }),
+      },
+      {
+        id: 'edit-raw-json',
+        label: 'Редактировать JSON',
+        icon: <Code2 className="w-3.5 h-3.5 text-[#00FFAA]" strokeWidth={1.6} />,
+        onSelect: () => setRawJsonTarget(p),
+      },
+      {
+        id: 'copy-name',
+        label: 'Копировать имя',
+        icon: <Copy className="w-3.5 h-3.5 text-[#94A3B8]" strokeWidth={1.6} />,
+        onSelect: () => void copyWithToast(displayName, 'имя'),
+      },
+      { id: 'sep-2', separator: true },
+      {
+        id: 'icon',
+        label: 'Установить иконку',
+        icon: <ImagePlus className="w-3.5 h-3.5 text-[#94A3B8]" strokeWidth={1.6} />,
+        onSelect: () => onOpenIconPicker(p),
+      },
+      {
+        id: 'rename',
+        label: 'Переименовать',
+        icon: <Edit3 className="w-3.5 h-3.5 text-[#94A3B8]" strokeWidth={1.6} />,
+        onSelect: () => {
+          setRenamingId(p.id)
+          setRenameDraft(displayName)
+        },
+      },
+      ...(onOpenMetaEditor
+        ? [
+            {
+              id: 'tag',
+              label: 'Добавить тег / группу',
+              icon: <Tag className="w-3.5 h-3.5 text-[#94A3B8]" strokeWidth={1.6} />,
+              onSelect: () => onOpenMetaEditor(p),
+            },
+          ]
+        : []),
+      {
+        id: 'style',
+        label: 'Шрифт и разделитель',
+        icon: <Palette className="w-3.5 h-3.5 text-[#94A3B8]" strokeWidth={1.6} />,
+        onSelect: () => onOpenStylePicker(p),
+      },
+      { id: 'sep-3', separator: true },
+      {
+        id: 'archive',
+        label: 'В архив (7 дней)',
+        icon: <Trash2 className="w-3.5 h-3.5" strokeWidth={1.6} />,
+        danger: true,
+        onSelect: () => onDelete(p.id),
+      },
+    ]
+    setCtxMenu({ open: true, x, y, items })
+  }
+
+  // Build ContextMenu items for Subscription Group Header (V4.3)
+  const openSubContextMenu = (x: number, y: number, sec: SubSection, isCollapsed: boolean) => {
+    const items: ContextMenuItem[] = [
+      ...(!sec.isManual && onRefreshSingleSub
+        ? [
+            {
+              id: 'sub-refresh',
+              label: 'Обновить подписку',
+              icon: <RefreshCw className="w-3.5 h-3.5 text-[#00FFFF]" strokeWidth={1.6} />,
+              onSelect: () => void onRefreshSingleSub(sec.id),
+            },
+          ]
+        : []),
+      ...(onToggleSubPin
+        ? [
+            {
+              id: 'sub-pin',
+              label: sec.pinned ? 'Открепить' : 'Закрепить вверху',
+              icon: sec.pinned ? <PinOff className="w-3.5 h-3.5" strokeWidth={1.6} /> : <Pin className="w-3.5 h-3.5" strokeWidth={1.6} />,
+              onSelect: () => void onToggleSubPin(sec.id),
+            },
+          ]
+        : []),
+      ...(onToggleSubCollapse
+        ? [
+            {
+              id: 'sub-collapse',
+              label: isCollapsed ? 'Развернуть' : 'Свернуть',
+              icon: isCollapsed ? <ChevronDown className="w-3.5 h-3.5" strokeWidth={1.6} /> : <ChevronUp className="w-3.5 h-3.5" strokeWidth={1.6} />,
+              onSelect: () => void onToggleSubCollapse(sec.id),
+            },
+          ]
+        : []),
+      ...(onSetAllSubsCollapsed
+        ? [
+            {
+              id: 'sub-collapse-all',
+              label: allCollapsed ? 'Развернуть все' : 'Свернуть все',
+              icon: <ChevronsDownUp className="w-3.5 h-3.5" strokeWidth={1.6} />,
+              onSelect: () => void onSetAllSubsCollapsed(!allCollapsed),
+            },
+          ]
+        : []),
+      ...(!sec.isManual && onDeleteSubscription
+        ? [
+            { id: 'sep-sub', separator: true },
+            {
+              id: 'sub-delete',
+              label: 'Удалить подписку',
+              icon: <Trash2 className="w-3.5 h-3.5" strokeWidth={1.6} />,
+              danger: true,
+              onSelect: () => setConfirmDeleteSub({ id: sec.id, title: sec.title }),
+            },
+          ]
+        : []),
+    ]
+    setCtxMenu({ open: true, x, y, items })
+  }
+
+  // Build ContextMenu for Empty List Area (V4.3)
+  const openEmptyContextMenu = (x: number, y: number) => {
+    setCtxMenu({
+      open: true,
+      x,
+      y,
+      items: [
+        {
+          id: 'add-sub',
+          label: 'Добавить подписку / ключ',
+          icon: <Plus className="w-3.5 h-3.5 text-[#00FFFF]" strokeWidth={1.6} />,
+          onSelect: () => setShowAdd(true),
+        },
+        {
+          id: 'paste-clip',
+          label: 'Вставить из буфера',
+          icon: <ClipboardPaste className="w-3.5 h-3.5 text-[#34D399]" strokeWidth={1.6} />,
+          onSelect: () => void handlePasteClipboard(),
+        },
+      ],
+    })
+  }
+
+  // Keyboard list navigation (V4.4: ArrowUp/ArrowDown, Enter to connect, Ctrl+C to copy URI)
+  const handleListKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const tag = ((e.target as HTMLElement | null)?.tagName || '').toLowerCase()
+    if (tag === 'input' || tag === 'textarea') return
+    if (flatVisibleProfiles.length === 0) return
+
+    const curIdx = flatVisibleProfiles.findIndex((p) => p.id === activeProfileId)
+
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      const next = flatVisibleProfiles[(curIdx + 1) % flatVisibleProfiles.length]
+      if (next) onSelect(next.id)
+      return
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      const prev = flatVisibleProfiles[(curIdx - 1 + flatVisibleProfiles.length) % flatVisibleProfiles.length]
+      if (prev) onSelect(prev.id)
+      return
+    }
+    if (e.key === 'Enter' && curIdx >= 0) {
+      e.preventDefault()
+      const cur = flatVisibleProfiles[curIdx]
+      if (onConnectProfile) onConnectProfile(cur.id)
+      else onSelect(cur.id)
+      return
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && curIdx >= 0) {
+      const selText = window.getSelection()?.toString()
+      if (!selText) {
+        e.preventDefault()
+        const cur = flatVisibleProfiles[curIdx]
+        void copyWithToast(cur.rawUri || `${cur.protocol}://${cur.address}:${cur.port}`, stripFlagEmojis(cur.name))
+      }
+    }
+  }
+
+  const commitInlineRename = async (p: Profile) => {
+    setRenamingId(null)
+    if (onQuickRename) {
+      await onQuickRename(p, renameDraft)
+    }
+  }
+
+  return (
+    <section className="flex flex-col min-h-0 overflow-hidden bg-[#090B0E]">
+      {/* Top Toolbar with Tactile Keycap Buttons + Tooltips */}
+      <div className="shrink-0 px-4 py-2.5 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-2 bg-[#0D1016]">
+        <div className="flex items-center gap-2 min-w-0">
+          <h2 className="text-[13px] font-semibold text-[#F8FAFC]">Серверы</h2>
+          <span className="px-1.5 py-0.5 rounded bg-[#151A22] border border-white/[0.08] text-[11px] font-mono text-[#94A3B8] tabular-nums">
+            {filtered.length}
+          </span>
+          {subHealthText && (
+            <Tooltip content={subHealthText} side="bottom">
+              <span className="text-[11px] font-mono text-[#64748B] truncate max-w-[180px]">· {subHealthText}</span>
+            </Tooltip>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <Tooltip content="Вставить подписку или ключ VPN из буфера обмена" side="bottom">
+            <TactileButton
+              variant="accent"
+              size="sm"
+              loading={busyImport}
+              aria-label="Вставить подписку или ключ из буфера обмена"
+              onClick={() => void handlePasteClipboard()}
+              icon={<ClipboardPaste className="w-3.5 h-3.5" strokeWidth={1.6} />}
+            >
+              <span>{busyImport ? 'Загрузка...' : 'Из буфера'}</span>
+            </TactileButton>
+          </Tooltip>
+
+          <Tooltip content="Сканировать QR-код с экрана или файла / зашифровать ссылку" side="bottom">
+            <TactileButton
+              variant="secondary"
+              size="sm"
+              aria-label="QR-код: сканирование и экспорт"
+              onClick={() => setQrState({ open: true, mode: 'scan', profile: null })}
+              className="px-2"
+              icon={<QrCode className="w-3.5 h-3.5 text-[#00FFFF]" strokeWidth={1.6} />}
+            />
+          </Tooltip>
+
+          {busyPing ? (
+            <Tooltip content="Остановить текущую проверку задержек" side="bottom">
+              <TactileButton
+                variant="danger"
+                size="sm"
+                aria-label="Отменить проверку пинга"
+                onClick={() => void onCancelPing()}
+                icon={<Square className="w-3 h-3 fill-current" strokeWidth={1.6} />}
+              >
+                <span>Отмена</span>
+              </TactileButton>
+            </Tooltip>
+          ) : (
+            <>
+              <Tooltip
+                content={
+                  profiles.length === 0
+                    ? 'Недоступно: сначала добавьте хотя бы один сервер'
+                    : 'Проверить пинг всех локаций (реальный URLTest / handshake)'
+                }
+                side="bottom"
+              >
+                <span>
+                  <TactileButton
+                    variant="secondary"
+                    size="sm"
+                    disabled={profiles.length === 0}
+                    aria-label="Проверить пинг всех локаций"
+                    onClick={() => void onPingAll()}
+                    icon={<Zap className="w-3.5 h-3.5 text-[#F59E0B]" strokeWidth={1.6} />}
+                  >
+                    <span>Пинг</span>
+                  </TactileButton>
+                </span>
+              </Tooltip>
+
+              <Tooltip
+                content={
+                  profiles.length === 0
+                    ? 'Недоступно: список серверов пуст'
+                    : 'Сбросить кэш пинга и заново проверить все локации'
+                }
+                side="bottom"
+              >
+                <span>
+                  <TactileButton
+                    variant="secondary"
+                    size="sm"
+                    disabled={profiles.length === 0}
+                    aria-label="Force refresh пинга"
+                    onClick={() => void onForceRefreshPing()}
+                    className="px-2"
+                    icon={<RotateCcw className="w-3.5 h-3.5 text-[#94A3B8]" strokeWidth={1.6} />}
+                  />
+                </span>
+              </Tooltip>
+            </>
+          )}
+
+          <Tooltip content="Обновить все подписки" shortcut="Ctrl+R" side="bottom">
+            <TactileButton
+              variant="secondary"
+              size="sm"
+              disabled={busyImport}
+              aria-label="Обновить подписки"
+              onClick={() => void onRefresh()}
+              className="px-2"
+              icon={
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${busyImport ? 'animate-spin text-valtis-cyan' : 'text-[#94A3B8]'}`}
+                  strokeWidth={1.6}
+                />
+              }
+            />
+          </Tooltip>
+
+          <Tooltip content="Добавить подписку или ключ вручную" side="bottom">
+            <TactileButton
+              variant={showAdd ? 'primary' : 'secondary'}
+              size="sm"
+              aria-label="Добавить ключ или подписку"
+              onClick={() => setShowAdd((v) => !v)}
+              icon={<Plus className="w-3.5 h-3.5" strokeWidth={1.75} />}
+            >
+              <span>Ключ</span>
+            </TactileButton>
+          </Tooltip>
+        </div>
+      </div>
+
+      {/* Search + Compact Protocol & Tag Filter Bar */}
+      <div className="shrink-0 px-4 py-2 border-b border-white/[0.08] bg-[#0B0E13] space-y-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative flex-1 min-w-[180px]">
+            <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-2.5 top-2" strokeWidth={1.6} />
+            <input
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Поиск по имени, IP, тегу или группе..."
+              aria-label="Поиск локаций"
+              className="vt-input w-full pl-8 pr-3 py-1.5 text-xs placeholder-[#64748B]"
+            />
+          </div>
+
+          <div className="flex items-center gap-1 flex-wrap">
+            {allTags.map((t) => (
+              <button
+                key={t}
+                type="button"
+                onClick={() => setTagFilter(tagFilter === t ? 'ALL' : t)}
+                className={`vt-btn px-2 py-1 text-[11px] font-mono rounded-md ${
+                  tagFilter === t ? 'vt-btn-accent-soft' : 'vt-btn-secondary text-[#94A3B8]'
+                }`}
+              >
+                #{t}
+              </button>
+            ))}
+
+            {deletedList.length > 0 && onRestoreDeleted && (
+              <Tooltip content="Показать удаленные локации (доступно восстановление в течение 7 дней)">
+                <button
+                  type="button"
+                  onClick={() => setShowRestore((v) => !v)}
+                  className="vt-btn px-2 py-1 rounded-md bg-[#F59E0B]/10 border border-[#F59E0B]/35 text-[#FBBF24] text-[11px] font-mono hover:bg-[#F59E0B]/15"
+                >
+                  <History className="w-3 h-3" strokeWidth={1.6} />
+                  <span>Архив ({deletedList.length})</span>
+                </button>
+              </Tooltip>
+            )}
+          </div>
+        </div>
+
+        {/* Protocol filter chips */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1">
+            {FILTERS.map((f) => {
+              const cnt = protoCounts[f.id] || 0
+              if (f.id !== 'ALL' && cnt === 0 && protocolFilter !== f.id) return null
+              return (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => onFilterChange(f.id)}
+                  className={`px-2 py-0.5 rounded text-[11px] font-mono transition-colors ${
+                    protocolFilter === f.id
+                      ? 'bg-[#1E1E1E] text-[#00FFFF] border border-[#00FFFF]/40'
+                      : 'text-[#8A8A8A] hover:text-[#EDEDED] border border-transparent hover:bg-[#141414]'
+                  }`}
+                >
+                  {f.label}
+                  {cnt > 0 && f.id !== 'ALL' ? ` ${cnt}` : ''}
+                </button>
+              )
+            })}
+          </div>
+
+          {sections.length > 0 && (
+            <div className="flex items-center gap-1.5">
+              {sections.length > 1 && (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setSubFilter('ALL')}
+                    className={`px-2 py-0.5 rounded text-[10px] font-mono ${
+                      subFilter === 'ALL'
+                        ? 'bg-[#1E1E1E] text-[#EDEDED] border border-[#262626]'
+                        : 'text-[#5A5A5A] hover:text-[#EDEDED]'
+                    }`}
+                  >
+                    Все ({sections.length})
+                  </button>
+                  {sections.map((sec) => (
+                    <button
+                      key={sec.id}
+                      type="button"
+                      onClick={() => setSubFilter(subFilter === sec.id ? 'ALL' : sec.id)}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono max-w-[140px] ${
+                        subFilter === sec.id
+                          ? 'bg-[#1E1E1E] text-[#00FFFF] border border-[#00FFFF]/40'
+                          : 'text-[#8A8A8A] hover:text-[#EDEDED]'
+                      }`}
+                    >
+                      {sec.pinned && <Pin className="w-2.5 h-2.5 shrink-0" strokeWidth={1.5} />}
+                      <span className="truncate">{sec.title}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {onSetAllSubsCollapsed && (
+                <Tooltip content={allCollapsed ? 'Развернуть все подписки' : 'Свернуть все подписки'} side="bottom">
+                  <button
+                    type="button"
+                    aria-label={allCollapsed ? 'Развернуть все подписки' : 'Свернуть все подписки'}
+                    onClick={() => void onSetAllSubsCollapsed(!allCollapsed)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] text-[#8A8A8A] hover:text-[#EDEDED] hover:bg-[#141414] border border-transparent hover:border-[#262626] transition-colors"
+                  >
+                    {allCollapsed ? (
+                      <>
+                        <ChevronsUpDown className="w-3 h-3" strokeWidth={1.5} />
+                        <span>Развернуть</span>
+                      </>
+                    ) : (
+                      <>
+                        <ChevronsDownUp className="w-3 h-3" strokeWidth={1.5} />
+                        <span>Свернуть</span>
+                      </>
+                    )}
+                  </button>
+                </Tooltip>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Restore Archived Locations Panel */}
+      {showRestore && deletedList.length > 0 && onRestoreDeleted && (
+        <div className="shrink-0 px-4 py-2.5 border-b border-[#262626] bg-[#141414] space-y-2 text-xs">
+          <div className="flex items-center justify-between">
+            <span className="text-[#F59E0B] font-medium">Удаленные локации (хранятся 7 дней)</span>
+            <button
+              type="button"
+              onClick={async () => {
+                await onRestoreDeleted(deletedList.map((d) => d.id))
+                setShowRestore(false)
+              }}
+              className="px-2 py-0.5 rounded bg-[#1E1E1E] border border-[#262626] text-[#22C55E] font-mono text-[11px]"
+            >
+              Восстановить все
+            </button>
+          </div>
+          <div className="max-h-28 overflow-y-auto divide-y divide-[#262626] font-mono text-[11px]">
+            {deletedList.map((d) => (
+              <div key={d.id} className="py-1 flex items-center justify-between gap-2">
+                <span className="text-[#8A8A8A] truncate">
+                  {stripFlagEmojis(d.name)} ({d.address})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void onRestoreDeleted([d.id])}
+                  className="px-2 py-0.5 rounded bg-[#1E1E1E] hover:border-[#00FFFF]/40 border border-[#262626] text-[#00FFFF] text-[10px] shrink-0"
+                >
+                  Вернуть
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Active External TUN Warning Strip (P2 Fix 5) */}
+      {probeProgress?.tunActive && (
+        <div className="shrink-0 px-4 py-1.5 border-b border-[#F59E0B]/35 bg-[#F59E0B]/10 text-[11px] font-mono text-[#FBBF24] flex items-center gap-2">
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />
+          <span className="truncate">
+            Активен внешний TUN ({(probeProgress.tunAdapters || ['external-tun']).join(', ')}): замеры пинга могут быть неточными.
+          </span>
+        </div>
+      )}
+
+      {/* Non-blocking Ping Progress Bar */}
+      {busyPing && probeProgress && probeProgress.total > 0 && (
+        <div aria-busy="true" className="shrink-0 px-4 py-1.5 border-b border-[#262626] bg-[#141414] space-y-1">
+          <div className="flex items-center justify-between text-[11px] font-mono">
+            <span className="text-[#00FFFF] truncate">
+              Проверка: {probeProgress.done}/{probeProgress.total}
+              {probeProgress.currentName ? ` · ${stripFlagEmojis(probeProgress.currentName)}` : ''}
+            </span>
+            <span className="text-[#8A8A8A] shrink-0 tabular-nums">
+              {Math.round((probeProgress.done / Math.max(1, probeProgress.total)) * 100)}%
+            </span>
+          </div>
+          <div className="w-full h-0.5 bg-[#262626] overflow-hidden">
+            <div
+              className="h-full bg-[#00FFFF] transition-all duration-150"
+              style={{
+                width: `${Math.min(100, Math.round((probeProgress.done / Math.max(1, probeProgress.total)) * 100))}%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Actionable Error / Notice strip (V4.6) */}
+      {(error || clipErr || notice) && (
+        <div
+          className={`shrink-0 px-4 py-2 border-b border-[#262626] text-xs font-mono flex items-center justify-between gap-2 ${
+            error || clipErr ? 'bg-[#141414] text-[#EF4444]' : 'bg-[#141414] text-[#22C55E]'
+          }`}
+        >
+          <span className="break-words min-w-0">{error || clipErr || notice}</span>
+          {error && (
+            <TactileButton variant="secondary" size="xs" onClick={() => void onRefresh()}>
+              Обновить
+            </TactileButton>
+          )}
+        </div>
+      )}
+
+      {/* Add Key / Subscription Panel */}
+      {showAdd && (
+        <div className="shrink-0 px-4 py-3 border-b border-[#262626] bg-[#141414] space-y-2 vt-modal-enter">
+          <div className="text-[11px] text-[#8A8A8A]">
+            Вставьте ссылку подписки (`https://.../sub/...`, `happ://add/...`, `v2raytun://...`) или прямой ключ (`genup://`, `vless://`, `vmess://`, `trojan://`, `ss://`, `hy2://`, `vltis-ghost://`).
+          </div>
+          <textarea
+            rows={3}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder="https://example.com/sub/token  или  vless://..."
+            aria-label="Ссылка подписки или ключ VPN"
+            className="w-full p-2.5 rounded-md bg-[#0A0A0A] border border-[#262626] text-xs font-mono text-[#EDEDED] placeholder-[#5A5A5A] focus:outline-none focus:border-[#00FFFF] select-text"
+          />
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-mono text-[#5A5A5A] truncate">
+              {hwidText ? `HWID: ${hwidText}` : 'HWID: активен'}
+            </span>
+            <div className="flex gap-2">
+              <TactileButton variant="ghost" size="sm" onClick={() => setShowAdd(false)}>
+                Отмена
+              </TactileButton>
+              <TactileButton
+                variant="primary"
+                size="sm"
+                loading={busyImport}
+                disabled={!draft.trim()}
+                onClick={() => void handleAdd()}
+              >
+                {busyImport ? 'Загрузка...' : 'Импорт'}
+              </TactileButton>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Sticky Table Column Header */}
+      {filtered.length > 0 && (
+        <div className="shrink-0 px-4 py-1.5 border-b border-[#262626] bg-[#0A0A0A] grid grid-cols-[1fr_132px_190px_52px] items-center gap-2 text-[10px] font-mono uppercase tracking-wider text-[#5A5A5A]">
+          <span className="pl-1">Сервер</span>
+          <span>Протокол</span>
+          <span className="text-right pr-2">Задержка</span>
+          <span />
+        </div>
+      )}
+
+      {/* Scrollable Table Body (supports ArrowUp/ArrowDown, Enter, Ctrl+C, right-click empty area) */}
+      <div
+        ref={listRef}
+        tabIndex={0}
+        onKeyDown={handleListKeyDown}
+        onContextMenu={(e) => {
+          if (e.target === e.currentTarget) {
+            e.preventDefault()
+            openEmptyContextMenu(e.clientX, e.clientY)
+          }
+        }}
+        className="flex-1 overflow-y-auto focus:outline-none"
+      >
+        {profiles.length > 0 && onSelectAuto && (
+          <button
+            type="button"
+            onClick={onSelectAuto}
+            className={`w-full px-4 py-2 border-b border-[#262626] flex items-center justify-between gap-2 text-left transition-colors duration-150 ${
+              autoMode ? 'bg-[#141414] border-l-2 border-l-[#00FFFF]' : 'bg-[#0A0A0A] hover:bg-[#1A1A1A]'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Sparkles className="w-4 h-4 text-[#00FFFF] shrink-0" strokeWidth={1.5} />
+              <div className="min-w-0 flex items-center gap-2">
+                <span className="text-xs font-medium text-[#EDEDED]">Автовыбор</span>
+                <span className="text-[11px] text-[#5A5A5A] truncate">Лучший узел по пингу и стабильности</span>
+              </div>
+            </div>
+            {autoMode && <Check className="w-4 h-4 text-[#00FFFF] shrink-0" strokeWidth={1.5} />}
+          </button>
+        )}
+
+        {/* V4.6 Skeleton Loading State (5 shimmer rows) */}
+        {initialLoading && profiles.length === 0 ? (
+          <div aria-busy="true" aria-label="Загрузка списка серверов" className="divide-y divide-[#262626]">
+            {[0, 1, 2, 3, 4].map((idx) => (
+              <div key={idx} className="px-4 py-3 grid grid-cols-[1fr_132px_190px_52px] items-center gap-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-6 h-4 rounded vt-skeleton shrink-0" />
+                  <div className="space-y-1.5 flex-1">
+                    <div className="h-3 w-36 rounded vt-skeleton" />
+                    <div className="h-2.5 w-24 rounded vt-skeleton" />
+                  </div>
+                </div>
+                <div className="h-3 w-20 rounded vt-skeleton" />
+                <div className="h-4 w-24 ml-auto rounded vt-skeleton" />
+                <div className="h-4 w-5 ml-auto rounded vt-skeleton" />
+              </div>
+            ))}
+          </div>
+        ) : filtered.length === 0 ? (
+          /* V4.6 Actionable Empty States (No Subscriptions vs Empty Filter) */
+          <div
+            onContextMenu={(e) => {
+              e.preventDefault()
+              openEmptyContextMenu(e.clientX, e.clientY)
+            }}
+            className="py-14 px-6 text-center space-y-3"
+          >
+            {profiles.length === 0 ? (
+              <>
+                <div className="text-xs text-[#EDEDED] font-medium">Нет подписок и серверов</div>
+                <div className="text-[11px] text-[#8A8A8A]">
+                  Добавьте ссылку подписки или вставьте VPN-ключ из буфера обмена.
+                </div>
+                <div className="flex items-center justify-center gap-2 pt-1">
+                  <TactileButton variant="primary" size="sm" onClick={() => setShowAdd(true)}>
+                    Добавить подписку
+                  </TactileButton>
+                  <TactileButton variant="accent" size="sm" onClick={() => void handlePasteClipboard()}>
+                    Вставить из буфера
+                  </TactileButton>
+                </div>
+                {hwidText && <div className="text-[10px] font-mono text-[#5A5A5A] pt-1">x-hwid: {hwidText}</div>}
+              </>
+            ) : (
+              <>
+                <div className="text-xs text-[#EDEDED]">
+                  Ничего не найдено{searchQuery.trim() ? ` по «${searchQuery.trim()}»` : ' по выбранному фильтру'}.
+                </div>
+                {hasActiveFilter && (
+                  <div className="pt-1">
+                    <TactileButton variant="secondary" size="sm" onClick={resetAllFilters}>
+                      Сбросить фильтр
+                    </TactileButton>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        ) : (
+          visibleSections.map((sec) => {
+            const forceOpenBySearch = searchQuery.trim().length > 0 && sec.items.length > 0
+            const isCollapsed = sec.collapsed && !forceOpenBySearch
+            const isBusyThisSub = busySubId === sec.id
+
+            return (
+              <div key={sec.id} className="border-b border-[#262626]">
+                {/* Subscription Group Header Row (supports Right-Click ContextMenu) */}
+                <div
+                  onContextMenu={(e) => {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    openSubContextMenu(e.clientX, e.clientY, sec, isCollapsed)
+                  }}
+                  className="px-4 py-2 bg-[#141414] space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <Tooltip content={isCollapsed ? 'Развернуть список локаций' : 'Свернуть список локаций'} side="top">
+                      <button
+                        type="button"
+                        aria-expanded={!isCollapsed}
+                        onClick={() => void onToggleSubCollapse?.(sec.id)}
+                        className="flex items-center gap-2 min-w-0 flex-1 text-left group/hdr"
+                      >
+                        <span className="text-[#5A5A5A] group-hover/hdr:text-[#EDEDED] shrink-0">
+                          {isCollapsed ? (
+                            <ChevronRight className="w-3.5 h-3.5" strokeWidth={1.5} />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5" strokeWidth={1.5} />
+                          )}
+                        </span>
+                        {sec.isManual ? (
+                          <KeyRound className="w-3.5 h-3.5 shrink-0 text-[#8A8A8A]" strokeWidth={1.5} />
+                        ) : sec.pinned ? (
+                          <Pin className="w-3.5 h-3.5 shrink-0 text-[#00FFFF]" strokeWidth={1.5} />
+                        ) : (
+                          <Layers className="w-3.5 h-3.5 shrink-0 text-[#8A8A8A]" strokeWidth={1.5} />
+                        )}
+                        <span className="text-xs font-semibold text-[#EDEDED] truncate">{sec.title}</span>
+                        <span className="shrink-0 text-[11px] font-mono text-[#8A8A8A] tabular-nums">
+                          {sec.items.length === sec.totalCount ? `${sec.totalCount}` : `${sec.items.length}/${sec.totalCount}`}
+                        </span>
+                        {sec.checkedCount > 0 ? (
+                          <Tooltip content={`Работают: ${sec.workingCount} из ${sec.totalCount} · Не отвечают: ${sec.deadCount}`}>
+                            <span
+                              className={`shrink-0 inline-flex items-center gap-1 text-[10px] font-mono tabular-nums ${
+                                sec.workingCount === 0
+                                  ? 'text-[#EF4444]'
+                                  : sec.workingCount * 2 >= sec.checkedCount
+                                    ? 'text-[#22C55E]'
+                                    : 'text-[#F59E0B]'
+                              }`}
+                            >
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full ${
+                                  sec.workingCount === 0
+                                    ? 'bg-[#EF4444]'
+                                    : sec.workingCount * 2 >= sec.checkedCount
+                                      ? 'bg-[#22C55E]'
+                                      : 'bg-[#F59E0B]'
+                                }`}
+                              />
+                              <span>
+                                {sec.workingCount}/{sec.totalCount} работают
+                              </span>
+                            </span>
+                          </Tooltip>
+                        ) : (
+                          <span className="shrink-0 text-[10px] font-mono text-[#5A5A5A]">
+                            0/{sec.totalCount} проверено
+                          </span>
+                        )}
+                        {sec.subtitle && (
+                          <span className="text-[10px] font-mono text-[#5A5A5A] truncate hidden md:inline">
+                            · {sec.subtitle}
+                          </span>
+                        )}
+                        {isCollapsed && sec.hasActive && (
+                          <Tooltip content="Активный выбранный сервер находится в этой подписке">
+                            <span className="shrink-0 w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
+                          </Tooltip>
+                        )}
+                      </button>
+                    </Tooltip>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      {onToggleSubPin && (
+                        <Tooltip content={sec.pinned ? 'Открепить подписку' : 'Закрепить подписку вверху'}>
+                          <button
+                            type="button"
+                            aria-label={sec.pinned ? 'Открепить подписку' : 'Закрепить подписку'}
+                            onClick={() => void onToggleSubPin(sec.id)}
+                            className={`p-1 rounded transition-colors ${
+                              sec.pinned ? 'text-[#00FFFF] bg-[#1E1E1E]' : 'text-[#5A5A5A] hover:text-[#EDEDED] hover:bg-[#1E1E1E]'
+                            }`}
+                          >
+                            {sec.pinned ? <PinOff className="w-3.5 h-3.5" strokeWidth={1.5} /> : <Pin className="w-3.5 h-3.5" strokeWidth={1.5} />}
+                          </button>
+                        </Tooltip>
+                      )}
+                      {onToggleSubCollapse && (
+                        <Tooltip content={isCollapsed ? 'Развернуть список' : 'Свернуть список'}>
+                          <button
+                            type="button"
+                            aria-label={isCollapsed ? 'Развернуть подписку' : 'Свернуть подписку'}
+                            onClick={() => void onToggleSubCollapse(sec.id)}
+                            className="p-1 rounded text-[#5A5A5A] hover:text-[#EDEDED] hover:bg-[#1E1E1E] transition-colors"
+                          >
+                            {isCollapsed ? (
+                              <ChevronDown className="w-3.5 h-3.5" strokeWidth={1.5} />
+                            ) : (
+                              <ChevronUp className="w-3.5 h-3.5" strokeWidth={1.5} />
+                            )}
+                          </button>
+                        </Tooltip>
+                      )}
+                      {!sec.isManual && onRefreshSingleSub && (
+                        <Tooltip content="Обновить подписку">
+                          <button
+                            type="button"
+                            aria-label="Обновить подписку"
+                            disabled={isBusyThisSub || busyImport}
+                            onClick={() => void onRefreshSingleSub(sec.id)}
+                            className="p-1 rounded text-[#5A5A5A] hover:text-[#EDEDED] hover:bg-[#1E1E1E] transition-colors disabled:opacity-40"
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 ${isBusyThisSub ? 'animate-spin text-[#00FFFF]' : ''}`} strokeWidth={1.5} />
+                          </button>
+                        </Tooltip>
+                      )}
+                      {!sec.isManual && onDeleteSubscription && (
+                        <Tooltip content="Удалить (можно восстановить 7 дней)">
+                          <button
+                            type="button"
+                            aria-label="Удалить подписку"
+                            onClick={() => setConfirmDeleteSub({ id: sec.id, title: sec.title })}
+                            className="p-1 rounded text-[#5A5A5A] hover:text-[#EF4444] hover:bg-[#1E1E1E] transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
+                          </button>
+                        </Tooltip>
+                      )}
+                    </div>
+                  </div>
+
+                  {(sec.description || sec.quickLinks.length > 0) && (
+                    <div className="pl-6 space-y-1.5 pt-1 border-t border-[#262626]">
+                      {sec.description && (
+                        <Tooltip content={sec.description}>
+                          <p className="text-[11px] text-[#8A8A8A] leading-snug line-clamp-2 break-words">
+                            {sec.description}
+                          </p>
+                        </Tooltip>
+                      )}
+                      {sec.quickLinks.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {sec.quickLinks.map((ql) => (
+                            <Tooltip key={ql.url} content={`Открыть ${ql.url}`}>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  void OpenExternalURL(ql.url)
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#1E1E1E] hover:border-[#00FFFF]/40 border border-[#262626] text-[10px] text-[#EDEDED] transition-colors"
+                              >
+                                {renderQuickLinkIcon(ql.kind)}
+                                <span>{ql.label}</span>
+                              </button>
+                            </Tooltip>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Collapsible Server Rows with Smooth 200ms Transition */}
+                <div
+                  className={`grid transition-[grid-template-rows,opacity] duration-200 ease-ui ${
+                    isCollapsed ? 'grid-rows-[0fr] opacity-0' : 'grid-rows-[1fr] opacity-100'
+                  }`}
+                >
+                  <div className="overflow-hidden divide-y divide-[#262626]">
+                    {sec.items.length === 0 ? (
+                      <div className="py-4 px-4 text-center text-[11px] text-[#5A5A5A]">
+                        Нет локаций по выбранному фильтру.
+                      </div>
+                    ) : (
+                      sec.items.map((p) => {
+                        const active = p.id === activeProfileId
+                        const accent = p.style?.accent || ''
+                        const probe = probeResults[p.id]
+                        const ov = overrides[p.id]
+                        const displayName = ov?.customName || stripFlagEmojis(p.name)
+                        const isRed = Boolean(probe?.protocolTested && probe.health === Health.HealthRed)
+                        const isDead = Boolean(isRed || (autoDisableDead && probe?.autoDisabled))
+                        const isDragTarget = dragOverId === p.id && dragId !== p.id
+                        const isRenaming = renamingId === p.id
+
+                        return (
+                          <React.Fragment key={p.id}>
+                            <LocationDivider style={p.style} />
+                            <div
+                              draggable={Boolean(onReorder) && !isRenaming}
+                              onDragStart={() => setDragId(p.id)}
+                              onDragOver={(e) => {
+                                if (onReorder) {
+                                  e.preventDefault()
+                                  if (dragOverId !== p.id) setDragOverId(p.id)
+                                }
+                              }}
+                              onDragLeave={() => {
+                                if (dragOverId === p.id) setDragOverId(null)
+                              }}
+                              onDragEnd={() => {
+                                setDragId(null)
+                                setDragOverId(null)
+                              }}
+                              onDrop={() => void handleDropOn(p.id)}
+                              onClick={() => onSelect(p.id)}
+                              onDoubleClick={() => {
+                                if (onConnectProfile) onConnectProfile(p.id)
+                              }}
+                              onContextMenu={(e) => {
+                                e.preventDefault()
+                                e.stopPropagation()
+                                openServerContextMenu(e.clientX, e.clientY, p, displayName)
+                              }}
+                              role="button"
+                              tabIndex={0}
+                              aria-label={`${displayName}, ${formatProtocolLabel(p)}, ${p.address}`}
+                              onKeyDown={(e) => {
+                                if (isRenaming) return
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault()
+                                  onSelect(p.id)
+                                }
+                              }}
+                              style={
+                                accent
+                                  ? {
+                                      borderLeftWidth: '2px',
+                                      borderLeftColor: accent,
+                                    }
+                                  : undefined
+                              }
+                              className={`relative group px-4 py-2 grid grid-cols-[1fr_132px_190px_52px] items-center gap-2 cursor-pointer transition-colors duration-150 ${
+                                isDead ? 'opacity-50' : ''
+                              } ${
+                                active
+                                  ? 'bg-[#141414] border-l-2 border-l-[#00FFFF]'
+                                  : 'bg-[#0A0A0A] hover:bg-[#1A1A1A]'
+                              } ${isDragTarget ? 'border-t-2 border-t-[#00FFFF]' : ''}`}
+                            >
+                              {/* Col 1: Flag + Name + IP + compact tags */}
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                {onReorder && (
+                                  <GripVertical
+                                    className="w-3.5 h-3.5 text-[#5A5A5A] opacity-0 group-hover:opacity-100 cursor-grab shrink-0 -ml-1.5"
+                                    strokeWidth={1.5}
+                                  />
+                                )}
+                                <Tooltip content={`${countryNameRu(p.country)} · ${displayName} (клик для смены иконки)`}>
+                                  <button
+                                    type="button"
+                                    aria-label={`Изменить флаг или иконку для ${displayName}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      onOpenIconPicker(p)
+                                    }}
+                                    className="shrink-0 rounded hover:opacity-85 transition-opacity"
+                                  >
+                                    <ServerIcon country={p.country} customIcon={p.customIcon} size="sm" />
+                                  </button>
+                                </Tooltip>
+
+                                <div className="min-w-0 flex-1">
+                                  {isRenaming ? (
+                                    <input
+                                      autoFocus
+                                      value={renameDraft}
+                                      onClick={(e) => e.stopPropagation()}
+                                      onChange={(e) => setRenameDraft(e.target.value)}
+                                      onBlur={() => void commitInlineRename(p)}
+                                      onKeyDown={(e) => {
+                                        e.stopPropagation()
+                                        if (e.key === 'Enter') void commitInlineRename(p)
+                                        if (e.key === 'Escape') setRenamingId(null)
+                                      }}
+                                      aria-label="Новое имя локации"
+                                      className="w-full px-1.5 py-0.5 rounded bg-[#0A0A0A] border border-[#00FFFF] text-[12px] text-[#EDEDED] focus:outline-none"
+                                    />
+                                  ) : (
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      <span className={`text-[13px] text-[#EDEDED] truncate ${cardFontClass(p.style?.font)}`}>
+                                        {displayName}
+                                      </span>
+                                      {ov?.group && (
+                                        <span className="shrink-0 text-[10px] font-mono px-1 rounded bg-[#1E1E1E] text-[#8A8A8A] border border-[#262626]">
+                                          {ov.group}
+                                        </span>
+                                      )}
+                                      {(ov?.tags || []).map((t) => (
+                                        <span key={t} className="shrink-0 text-[10px] font-mono text-[#00FFFF]">
+                                          #{t}
+                                        </span>
+                                      ))}
+                                      {p.style?.badge && (
+                                        <span
+                                          className="shrink-0 text-[9px] font-mono uppercase px-1 py-0.5 rounded border"
+                                          style={{
+                                            color: accent || '#00FFFF',
+                                            borderColor: '#262626',
+                                          }}
+                                        >
+                                          {p.style.badge}
+                                        </span>
+                                      )}
+                                      {bestServerId && p.id === bestServerId && !isDead && (
+                                        <span className="shrink-0 text-[9px] font-mono px-1 py-0.5 rounded bg-[#1E1E1E] text-[#22C55E] border border-[#262626]">
+                                          best
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
+                                  <div className="text-[11px] font-mono text-[#5A5A5A] truncate">{p.address}</div>
+                                </div>
+                              </div>
+
+                              {/* Col 2: Protocol with rich tooltip */}
+                              <Tooltip content={protocolDescription(p)}>
+                                <div className="flex items-center gap-1.5 min-w-0 text-[11px] font-mono text-[#8A8A8A]">
+                                  {p.protocol.startsWith('valtis-') ? (
+                                    <Shield className="w-3.5 h-3.5 text-[#00FFFF] shrink-0" strokeWidth={1.5} />
+                                  ) : (
+                                    <Zap className="w-3.5 h-3.5 text-[#5A5A5A] shrink-0" strokeWidth={1.5} />
+                                  )}
+                                  <span className="truncate">{formatProtocolLabel(p)}</span>
+                                </div>
+                              </Tooltip>
+
+                              {/* Col 3: Latency + Method Label + Health Dot */}
+                              <div className="flex items-center justify-end min-w-0">
+                                <PingTest
+                                  result={probe}
+                                  protocol={p.protocol}
+                                  quickRunning={busyPing}
+                                  refreshing={Boolean(refreshingIds?.[p.id])}
+                                  nowMs={nowMs}
+                                  fullProgress={fullProbeState?.[p.id]}
+                                  onClick={() => onOpenProbeDetails(p)}
+                                  onRefresh={() => void onPingAll()}
+                                />
+                              </div>
+
+                              {/* Col 4: Hover Quick Copy + Context Menu trigger */}
+                              <div className="relative flex items-center justify-end gap-0.5">
+                                <Tooltip content="Копировать VPN-ключ (URI)" shortcut="Ctrl+C">
+                                  <button
+                                    type="button"
+                                    aria-label={`Копировать конфиг ${displayName}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      void copyWithToast(p.rawUri || `${p.protocol}://${p.address}:${p.port}`, 'конфиг')
+                                    }}
+                                    className="p-1 rounded text-[#5A5A5A] hover:text-[#00FFFF] hover:bg-[#262626] opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                                  >
+                                    <Copy className="w-3.5 h-3.5" strokeWidth={1.5} />
+                                  </button>
+                                </Tooltip>
+
+                                <Tooltip content="Действия с сервером (ПКМ)">
+                                  <button
+                                    type="button"
+                                    aria-label={`Действия с сервером ${displayName}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      const rect = e.currentTarget.getBoundingClientRect()
+                                      openServerContextMenu(rect.right - 208, rect.bottom + 4, p, displayName)
+                                    }}
+                                    className="p-1 rounded text-[#5A5A5A] hover:text-[#EDEDED] hover:bg-[#262626] opacity-60 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                                  >
+                                    <MoreHorizontal className="w-4 h-4" strokeWidth={1.5} />
+                                  </button>
+                                </Tooltip>
+                              </div>
+                            </div>
+                          </React.Fragment>
+                        )
+                      })
+                    )}
+                  </div>
+                </div>
+              </div>
+            )
+          })
+        )}
+      </div>
+
+      {/* Portal Right-Click Context Menu (V4.3) */}
+      <ContextMenu
+        open={ctxMenu.open}
+        x={ctxMenu.x}
+        y={ctxMenu.y}
+        items={ctxMenu.items}
+        onClose={() => setCtxMenu((prev) => ({ ...prev, open: false }))}
+      />
+
+      {/* Delete Subscription Confirmation Modal */}
+      <ConfirmModal
+        open={Boolean(confirmDeleteSub)}
+        heading={`Удалить подписку «${confirmDeleteSub?.title || ''}»?`}
+        description="Все локации этой подписки будут перемещены в 7-дневный архив, откуда их можно восстановить в любой момент."
+        confirmLabel="Удалить в архив"
+        onConfirm={() => {
+          const target = confirmDeleteSub
+          setConfirmDeleteSub(null)
+          if (target && onDeleteSubscription) {
+            if (subFilter === target.id) setSubFilter('ALL')
+            void onDeleteSubscription(target.id)
+          }
+        }}
+        onCancel={() => setConfirmDeleteSub(null)}
+      />
+
+      {/* QR Code Scanner / Generator / Encrypted Link Modal */}
+      <QRModal
+        open={qrState.open}
+        initialMode={qrState.mode}
+        profile={qrState.profile}
+        onClose={() => setQrState((prev) => ({ ...prev, open: false }))}
+      />
+
+      {/* Raw sing-box Outbound JSON Editor Modal */}
+      <RawJSONModal open={Boolean(rawJsonTarget)} profile={rawJsonTarget} onClose={() => setRawJsonTarget(null)} />
+    </section>
+  )
+}

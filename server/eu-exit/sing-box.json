@@ -1,0 +1,62 @@
+{
+  "log": {
+    "level": "info",
+    "timestamp": true
+  },
+  "inbounds": [
+    {
+      "type": "vless",
+      "tag": "ghost-compat-in",
+      "listen": "127.0.0.1",
+      "listen_port": 8443,
+      "users": [
+        {
+          "name": "valtis-primary",
+          "uuid": "${VALTIS_UUID}",
+          "flow": "xtls-rprx-vision"
+        }
+      ],
+      "tls": {
+        "enabled": true,
+        "server_name": "www.microsoft.com",
+        "reality": {
+          "enabled": true,
+          "handshake": {
+            "server": "www.microsoft.com",
+            "server_port": 443
+          },
+          "private_key": "${VALTIS_REALITY_PRIVATE_KEY}",
+          "short_id": [
+            "${VALTIS_SHORT_ID}"
+          ]
+        }
+      }
+    },
+    {
+      "type": "hysteria2",
+      "tag": "anchor-compat-in",
+      "listen": "::",
+      "listen_port": 8444,
+      "users": [
+        {
+          "name": "valtis-backup",
+          "password": "${VALTIS_HY2_PASSWORD}"
+        }
+      ],
+      "tls": {
+        "enabled": true,
+        "certificate_path": "/etc/valtis/fullchain.pem",
+        "key_path": "/etc/valtis/privkey.pem"
+      }
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "direct",
+      "tag": "direct"
+    }
+  ],
+  "route": {
+    "final": "direct"
+  }
+}

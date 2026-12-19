@@ -1,0 +1,24 @@
+services:
+  ru-entry:
+    build: ../../server/ru-entry
+    container_name: valtis-ru-entry
+    ports:
+      - "2222:22"
+      - "8443:443"
+    networks:
+      - cascade_net
+
+  eu-exit:
+    build: ../../server/eu-exit
+    container_name: valtis-eu-exit
+    depends_on:
+      - ru-entry
+    environment:
+      - RU_ENTRY_HOST=ru-entry
+      - RU_ENTRY_PORT=443
+    networks:
+      - cascade_net
+
+networks:
+  cascade_net:
+    driver: bridge

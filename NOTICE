@@ -1,0 +1,32 @@
+VALTIS Desktop VPN Client
+Copyright (c) 2026 VALTIS Open Source Project contributors.
+Licensed under the GNU General Public License v3.0 (GPL-3.0).
+
+This repository is a clean-room Go + Wails v3 + React/TypeScript implementation.
+It is NOT a source-code fork of Throne, Nekoray, Happ, Hiddify, or v2rayN.
+
+Inspirations and Third-Party Components:
+
+1. Throne (inspiration only, zero source code copied)
+   https://github.com/throneproj/Throne
+   License: GPL-3.0
+
+2. sing-box (embedded core library via Go module)
+   https://github.com/SagerNet/sing-box
+   License: GPL-3.0
+
+3. Xray-core (optional external sidecar process `core/xray.exe` for XHTTP / ML-KEM-768)
+   https://github.com/XTLS/Xray-core
+   License: Mozilla Public License 2.0 (MPL-2.0)
+
+4. Wintun (official signed Windows Layer-3 TUN driver `wintun.dll`)
+   https://www.wintun.net/ (WireGuard LLC)
+   License: GPL-2.0 (with prebuilt signed driver redistribution terms)
+
+5. Wails v3 (desktop application shell and Go-to-TypeScript bindings)
+   https://github.com/wailsapp/wails
+   License: MIT
+
+6. Frontend Libraries
+   - React (MIT), Zustand (MIT), Tailwind CSS (MIT), Vite (MIT)
+   - Lucide Icons (ISC)

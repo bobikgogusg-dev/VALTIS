@@ -1,0 +1,81 @@
+{
+  "version": 1,
+  "provider_id": "acme-vpn",
+  "public_key": "bJwK1E+Ka1F6K0AEFaKRYWn+mGJgnfdfVgCuNe4QXtw=",
+  "signature": "OAZ0EMfYji6Jhgs1x6s2YHV9qbitEMCvoWgbkuU0mZBV8cofgAaPXgq6uTtZjpxKuxoafe4UsnlVh1CLnU+kDQ==",
+  "brand": {
+    "name": "AcmeVPN",
+    "colors": {
+      "primary": "#FF6B00",
+      "secondary": "#00E5FF",
+      "bg": "#07090F",
+      "surface": "#111623",
+      "text": "#FFFFFF"
+    },
+    "show_powered_by": true,
+    "support_url": "https://acme.example/support"
+  },
+  "subscription_url": "https://provider.acme.example/sub/{uuid}",
+  "ping_endpoint": "https://provider.acme.example/ping",
+  "allowed_ping_types": [
+    "tcp",
+    "tls",
+    "protocol",
+    "throughput"
+  ],
+  "allowed_protocols": [
+    "valtis-ghost",
+    "valtis-anchor",
+    "acme-stealth-v1"
+  ],
+  "locked_settings": {
+    "mtu": 1420,
+    "padding_budget": 0.12
+  },
+  "packet_defaults": {
+    "mtu": 1420,
+    "tcpMssClamping": "auto",
+    "tcpMssValue": 1360,
+    "fragmentation": "stealth",
+    "paddingBudget": 0.12,
+    "jitterBudgetMs": 15,
+    "keepAliveMinSec": 22,
+    "keepAliveMaxSec": 58,
+    "utlsFingerprint": "chrome",
+    "sniPool": [
+      "cdn.acme.com",
+      "static.acme.com"
+    ],
+    "alpn": [
+      "h2",
+      "http/1.1"
+    ]
+  },
+  "packet_constraints": {
+    "minMtu": 576,
+    "maxMtu": 1500,
+    "maxPadding": 0.15,
+    "maxJitterMs": 100,
+    "allowUserSniExtend": true
+  },
+  "custom_protocols": [
+    {
+      "name": "acme-stealth-v1",
+      "uri_prefix": "acme-vpn://",
+      "base": "valtis-ghost",
+      "overrides": {
+        "cipher": "aes-256-gcm",
+        "kex": "x25519",
+        "padding_budget": 0.1,
+        "sni_pool": [
+          "cdn.acme.com",
+          "static.acme.com"
+        ],
+        "fragment": "stealth",
+        "uTLS": "chrome"
+      },
+      "notes": "AcmeVPN proprietary AES-256-GCM GHOST stealth configuration"
+    }
+  ],
+  "update_channel": "https://provider.acme.example/updates/manifest.json"
+}

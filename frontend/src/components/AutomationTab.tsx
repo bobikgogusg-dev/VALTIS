@@ -1,0 +1,297 @@
+import React, { useCallback, useEffect, useState } from 'react'
+import { Bell, Lock, Power, RefreshCw, Save, Sparkles, Wifi } from 'lucide-react'
+import {
+  GetAutoProtocolState,
+  GetAutoSwitchConfig,
+  GetAutomationConfig,
+  GetSwitchCount,
+  SetAutoProtocolPolicy,
+  UpdateAutoSwitchConfig,
+  UpdateAutomationConfig,
+} from '../../wailsjs/valtis-next/backend/core/coreservice'
+import type { Config as AutomationConfig } from '../../wailsjs/valtis-next/backend/automation/models'
+import { AutoConnectMode } from '../../wailsjs/valtis-next/backend/automation/models'
+import type { Config as AutoSwitchConfig } from '../../wailsjs/valtis-next/backend/autoswitch/models'
+import { SwitchMode } from '../../wailsjs/valtis-next/backend/autoswitch/models'
+import type { SelectionResult as NetSelectResult } from '../../wailsjs/valtis-next/backend/netselect/models'
+
+const SWITCH_MODES = [
+  { id: SwitchMode.ModeOff, label: 'Off', desc: 'Не переключать и не уведомлять' },
+  { id: SwitchMode.ModePush, label: 'Push only', desc: 'Только уведомление о деградации' },
+  { id: SwitchMode.ModeSwitch, label: 'Auto-switch', desc: 'Тихое переключение (session resumption)' },
+  { id: SwitchMode.ModeSwitchPush, label: 'Switch + Push', desc: 'Авто-переключение + уведомление' },
+]
+
+export const AutomationTab: React.FC = () => {
+  const [cfg, setCfg] = useState<AutoSwitchConfig | null>(null)
+  const [autoCfg, setAutoCfg] = useState<AutomationConfig | null>(null)
+  const [protoSel, setProtoSel] = useState<NetSelectResult | null>(null)
+  const [switches, setSwitches] = useState(0)
+  const [msg, setMsg] = useState('')
+
+  const load = useCallback(async () => {
+    try {
+      const [c, ac, ps, cnt] = await Promise.all([
+        GetAutoSwitchConfig(),
+        GetAutomationConfig(),
+        GetAutoProtocolState(),
+        GetSwitchCount(),
+      ])
+      setCfg(c)
+      setAutoCfg(ac)
+      setProtoSel(ps)
+      setSwitches(cnt || 0)
+    } catch {}
+  }, [])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  const handleSave = async () => {
+    if (!cfg) return
+    setMsg('')
+    try {
+      const updated = await UpdateAutoSwitchConfig(cfg)
+      setCfg(updated)
+      if (autoCfg) {
+        const upAuto = await UpdateAutomationConfig(autoCfg)
+        setAutoCfg(upAuto)
+      }
+      setMsg('Настройки автоматизации, автоподключения и подписок сохранены.')
+    } catch (e: unknown) {
+      setMsg(e instanceof Error ? e.message : String(e))
+    }
+  }
+
+  if (!cfg) return null
+
+  return (
+    <div className="space-y-4 text-xs">
+      <section className="vt-panel rounded-xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-sm font-semibold text-valtis-cyan">
+            <Sparkles className="w-4 h-4" />
+            <span>Auto-Select и Auto-Switch серверов</span>
+            {cfg.locked && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/35 text-amber-200 text-[10px] font-mono">
+                <Lock className="w-3 h-3" /> Provider locked
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-[10px] font-mono text-slate-400">Переключений за сессию: {switches}</span>
+            <button
+              type="button"
+              disabled={cfg.locked}
+              onClick={() => void handleSave()}
+              className="vt-btn vt-btn-primary px-3.5 py-1.5"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>Сохранить</span>
+            </button>
+          </div>
+        </div>
+
+        <label className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-black/45 border border-white/10 cursor-pointer">
+          <div>
+            <div className="text-white font-medium">Auto-select при старте</div>
+            <div className="text-[10px] text-slate-400">Автоматически выбирать лучший сервер по health, latency, jitter и протоколу</div>
+          </div>
+          <input
+            type="checkbox"
+            disabled={cfg.locked}
+            checked={cfg.autoSelect}
+            onChange={(e) => setCfg({ ...cfg, autoSelect: e.target.checked })}
+            className="accent-valtis-cyan w-4 h-4"
+          />
+        </label>
+
+        <div className="space-y-1.5">
+          <div className="text-slate-400">Режим Auto-switch при деградации (YELLOW/RED):</div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2">
+            {SWITCH_MODES.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                disabled={cfg.locked}
+                onClick={() => setCfg({ ...cfg, switchMode: m.id })}
+                className={`text-left p-3 rounded-xl border transition-all disabled:opacity-40 ${
+                  cfg.switchMode === m.id
+                    ? 'bg-valtis-cyan/15 border-valtis-cyan/50 text-white'
+                    : 'bg-black/45 border-white/10 hover:border-valtis-cyan/30 text-slate-300'
+                }`}
+              >
+                <div className="font-semibold text-white">{m.label}</div>
+                <div className="text-[10px] text-slate-400 mt-0.5">{m.desc}</div>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <label className="block space-y-1">
+          <div className="flex justify-between text-slate-400">
+            <span>Таймаут триггера деградации (1..20с)</span>
+            <span className="font-mono text-valtis-cyan">{cfg.triggerTimeoutSec}s</span>
+          </div>
+          <input
+            type="range"
+            min={1}
+            max={20}
+            disabled={cfg.locked}
+            value={cfg.triggerTimeoutSec}
+            onChange={(e) => setCfg({ ...cfg, triggerTimeoutSec: Number(e.target.value) })}
+            className="w-full accent-valtis-cyan"
+          />
+        </label>
+
+        {msg && <div className="p-2 rounded-xl bg-black/50 border border-white/10 font-mono text-[11px] text-valtis-mint">{msg}</div>}
+      </section>
+
+      {autoCfg && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* Auto-connect (Windows HKCU Run) */}
+          <section className="vt-panel rounded-xl p-4 space-y-3">
+            <div className="flex items-center gap-2 text-sm font-semibold text-valtis-mint">
+              <Power className="w-4 h-4" />
+              <span>Автоподключение (Auto-Connect)</span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {[
+                { id: AutoConnectMode.AutoConnectOff, label: 'Off', desc: 'Только вручную' },
+                { id: AutoConnectMode.AutoConnectOnLaunch, label: 'On Launch', desc: 'При запуске VALTIS' },
+                { id: AutoConnectMode.AutoConnectOnOSStart, label: 'On OS Start', desc: 'Автозапуск Windows (HKCU Run)' },
+              ].map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  disabled={autoCfg.locked}
+                  onClick={() => setAutoCfg({ ...autoCfg, autoConnect: m.id })}
+                  className={`text-left p-2.5 rounded-xl border transition-all disabled:opacity-40 ${
+                    autoCfg.autoConnect === m.id
+                      ? 'bg-valtis-mint/15 border-valtis-mint/50 text-white'
+                      : 'bg-black/45 border-white/10 text-slate-300'
+                  }`}
+                >
+                  <div className="font-semibold text-white">{m.label}</div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">{m.desc}</div>
+                </button>
+              ))}
+            </div>
+          </section>
+
+          {/* Subscription auto-update + Notifications */}
+          <section className="vt-panel rounded-xl p-4 space-y-3">
+            <div className="flex items-center gap-2 text-sm font-semibold text-valtis-cyan">
+              <RefreshCw className="w-4 h-4" />
+              <span>Авто-обновление подписок и уведомления</span>
+            </div>
+            <label className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-black/45 border border-white/10 cursor-pointer">
+              <span>Авто-обновление подписок (кэш + повтор 15м при ошибке)</span>
+              <input
+                type="checkbox"
+                disabled={autoCfg.locked}
+                checked={autoCfg.subAutoUpdate}
+                onChange={(e) => setAutoCfg({ ...autoCfg, subAutoUpdate: e.target.checked })}
+                className="accent-valtis-cyan w-4 h-4"
+              />
+            </label>
+            <label className="block space-y-1">
+              <div className="flex justify-between text-slate-400">
+                <span>Интервал обновления (джиттер +/-2ч)</span>
+                <span className="font-mono text-valtis-cyan">{autoCfg.subIntervalHours}h</span>
+              </div>
+              <input
+                type="range"
+                min={1}
+                max={24}
+                disabled={autoCfg.locked || !autoCfg.subAutoUpdate}
+                value={autoCfg.subIntervalHours}
+                onChange={(e) => setAutoCfg({ ...autoCfg, subIntervalHours: Number(e.target.value) })}
+                className="w-full accent-valtis-cyan"
+              />
+            </label>
+            <div className="flex flex-wrap gap-3 text-[11px] text-slate-300 pt-1">
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <Bell className="w-3 h-3 text-valtis-mint" />
+                <input
+                  type="checkbox"
+                  checked={autoCfg.notifyOnDegrade}
+                  onChange={(e) => setAutoCfg({ ...autoCfg, notifyOnDegrade: e.target.checked })}
+                  className="accent-valtis-mint"
+                />
+                <span>Деградация</span>
+              </label>
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoCfg.notifyOnSubUpdate}
+                  onChange={(e) => setAutoCfg({ ...autoCfg, notifyOnSubUpdate: e.target.checked })}
+                  className="accent-valtis-cyan"
+                />
+                <span>Подписки</span>
+              </label>
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoCfg.notifyOnConnectError}
+                  onChange={(e) => setAutoCfg({ ...autoCfg, notifyOnConnectError: e.target.checked })}
+                  className="accent-rose-400"
+                />
+                <span>Ошибки</span>
+              </label>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {protoSel && (
+        <section className="vt-panel rounded-xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-semibold text-valtis-cyan">
+              <Wifi className="w-4 h-4" />
+              <span>Авто-выбор протокола под сеть (Auto-Protocol)</span>
+            </div>
+            <div className="flex items-center gap-2 font-mono text-[11px]">
+              <span className="px-2 py-0.5 rounded bg-white/5 text-slate-300 uppercase">Сеть: {protoSel.networkType}</span>
+              <span className="px-2 py-0.5 rounded bg-valtis-mint/15 text-valtis-mint uppercase">{protoSel.selectedProtocol}</span>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+            {[
+              { id: 'auto', label: 'Auto (Smart)', desc: 'Wi-Fi -> GHOST, LTE/5G -> ANCHOR (APEX fallback)' },
+              { id: 'force-ghost', label: 'Force GHOST', desc: 'Всегда GHOST (не переключать)' },
+              { id: 'force-anchor', label: 'Force ANCHOR', desc: 'Всегда ANCHOR (макс. стабильность)' },
+              { id: 'force-apex', label: 'Force APEX', desc: 'Всегда APEX 5-tier ladder' },
+            ].map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                disabled={protoSel.locked}
+                onClick={() => {
+                  void (async () => {
+                    try {
+                      const next = await SetAutoProtocolPolicy(item.id)
+                      setProtoSel(next)
+                      setMsg(`Политика протокола: ${next.policy} (${next.selectedProtocol}).`)
+                    } catch (e: unknown) {
+                      setMsg(e instanceof Error ? e.message : String(e))
+                    }
+                  })()
+                }}
+                className={`text-left p-2.5 rounded-xl border transition-all disabled:opacity-40 ${
+                  protoSel.policy === item.id
+                    ? 'bg-valtis-cyan/15 border-valtis-cyan/50 text-white'
+                    : 'bg-black/45 border-white/10 text-slate-300'
+                }`}
+              >
+                <div className="font-semibold text-white">{item.label}</div>
+                <div className="text-[10px] text-slate-400 mt-0.5">{item.desc}</div>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+    </div>
+  )
+}

@@ -1,0 +1,125 @@
+package core
+
+import (
+	"bytes"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
+	"strings"
+
+	"github.com/makiuchi-d/gozxing"
+	"github.com/makiuchi-d/gozxing/qrcode"
+	qrgen "github.com/skip2/go-qrcode"
+)
+
+// QRScanResult holds the decoded URI/subscription text and how many profiles were imported.
+type QRScanResult struct {
+	Payload       string `json:"payload"`
+	ImportedCount int    `json:"importedCount"`
+	Message       string `json:"message"`
+}
+
+func decodeQRImage(img image.Image) (string, error) {
+	bmp, err := gozxing.NewBinaryBitmapFromImage(img)
+	if err != nil {
+		return "", fmt.Errorf("qr bitmap: %w", err)
+	}
+	reader := qrcode.NewQRCodeReader()
+	hints := map[gozxing.DecodeHintType]any{
+		gozxing.DecodeHintType_TRY_HARDER: true,
+	}
+	res, err := reader.Decode(bmp, hints)
+	if err != nil {
+		return "", errors.New("QR-код не найден на изображении")
+	}
+	txt := strings.TrimSpace(res.GetText())
+	if txt == "" {
+		return "", errors.New("QR-код пустой")
+	}
+	return txt, nil
+}
+
+// GenerateQRDataURL encodes any VPN URI or subscription URL into a crisp PNG data URL.
+func GenerateQRDataURL(content string) (string, error) {
+	clean := strings.TrimSpace(content)
+	if clean == "" {
+		return "", errors.New("empty qr payload")
+	}
+	pngBytes, err := qrgen.Encode(clean, qrgen.Medium, 280)
+	if err != nil {
+		return "", fmt.Errorf("qr encode: %w", err)
+	}
+	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes), nil
+}
+
+// GenerateProfileQR builds a PNG data URL QR-code for the specified profile ID or raw URI.
+func (s *CoreService) GenerateProfileQR(profileIDOrURI string) (string, error) {
+	key := strings.TrimSpace(profileIDOrURI)
+	if key == "" {
+		return "", errors.New("empty profile id or uri")
+	}
+	s.mu.RLock()
+	for _, p := range s.profiles {
+		if p.ID == key && p.RawURI != "" {
+			key = p.RawURI
+			break
+		}
+	}
+	s.mu.RUnlock()
+	return GenerateQRDataURL(key)
+}
+
+// ScanQRFromScreen captures the desktop screen, locates any QR-code, and imports the subscription/profile immediately.
+func (s *CoreService) ScanQRFromScreen() (QRScanResult, error) {
+	img, err := captureDesktopScreen()
+	if err != nil {
+		return QRScanResult{}, err
+	}
+	payload, err := decodeQRImage(img)
+	if err != nil {
+		return QRScanResult{}, err
+	}
+	profs, err := s.ImportProfiles(payload)
+	if err != nil {
+		return QRScanResult{Payload: payload}, fmt.Errorf("QR распознан, но импорт не удался: %w", err)
+	}
+	s.NotifyUser("success", "QR импортирован", fmt.Sprintf("Добавлено профилей: %d", len(profs)))
+	return QRScanResult{
+		Payload:       payload,
+		ImportedCount: len(profs),
+		Message:       fmt.Sprintf("Импортировано профилей: %d", len(profs)),
+	}, nil
+}
+
+// ScanQRFromBase64Image decodes a QR-code from a user-uploaded PNG/JPEG data URL or base64 payload and imports it.
+func (s *CoreService) ScanQRFromBase64Image(dataURL string) (QRScanResult, error) {
+	raw := strings.TrimSpace(dataURL)
+	if idx := strings.Index(raw, ","); idx >= 0 && strings.HasPrefix(strings.ToLower(raw), "data:image") {
+		raw = raw[idx+1:]
+	}
+	imgBytes, err := base64.StdEncoding.DecodeString(raw)
+	if err != nil {
+		return QRScanResult{}, fmt.Errorf("некорректное изображение: %w", err)
+	}
+	img, _, err := image.Decode(bytes.NewReader(imgBytes))
+	if err != nil {
+		return QRScanResult{}, fmt.Errorf("не удалось прочитать PNG/JPEG: %w", err)
+	}
+	payload, err := decodeQRImage(img)
+	if err != nil {
+		return QRScanResult{}, err
+	}
+	profs, err := s.ImportProfiles(payload)
+	if err != nil {
+		return QRScanResult{Payload: payload}, fmt.Errorf("QR распознан, но импорт не удался: %w", err)
+	}
+	s.NotifyUser("success", "QR импортирован", fmt.Sprintf("Добавлено профилей: %d", len(profs)))
+	return QRScanResult{
+		Payload:       payload,
+		ImportedCount: len(profs),
+		Message:       fmt.Sprintf("Импортировано профилей: %d", len(profs)),
+	}, nil
+}

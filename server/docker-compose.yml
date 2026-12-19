@@ -1,0 +1,46 @@
+services:
+  ru-entry:
+    build:
+      context: ./ru-entry
+      dockerfile: Dockerfile
+    container_name: valtis-ru-entry
+    restart: unless-stopped
+    environment:
+      - RU_HOST=${RU_HOST}
+    ports:
+      - "${RU_SSH_PORT:-22}:22"
+      - "${RU_PUBLIC_PORT:-443}:443"
+    volumes:
+      - "${SSH_PUBKEY_PATH:-./keys/ru_entry_ed25519.pub}:/home/tunnel/.ssh/authorized_keys:ro"
+    networks:
+      - valtis_cascade
+
+  eu-exit:
+    build:
+      context: ./eu-exit
+      dockerfile: Dockerfile
+    container_name: valtis-eu-exit
+    restart: unless-stopped
+    depends_on:
+      - ru-entry
+    environment:
+      - RU_HOST=${RU_HOST}
+      - EU_HOST=${EU_HOST}
+      - RU_SSH_PORT=${RU_SSH_PORT:-22}
+      - RU_PUBLIC_PORT=${RU_PUBLIC_PORT:-443}
+      - EU_LOCAL_PORT=${EU_LOCAL_PORT:-8443}
+      - SSH_KEY_PATH=${SSH_KEY_PATH}
+      - SINGBOX_CONFIG_PATH=${SINGBOX_CONFIG_PATH}
+    ports:
+      - "${EU_LOCAL_PORT:-8443}:8443/tcp"
+      - "${EU_LOCAL_PORT:-8443}:8443/udp"
+      - "${EU_HY2_PORT:-8444}:8444/udp"
+    volumes:
+      - "${SINGBOX_CONFIG_PATH:-./eu-exit/sing-box.json}:/etc/valtis/sing-box.json:ro"
+      - "${SSH_KEY_PATH:-./keys/ru_entry_ed25519}:/etc/valtis/ru_entry_ed25519:ro"
+    networks:
+      - valtis_cascade
+
+networks:
+  valtis_cascade:
+    driver: bridge

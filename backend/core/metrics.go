@@ -1,0 +1,1049 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"valtis-next/backend/adapt"
+	"valtis-next/backend/automation"
+	"valtis-next/backend/autoswitch"
+	"valtis-next/backend/custom"
+	"valtis-next/backend/diagnostics"
+	"valtis-next/backend/dnsconfig"
+	"valtis-next/backend/hwid"
+	"valtis-next/backend/leaks"
+	"valtis-next/backend/netselect"
+	"valtis-next/backend/packet"
+	"valtis-next/backend/ping"
+	"valtis-next/backend/pool"
+	"valtis-next/backend/probe"
+	"valtis-next/backend/protocols/registry"
+	"valtis-next/backend/provider"
+	"valtis-next/backend/routing"
+	"valtis-next/backend/speedtest"
+	"valtis-next/backend/state"
+	"valtis-next/backend/subscription"
+	"valtis-next/backend/telemetry"
+	"valtis-next/backend/tunnel"
+	"valtis-next/backend/update"
+)
+
+// Metrics holds runtime telemetry surfaced to React via Wails v3 bindings.
+type Metrics struct {
+	State         state.ConnectionState `json:"state"`
+	ActiveProfile string                `json:"activeProfile"`
+	Protocol      string                `json:"protocol"`
+	LatencyMs     int                   `json:"latencyMs"`
+	DownBps       int64                 `json:"downBps"`
+	UpBps         int64                 `json:"upBps"`
+	TotalDown     int64                 `json:"totalDown"`
+	TotalUp       int64                 `json:"totalUp"`
+	ActiveConns   int                   `json:"activeConns"`
+	UptimeSec     int64                 `json:"uptimeSec"`
+	LastError     string                `json:"lastError"`
+}
+
+// ClientSettings holds user-configurable desktop settings stored strictly in Go backend.
+type ClientSettings struct {
+	ProtocolMode   string   `json:"protocolMode"`   // "native" | "compat"
+	PreferredProto string   `json:"preferredProto"` // "valtis-apex" | "valtis-ghost" | "valtis-anchor" | "vless" | "ss" | "hysteria2"
+	Mode           string   `json:"mode"`           // "tun" | "proxy"
+	DNSMode        string   `json:"dnsMode"`        // "doh" | "default" | "custom"
+	CustomDNS      string   `json:"customDns"`
+	KillSwitch     bool     `json:"killSwitch"`
+	BatteryMode    bool     `json:"batteryMode"`
+	SendHWID        bool     `json:"sendHwid"`
+	CloseToTray     *bool    `json:"closeToTray,omitempty"`
+	ProxyGuard      *bool    `json:"proxyGuard,omitempty"`
+	Seed            int64    `json:"seed"`
+	SplitProcesses  []string `json:"splitProcesses"`
+	MixedPort       int      `json:"mixedPort"`
+	ManualPinned        bool                           `json:"manualPinned,omitempty"`
+	ManualCollapsed     bool                           `json:"manualCollapsed,omitempty"`
+	DefaultChainEntryID string                         `json:"defaultChainEntryId,omitempty"`
+	ServiceToggles      *routing.ServiceRoutingToggles `json:"serviceToggles,omitempty"`
+}
+
+// DefaultClientSettings returns safe VALTIS defaults.
+func DefaultClientSettings() ClientSettings {
+	defaultTrue1 := true
+	defaultTrue2 := true
+	return ClientSettings{
+		ProtocolMode:   "native",
+		PreferredProto: "valtis-apex",
+		Mode:           "proxy",
+		DNSMode:        "doh",
+		CustomDNS:      "https://1.1.1.1/dns-query",
+		KillSwitch:     false,
+		BatteryMode:    false,
+		SendHWID:       true,
+		CloseToTray:    &defaultTrue1,
+		ProxyGuard:     &defaultTrue2,
+		Seed:           42,
+		SplitProcesses: []string{"steam.exe", "qbittorrent.exe"},
+		MixedPort:      2080,
+	}
+}
+
+// IsCloseToTrayEnabled reports whether closing the main window hides to system tray (default true).
+func (s *CoreService) IsCloseToTrayEnabled() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.settings.CloseToTray == nil {
+		return true
+	}
+	return *s.settings.CloseToTray
+}
+
+// SetCloseToTray persists the Close-to-Tray preference cleanly.
+func (s *CoreService) SetCloseToTray(enabled bool) ClientSettings {
+	s.mu.Lock()
+	v := enabled
+	s.settings.CloseToTray = &v
+	s.saveToDiskLocked()
+	cp := s.settings
+	s.mu.Unlock()
+	return cp
+}
+
+// SetProxyGuardEnabled enables or disables System Proxy Guard auto-repair in Mixed/SystemProxy modes.
+func (s *CoreService) SetProxyGuardEnabled(enabled bool) ClientSettings {
+	s.mu.Lock()
+	v := enabled
+	s.settings.ProxyGuard = &v
+	s.ensureTunnelEngineLocked()
+	s.tunnelEng.SetProxyGuardEnabled(enabled)
+	s.saveToDiskLocked()
+	cp := s.settings
+	s.mu.Unlock()
+	return cp
+}
+
+// KillSwitchServiceStatus reports whether the LocalSystem ValtisNext SCM service is running
+// and ready to manage WFP kill-switch filters for the unprivileged GUI.
+type KillSwitchServiceStatus struct {
+	Running     bool   `json:"running"`
+	Active      bool   `json:"active"`
+	FilterCount int    `json:"filterCount"`
+	ServiceName string `json:"serviceName"`
+	Message     string `json:"message"`
+}
+
+// KillSwitchStatusProvider is implemented by platform service clients to report SCM status.
+type KillSwitchStatusProvider interface {
+	QueryKillSwitchServiceStatus() KillSwitchServiceStatus
+}
+
+// CoreService is bound into Wails v3 so React dispatches commands and reads snapshots from Go.
+type CoreService struct {
+	mu                 sync.RWMutex
+	engine             *SingBoxEngine
+	subscriptions      []Subscription
+	profiles           []Profile
+	activeProfileID    string
+	settings           ClientSettings
+	ruleSet            routing.RuleSet
+	routingEng         *routing.Engine
+	storagePath        string
+	killSwitchProvider KillSwitchStatusProvider
+	pingEngine         *ping.Engine
+	packetTuning       packet.TuningConfig
+	packetConstraints  packet.Constraints
+	providerMgr        *provider.Manager
+	protoRegistry      *registry.Registry
+	leakGuard          *leaks.Guard
+	updater            *update.Updater
+	crashRep           *telemetry.Reporter
+	serverPool         *pool.Pool
+	subRefresh         *subscription.Refresher
+	splitState         SplitTunnelState
+	procLister         func() []RunningProcess
+	autoSwitch         *autoswitch.Controller
+	autoMgr            *automation.Manager
+	dnsMgr             *dnsconfig.Manager
+	diagStats          *diagnostics.StatsTracker
+	speedRunner        *speedtest.Runner
+	speedCancel        context.CancelFunc
+	netSel             *netselect.Selector
+	whitelistDet       *adapt.WhitelistDetector
+	workingCache       *adapt.WorkingCache
+	customStore        *custom.Store
+	customModes        *custom.ModeController
+	tunnelEng          *tunnel.Engine
+	tunnelConfigured   bool
+	probeOrch          *probe.Orchestrator
+	probeMon           *probe.HealthMonitor
+	quickPinger        *probe.QuickPinger
+	urlTestCache       *probe.QuickTTLCache
+	fullProber         *probe.FullProber
+	eventEmit          func(name string, data any)
+	quickCancel        context.CancelFunc
+	fullCancels        map[string]context.CancelFunc
+	probeProg          ProbeProgress
+	probeEvents        []probe.HealthTransitionEvent
+	notifyCfg          NotificationSettings
+	notifyCfgInit      bool
+	notifyLastSent     map[string]time.Time
+	notifyNow          func() time.Time
+	nativeNotifier      func(id, title, body string) error
+	trayRefresh         func()
+	appQuit             func()
+	isElevatedFn        func() bool
+	installTUNServiceFn func() error
+	loadedAutomation     *automation.Config
+	loadedDNS            *dnsconfig.Config
+	loadedAutoSwitch     *autoswitch.Config
+	loadedNetPolicy      string
+	loadedRoutingProfile string
+}
+
+// NewCoreService initializes the backend CoreService with clean defaults.
+func NewCoreService(engine *SingBoxEngine) *CoreService {
+	if engine == nil {
+		engine = NewSingBoxEngine(state.NewStateService())
+	}
+	svc := &CoreService{
+		engine:            engine,
+		subscriptions:     []Subscription{},
+		profiles:          []Profile{},
+		settings:          DefaultClientSettings(),
+		ruleSet:           routing.DefaultRuleSet(),
+		packetTuning:      packet.DefaultTuningConfig(),
+		packetConstraints: packet.DefaultConstraints(),
+		pingEngine:        ping.NewEngine(ping.DefaultConfig()),
+		protoRegistry:     ActiveCustomRegistry(),
+	}
+	svc.initPlatformFeatures("")
+	return svc
+}
+
+// AttachEventEmitter connects a Wails v3 EventManager emitter without exposing a func parameter in bindings.
+func AttachEventEmitter(s *CoreService, fn func(name string, data any)) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.eventEmit = fn
+	s.mu.Unlock()
+}
+
+// Engine exposes the underlying engine for platform hook attachment.
+func (s *CoreService) Engine() *SingBoxEngine {
+	return s.engine
+}
+
+// SetKillSwitchStatusProvider attaches the platform SCM service status probe for Advanced UI diagnostics.
+func (s *CoreService) SetKillSwitchStatusProvider(p KillSwitchStatusProvider) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.killSwitchProvider = p
+}
+
+// GetKillSwitchServiceStatus reports live ValtisNext Windows Service reachability without requiring GUI elevation.
+func (s *CoreService) GetKillSwitchServiceStatus() KillSwitchServiceStatus {
+	s.mu.RLock()
+	p := s.killSwitchProvider
+	s.mu.RUnlock()
+	if p != nil {
+		return p.QueryKillSwitchServiceStatus()
+	}
+	return KillSwitchServiceStatus{
+		Running:     false,
+		Active:      false,
+		ServiceName: "ValtisNext",
+		Message:     "Служба ValtisNext не подключена.",
+	}
+}
+
+// GetDeviceInfo exposes the machine HWID and OS headers sent with subscription requests.
+func (s *CoreService) GetDeviceInfo() hwid.DeviceInfo {
+	return hwid.Get()
+}
+
+// OpenExternalURL opens a validated http(s):// or tg:// quick link in the user's default OS handler.
+func (s *CoreService) OpenExternalURL(rawURL string) error {
+	clean := sanitizeMetaURL(rawURL)
+	if clean == "" {
+		return errors.New("core: unsupported or unsafe external URL (allowed: https, http, tg)")
+	}
+	return openExternalOS(clean)
+}
+
+// GetSubscriptions returns stored remote subscriptions sorted with pinned items first.
+func (s *CoreService) GetSubscriptions() []Subscription {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]Subscription, 0, len(s.subscriptions))
+	for _, sub := range s.subscriptions {
+		if sub.Pinned {
+			out = append(out, sub)
+		}
+	}
+	for _, sub := range s.subscriptions {
+		if !sub.Pinned {
+			out = append(out, sub)
+		}
+	}
+	return out
+}
+
+// ToggleSubscriptionPin pins/unpins a subscription (or "__manual__" for direct keys) and persists to disk.
+func (s *CoreService) ToggleSubscriptionPin(subID string) []Subscription {
+	s.mu.Lock()
+	if subID == "__manual__" {
+		s.settings.ManualPinned = !s.settings.ManualPinned
+		s.saveToDiskLocked()
+		s.mu.Unlock()
+		return s.GetSubscriptions()
+	}
+	for i := range s.subscriptions {
+		if s.subscriptions[i].ID == subID {
+			s.subscriptions[i].Pinned = !s.subscriptions[i].Pinned
+			s.saveToDiskLocked()
+			break
+		}
+	}
+	s.mu.Unlock()
+	return s.GetSubscriptions()
+}
+
+// ToggleSubscriptionCollapse collapses/expands a subscription (or "__manual__" for direct keys) and persists to disk.
+func (s *CoreService) ToggleSubscriptionCollapse(subID string) []Subscription {
+	s.mu.Lock()
+	if subID == "__manual__" {
+		s.settings.ManualCollapsed = !s.settings.ManualCollapsed
+		s.saveToDiskLocked()
+		s.mu.Unlock()
+		return s.GetSubscriptions()
+	}
+	for i := range s.subscriptions {
+		if s.subscriptions[i].ID == subID {
+			s.subscriptions[i].Collapsed = !s.subscriptions[i].Collapsed
+			s.saveToDiskLocked()
+			break
+		}
+	}
+	s.mu.Unlock()
+	return s.GetSubscriptions()
+}
+
+// SetAllSubscriptionsCollapsed collapses or expands all subscriptions and the direct keys section at once.
+func (s *CoreService) SetAllSubscriptionsCollapsed(collapsed bool) []Subscription {
+	s.mu.Lock()
+	for i := range s.subscriptions {
+		s.subscriptions[i].Collapsed = collapsed
+	}
+	s.settings.ManualCollapsed = collapsed
+	s.saveToDiskLocked()
+	s.mu.Unlock()
+	return s.GetSubscriptions()
+}
+
+// RefreshSingleSubscription re-fetches one saved remote subscription by ID without affecting others.
+func (s *CoreService) RefreshSingleSubscription(subID string) ([]Profile, error) {
+	s.mu.RLock()
+	var targetURL string
+	for _, sub := range s.subscriptions {
+		if sub.ID == subID {
+			targetURL = sub.URL
+			break
+		}
+	}
+	s.mu.RUnlock()
+	if targetURL == "" {
+		return s.GetProfiles(), fmt.Errorf("subscription: %q not found", subID)
+	}
+	return s.ImportProfiles(targetURL)
+}
+
+// DeleteSubscription removes one subscription and archives its profiles into the 7-day deleted cache.
+func (s *CoreService) DeleteSubscription(subID string) ([]Profile, error) {
+	s.mu.Lock()
+	idx := -1
+	for i, sub := range s.subscriptions {
+		if sub.ID == subID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		s.mu.Unlock()
+		return s.GetProfiles(), fmt.Errorf("subscription: %q not found", subID)
+	}
+	removedSub := s.subscriptions[idx]
+	s.subscriptions = append(s.subscriptions[:idx], s.subscriptions[idx+1:]...)
+
+	kept := make([]Profile, 0, len(s.profiles))
+	var archived []custom.DeletedLocation
+	for _, p := range s.profiles {
+		if p.SubID == subID {
+			archived = append(archived, custom.DeletedLocation{
+				ID: p.ID, Name: p.Name, Protocol: p.Protocol,
+				Address: p.Address, Port: p.Port, RawURI: p.RawURI, Country: p.Country,
+			})
+			continue
+		}
+		kept = append(kept, p)
+	}
+	s.ensureCustomStoreLocked()
+	if len(archived) > 0 {
+		_ = s.customStore.ArchiveDeleted(archived)
+	}
+	s.profiles = kept
+
+	activeExists := false
+	for _, p := range s.profiles {
+		if p.ID == s.activeProfileID {
+			activeExists = true
+			break
+		}
+	}
+	if !activeExists {
+		if len(s.profiles) > 0 {
+			s.activeProfileID = s.profiles[0].ID
+		} else {
+			s.activeProfileID = ""
+		}
+	}
+	s.saveToDiskLocked()
+	s.mu.Unlock()
+
+	s.engine.AppendLog("INFO", fmt.Sprintf("Подписка %q удалена (локаций в архиве: %d)", removedSub.Name, len(archived)))
+	return s.GetProfiles(), nil
+}
+
+// StartProfile parses a URI (or matches an existing profile ID) and starts the embedded sing-box core.
+func (s *CoreService) StartProfile(uriOrID string) (Metrics, error) {
+	return s.startProfileInternal(uriOrID, false)
+}
+
+// reloadActiveProfile cleanly restarts the currently active profile through the full TunnelEngine
+// lifecycle (preserving TUN / ValtisNext service, Xray sidecar, SRS rules, Multi-Hop, and Proxy Guard)
+// without emitting spurious disconnect/connect notifications.
+func (s *CoreService) reloadActiveProfile() error {
+	if s.engine == nil || s.engine.Status().State != state.StateConnected {
+		return nil
+	}
+	s.mu.RLock()
+	activeID := s.activeProfileID
+	tEng := s.tunnelEng
+	s.mu.RUnlock()
+	if strings.TrimSpace(activeID) == "" {
+		return nil
+	}
+	// Stop active listeners and TUN adapter first so TunnelEngine.Prepare sees our own ports as free.
+	if tEng != nil {
+		_ = tEng.Stop()
+	}
+	_ = s.engine.Stop()
+	_, err := s.startProfileInternal(activeID, true)
+	return err
+}
+
+func (s *CoreService) startProfileInternal(uriOrID string, silent bool) (Metrics, error) {
+	trimmed := strings.TrimSpace(uriOrID)
+	if trimmed == "" {
+		return s.GetMetrics(), errors.New("core: empty profile uri or id")
+	}
+
+	var chosen *Profile
+	s.mu.RLock()
+	for i := range s.profiles {
+		if s.profiles[i].ID == trimmed {
+			cp := s.profiles[i]
+			chosen = &cp
+			break
+		}
+	}
+	cfgSettings := s.settings
+	rs := s.ruleSet
+	s.mu.RUnlock()
+
+	if chosen == nil {
+		var wantedID string
+		if one, perr := ParseURI(trimmed); perr == nil {
+			wantedID = one.ID
+		}
+		parsed, err := s.ImportProfiles(trimmed)
+		if err != nil {
+			return s.GetMetrics(), err
+		}
+		if len(parsed) == 0 {
+			return s.GetMetrics(), errors.New("core: no valid profiles parsed from input")
+		}
+		picked := parsed[len(parsed)-1]
+		if wantedID != "" {
+			for _, p := range parsed {
+				if p.ID == wantedID {
+					picked = p
+					break
+				}
+			}
+		}
+		chosen = &picked
+	}
+
+	if !s.IsProtocolAllowedByProvider(chosen.Protocol) {
+		return s.GetMetrics(), fmt.Errorf("core: протокол %q запрещен политикой провайдера", chosen.Protocol)
+	}
+
+	s.mu.Lock()
+	s.ensureSplitTunnelLocked()
+	s.ensureTunnelEngineLocked()
+	splitCopy := s.splitState
+	s.activeProfileID = chosen.ID
+	tuningCopy := s.packetTuning
+	tEng := s.tunnelEng
+	tConfigured := s.tunnelConfigured
+	s.saveToDiskLocked()
+	s.mu.Unlock()
+
+	var preparedInbounds []map[string]any
+	var preparedTunnel tunnel.TunnelConfig
+	useTunnelEngine := tConfigured && tEng != nil
+	effectiveMode := cfgSettings.Mode
+	effectiveKillSwitch := cfgSettings.KillSwitch
+	if useTunnelEngine {
+		eff, inb, terr := tEng.Prepare(chosen.ID, cfgSettings.KillSwitch)
+		// Auto-resolve ALL busy local proxy ports cleanly (e.g. when both SOCKS5 and HTTP ports are occupied by another app).
+		for attempt := 0; attempt < 3 && terr != nil; attempt++ {
+			var ce *tunnel.ConflictError
+			if !errors.As(terr, &ce) || ce.Kind != "port" || ce.SuggestedPort <= 0 {
+				break
+			}
+			if _, aerr := s.ApplySuggestedFreePort(); aerr != nil {
+				break
+			}
+			eff, inb, terr = tEng.Prepare(chosen.ID, cfgSettings.KillSwitch)
+		}
+		if terr != nil {
+			s.engine.AppendLog("ERR", "Туннель: "+terr.Error())
+			s.NotifyUser("error", "Конфликт режима туннеля", terr.Error())
+			return s.GetMetrics(), terr
+		}
+		preparedTunnel = eff
+		preparedInbounds = inb
+		effectiveMode = string(eff.Mode)
+		// WFP Kill Switch applies strictly to TUN/TProxy modes; never fail unprivileged System Proxy / SOCKS5 / HTTP connects!
+		if eff.KillSwitchSupport() == tunnel.KillSwitchNone {
+			effectiveKillSwitch = false
+		}
+		// Warn clearly (without blocking) if another VPN's TUN adapter (e.g. happ-xray) is active alongside VALTIS
+		if !eff.UsesTUN() {
+			if otherTUNs := tunnel.DetectActiveExternalTUNAdapters(); len(otherTUNs) > 0 {
+				msg := fmt.Sprintf("Обнаружен активный VPN-адаптер (%s). Чтобы трафик шёл через VALTIS, отключите другой VPN.", strings.Join(otherTUNs, ", "))
+				s.engine.AppendLog("WARN", msg)
+				s.NotifyUser("warning", "Активен другой VPN", msg)
+			}
+		}
+	}
+
+	s.ensureDNSManager()
+	dnsCopy := s.dnsMgr.Config()
+	effRoutingEng, effRoutingProf, chainOb, chainName := s.resolveProfileRoutingAndChain(*chosen)
+	togglesCopy := s.effectiveServiceToggles()
+	rcfg := RuntimeConfig{
+		Profile:              *chosen,
+		Mode:                 effectiveMode,
+		MixedPort:            cfgSettings.MixedPort,
+		Inbounds:             preparedInbounds,
+		RuleSet:              rs,
+		RoutingEngine:        effRoutingEng,
+		KillSwitch:           effectiveKillSwitch,
+		ProtocolMode:         cfgSettings.ProtocolMode,
+		DNSMode:              cfgSettings.DNSMode,
+		CustomDNS:            cfgSettings.CustomDNS,
+		DNSConfig:            &dnsCopy,
+		SplitMode:            splitCopy.Mode,
+		SplitProcs:           splitCopy.Processes,
+		PacketTuning:         &tuningCopy,
+		ChainEntryOutbound:   chainOb,
+		SRSCacheDir:          s.srsCacheDir(),
+		ServiceToggles:       &togglesCopy,
+		ActiveRoutingProfile: effRoutingProf,
+	}
+	if chainName != "" {
+		s.engine.AppendLog("INFO", fmt.Sprintf("[MULTI-HOP] Chaining %s -> via entry hop %s", chosen.Name, chainName))
+	}
+	if err := s.engine.Start(rcfg); err != nil {
+		// Fail-safe ON/OFF transition guard: always roll back WinINET system proxy if core start/switch fails
+		// so the OS is never stranded on a dead localhost proxy.
+		if useTunnelEngine {
+			_ = tEng.Stop()
+			s.engine.AppendLog("INFO", "[SHIELD] Fail-safe rollback: Windows System Proxy restored after failed connect")
+		}
+		// Smart default: if connection fails/drops, kick off non-blocking Quick ping and emit notification.
+		_ = s.StartQuickPingAll(false)
+		s.NotifyUser("error", "Ошибка подключения", "Не удалось подключиться: "+err.Error())
+		return s.GetMetrics(), err
+	}
+	if useTunnelEngine {
+		if err := tEng.ApplyPostStart(preparedTunnel, effectiveKillSwitch); err != nil {
+			s.engine.AppendLog("WARN", "System proxy warning: "+err.Error())
+		}
+	}
+	s.engine.AppendLog("INFO", fmt.Sprintf("[SHIELD] Active (mode=%s, handshake=%v, anti16kb=%v, fragment=%s, ks=%v)",
+		effectiveMode, tuningCopy.HandshakeShield, tuningCopy.Anti16KBGuard, tuningCopy.Fragmentation, effectiveKillSwitch))
+	if !silent {
+		connectDetail := chosen.Name
+		if chosen.LatencyMs > 0 {
+			connectDetail = fmt.Sprintf("%s · %dms", chosen.Name, chosen.LatencyMs)
+		}
+		s.NotifyUser("connect", "Подключено", "Подключено к "+connectDetail)
+	}
+	s.triggerTrayRefresh()
+	return s.GetMetrics(), nil
+}
+
+// Stop halts the active tunnel cleanly, restores Windows System Proxy BEFORE closing listeners,
+// and tears down WFP filters cleanly (ON/OFF transition guard).
+func (s *CoreService) Stop() error {
+	wasActive := s.engine.Status().State != state.StateIdle
+	s.mu.Lock()
+	tEng := s.tunnelEng
+	s.mu.Unlock()
+	if tEng != nil {
+		_ = tEng.Stop()
+	}
+	err := s.engine.Stop()
+	s.engine.AppendLog("INFO", "[SHIELD] Clean disconnect: proxy restored, core stopped, filters cleared")
+	if wasActive {
+		s.NotifyUser("disconnect", "Отключено", "Туннель остановлен, системный прокси восстановлен")
+	}
+	s.triggerTrayRefresh()
+	return err
+}
+
+// GetMetrics returns current connection telemetry.
+func (s *CoreService) GetMetrics() Metrics {
+	return s.engine.Metrics()
+}
+
+// GetState returns the authoritative backend state snapshot.
+func (s *CoreService) GetState() (state.Status, error) {
+	return s.engine.Status(), nil
+}
+
+func (s *CoreService) buildFetchOptions() FetchOptions {
+	s.mu.RLock()
+	sendHWID := s.settings.SendHWID
+	s.mu.RUnlock()
+	dev := hwid.Get()
+	return FetchOptions{
+		SendHWID:    sendHWID,
+		HWID:        dev.HWID,
+		DeviceOS:    dev.DeviceOS,
+		VerOS:       dev.VerOS,
+		DeviceModel: dev.DeviceModel,
+	}
+}
+
+// ImportProfiles accepts subscription URLs (https://..., happ://add/..., v2raytun://...)
+// OR raw VPN keys (vltis-*, vless, vmess, trojan, ss, hy2, tuic, socks, JSON, Base64),
+// fetches remote subscriptions with HWID headers, preserves custom icons, and persists to disk.
+func (s *CoreService) ImportProfiles(raw string) ([]Profile, error) {
+	unwrapped, err := UnwrapInput(raw)
+	if err != nil {
+		return nil, err
+	}
+
+	if IsSubscriptionURL(unwrapped) {
+		opts := s.buildFetchOptions()
+		s.engine.AppendLog("INFO", fmt.Sprintf("Загрузка подписки (HWID=%v): %s", opts.SendHWID, unwrapped))
+		sub, profs, err := FetchSubscription(unwrapped, opts)
+		if err != nil {
+			s.engine.AppendLog("ERR", "Ошибка подписки: "+err.Error())
+			return nil, err
+		}
+		s.replaceSubscriptionProfiles(*sub, profs)
+		s.InvalidateProbeCache()
+		s.NotifyUser("subscription", "Подписка обновлена", fmt.Sprintf("%s: загружено %d локаций", sub.Name, len(profs)))
+		s.engine.AppendLog("INFO", fmt.Sprintf("Подписка %q обновлена: %d локаций", sub.Name, len(profs)))
+		return s.GetProfiles(), nil
+	}
+
+	parsed, err := ParseSubscription(unwrapped)
+	if err != nil {
+		s.engine.AppendLog("ERR", "Ошибка разбора ключа: "+err.Error())
+		return nil, err
+	}
+	s.upsertProfiles(parsed)
+	for _, p := range parsed {
+		if s.quickPinger != nil {
+			s.quickPinger.InvalidateLocation(p.ID)
+		}
+		if s.urlTestCache != nil {
+			s.urlTestCache.Delete(p.ID)
+		}
+		if s.fullProber != nil {
+			s.fullProber.InvalidateLocation(p.ID)
+		}
+		if s.probeOrch != nil {
+			s.probeOrch.InvalidateLocation(p.ID)
+		}
+	}
+	s.engine.AppendLog("INFO", fmt.Sprintf("Добавлено серверов: %d", len(parsed)))
+	return s.GetProfiles(), nil
+}
+
+// RefreshSubscriptions re-fetches all saved remote subscriptions with HWID headers.
+func (s *CoreService) RefreshSubscriptions() ([]Profile, error) {
+	subs := s.GetSubscriptions()
+	if len(subs) == 0 {
+		return s.GetProfiles(), nil
+	}
+	var lastErr error
+	for _, sub := range subs {
+		if _, err := s.ImportProfiles(sub.URL); err != nil {
+			lastErr = err
+		}
+	}
+	if lastErr != nil {
+		return s.GetProfiles(), lastErr
+	}
+	return s.GetProfiles(), nil
+}
+
+func (s *CoreService) replaceSubscriptionProfiles(sub Subscription, incoming []Profile) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	replaced := false
+	for i := range s.subscriptions {
+		if s.subscriptions[i].ID == sub.ID || s.subscriptions[i].URL == sub.URL {
+			sub.Pinned = s.subscriptions[i].Pinned
+			sub.Collapsed = s.subscriptions[i].Collapsed
+			sub.RoutingProfile = s.subscriptions[i].RoutingProfile
+			if sub.Description == "" {
+				sub.Description = s.subscriptions[i].Description
+			}
+			if len(sub.QuickLinks) == 0 && len(s.subscriptions[i].QuickLinks) > 0 {
+				sub.QuickLinks = s.subscriptions[i].QuickLinks
+				sub.WebPageURL = s.subscriptions[i].WebPageURL
+				sub.SupportURL = s.subscriptions[i].SupportURL
+				sub.AnnounceURL = s.subscriptions[i].AnnounceURL
+			}
+			s.subscriptions[i] = sub
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		s.subscriptions = append(s.subscriptions, sub)
+	}
+
+	iconByID := make(map[string]string, len(s.profiles))
+	styleByID := make(map[string]*CardStyle, len(s.profiles))
+	chainByID := make(map[string]string, len(s.profiles))
+	for _, p := range s.profiles {
+		if p.CustomIcon != "" {
+			iconByID[p.ID] = p.CustomIcon
+		}
+		if p.Style != nil {
+			cp := *p.Style
+			styleByID[p.ID] = &cp
+		}
+		if p.ChainEntryID != "" {
+			chainByID[p.ID] = p.ChainEntryID
+		}
+	}
+	for i := range incoming {
+		if ic, ok := iconByID[incoming[i].ID]; ok {
+			incoming[i].CustomIcon = ic
+		}
+		if st, ok := styleByID[incoming[i].ID]; ok && incoming[i].Style == nil {
+			incoming[i].Style = st
+		}
+		if ch, ok := chainByID[incoming[i].ID]; ok && incoming[i].ChainEntryID == "" {
+			incoming[i].ChainEntryID = ch
+		}
+	}
+
+	incomingIDs := make(map[string]bool, len(incoming))
+	for _, np := range incoming {
+		incomingIDs[np.ID] = true
+	}
+	var removed []custom.DeletedLocation
+	kept := make([]Profile, 0, len(s.profiles)+len(incoming))
+	for _, p := range s.profiles {
+		if p.SubID != sub.ID {
+			kept = append(kept, p)
+		} else if !incomingIDs[p.ID] {
+			removed = append(removed, custom.DeletedLocation{
+				ID: p.ID, Name: p.Name, Protocol: p.Protocol,
+				Address: p.Address, Port: p.Port, RawURI: p.RawURI, Country: p.Country,
+			})
+		}
+	}
+	s.ensureCustomStoreLocked()
+	if len(removed) > 0 {
+		_ = s.customStore.ArchiveDeleted(removed)
+	}
+	s.profiles = append(kept, incoming...)
+	s.applyCustomOrderLocked()
+
+	activeExists := false
+	for _, p := range s.profiles {
+		if p.ID == s.activeProfileID {
+			activeExists = true
+			break
+		}
+	}
+	if !activeExists && len(incoming) > 0 {
+		s.activeProfileID = incoming[0].ID
+	} else if !activeExists && len(s.profiles) > 0 {
+		s.activeProfileID = s.profiles[0].ID
+	}
+	s.saveToDiskLocked()
+}
+
+func (s *CoreService) upsertProfiles(incoming []Profile) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	byID := make(map[string]int, len(s.profiles))
+	for i, p := range s.profiles {
+		byID[p.ID] = i
+	}
+	for _, np := range incoming {
+		if idx, exists := byID[np.ID]; exists {
+			if np.CustomIcon == "" {
+				np.CustomIcon = s.profiles[idx].CustomIcon
+			}
+			if np.Style == nil {
+				np.Style = s.profiles[idx].Style
+			}
+			s.profiles[idx] = np
+		} else {
+			byID[np.ID] = len(s.profiles)
+			s.profiles = append(s.profiles, np)
+		}
+	}
+	if s.activeProfileID == "" && len(s.profiles) > 0 {
+		s.activeProfileID = s.profiles[0].ID
+	}
+	s.saveToDiskLocked()
+}
+
+// PingAll runs real end-to-end sing-box HTTP 204 URLTests across all WAN VPN servers (with TCP fallback for loopback).
+func (s *CoreService) PingAll() []Profile {
+	s.ensureProbeEngine()
+	s.mu.RLock()
+	profs := append([]Profile(nil), s.profiles...)
+	reg := s.protoRegistry
+	s.mu.RUnlock()
+	if len(profs) == 0 {
+		return profs
+	}
+	var realProfs []Profile
+	var fallbackTargets []probe.TargetSpec
+	for _, p := range profs {
+		if shouldUseRealURLTest(p) {
+			realProfs = append(realProfs, p)
+		} else {
+			fallbackTargets = append(fallbackTargets, profileToProbeTarget(p, reg))
+		}
+	}
+	if len(realProfs) > 0 {
+		RunRealProxyURLTestBatchWithOpts(context.Background(), realProfs, URLTestOptions{
+			Concurrency:      probe.DefaultQuickConcurrency,
+			Timeout:          DefaultURLTestTimeout,
+			Probes:           DefaultURLTestProbes,
+			ProviderEndpoint: s.resolveProviderPingEndpoint(),
+			Seed:             s.settings.Seed,
+			Registry:         reg,
+			Cache:            s.urlTestCache,
+			Force:            true,
+		}, func(qr probe.QuickResult) {
+			_ = s.probeOrch.RecordQuickResult(qr)
+			s.applyQuickLatency(qr)
+		})
+	}
+	if len(fallbackTargets) > 0 {
+		for qr := range s.quickPinger.PingAll(context.Background(), fallbackTargets, true) {
+			_ = s.probeOrch.RecordQuickResult(qr)
+			s.applyQuickLatency(qr)
+		}
+	}
+	return s.GetProfiles()
+}
+
+// GetProfiles returns a snapshot copy of all stored profiles.
+func (s *CoreService) GetProfiles() []Profile {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	cp := make([]Profile, len(s.profiles))
+	copy(cp, s.profiles)
+	return cp
+}
+
+// GetActiveProfileID returns the currently selected profile ID.
+func (s *CoreService) GetActiveProfileID() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.activeProfileID
+}
+
+// SelectProfile selects an active profile by ID without immediately dialing (marks manual selection)
+// and invalidates its cached quick ping so server switches always measure fresh latency.
+func (s *CoreService) SelectProfile(id string) error {
+	s.ensureAutoSwitch()
+	s.mu.Lock()
+	found := false
+	for _, p := range s.profiles {
+		if p.ID == id {
+			s.activeProfileID = id
+			s.autoSwitch.SetManualSelection(true)
+			s.saveToDiskLocked()
+			found = true
+			break
+		}
+	}
+	qp := s.quickPinger
+	uc := s.urlTestCache
+	s.mu.Unlock()
+	if !found {
+		return errors.New("core: profile not found")
+	}
+	if qp != nil {
+		qp.InvalidateLocation(id)
+	}
+	if uc != nil {
+		uc.Delete(id)
+	}
+	return nil
+}
+
+// DeleteProfile removes a profile by ID and archives it into 7-day deleted_cache.json (Invariant #17).
+func (s *CoreService) DeleteProfile(id string) []Profile {
+	s.mu.Lock()
+	next := make([]Profile, 0, len(s.profiles))
+	var removed []custom.DeletedLocation
+	for _, p := range s.profiles {
+		if p.ID != id {
+			next = append(next, p)
+		} else {
+			removed = append(removed, custom.DeletedLocation{
+				ID: p.ID, Name: p.Name, Protocol: p.Protocol,
+				Address: p.Address, Port: p.Port, RawURI: p.RawURI, Country: p.Country,
+			})
+		}
+	}
+	s.ensureCustomStoreLocked()
+	if len(removed) > 0 {
+		_ = s.customStore.ArchiveDeleted(removed)
+	}
+	s.profiles = next
+	if s.activeProfileID == id {
+		if len(s.profiles) > 0 {
+			s.activeProfileID = s.profiles[0].ID
+		} else {
+			s.activeProfileID = ""
+		}
+	}
+	s.saveToDiskLocked()
+	qp := s.quickPinger
+	uc := s.urlTestCache
+	fp := s.fullProber
+	po := s.probeOrch
+	s.mu.Unlock()
+	if qp != nil {
+		qp.InvalidateLocation(id)
+	}
+	if uc != nil {
+		uc.Delete(id)
+	}
+	if fp != nil {
+		fp.InvalidateLocation(id)
+	}
+	if po != nil {
+		po.InvalidateLocation(id)
+	}
+	return s.GetProfiles()
+}
+
+// SetProfileIcon validates and saves a custom flag/icon/image on a profile (persisted across refresh).
+func (s *CoreService) SetProfileIcon(profileID, customIcon string) ([]Profile, error) {
+	v := strings.TrimSpace(customIcon)
+	if len(v) > 262144 {
+		return nil, errors.New("core: custom icon exceeds 256 KB")
+	}
+	if v != "" && !strings.HasPrefix(v, "flag:") && !strings.HasPrefix(v, "icon:") && !strings.HasPrefix(v, "img:data:image/") {
+		return nil, errors.New("core: unsupported custom icon format")
+	}
+	s.mu.Lock()
+	found := false
+	for i := range s.profiles {
+		if s.profiles[i].ID == profileID {
+			s.profiles[i].CustomIcon = v
+			found = true
+			break
+		}
+	}
+	if found {
+		s.saveToDiskLocked()
+	}
+	s.mu.Unlock()
+	if !found {
+		return nil, errors.New("core: profile not found")
+	}
+	return s.GetProfiles(), nil
+}
+
+// GetSettings returns current client settings.
+func (s *CoreService) GetSettings() ClientSettings {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	cp := s.settings
+	cp.SplitProcesses = append([]string(nil), s.settings.SplitProcesses...)
+	return cp
+}
+
+// UpdateSettings updates backend settings cleanly.
+func (s *CoreService) UpdateSettings(next ClientSettings) ClientSettings {
+	s.mu.Lock()
+	if next.MixedPort <= 0 {
+		next.MixedPort = 2080
+	}
+	if next.Mode != "tun" && next.Mode != "proxy" {
+		next.Mode = "proxy"
+	}
+	if next.ProtocolMode != "native" && next.ProtocolMode != "compat" {
+		next.ProtocolMode = "native"
+	}
+	if next.DNSMode != "doh" && next.DNSMode != "default" && next.DNSMode != "custom" {
+		next.DNSMode = "doh"
+	}
+	// Preserve auxiliary fields managed by dedicated endpoints when omitted by partial callers.
+	if next.CloseToTray == nil {
+		next.CloseToTray = s.settings.CloseToTray
+	}
+	if next.ProxyGuard == nil {
+		next.ProxyGuard = s.settings.ProxyGuard
+	}
+	if next.ServiceToggles == nil {
+		next.ServiceToggles = s.settings.ServiceToggles
+	}
+	if next.DefaultChainEntryID == "" && s.settings.DefaultChainEntryID != "" {
+		next.DefaultChainEntryID = s.settings.DefaultChainEntryID
+	}
+	if !next.ManualPinned && s.settings.ManualPinned {
+		next.ManualPinned = s.settings.ManualPinned
+	}
+	if !next.ManualCollapsed && s.settings.ManualCollapsed {
+		next.ManualCollapsed = s.settings.ManualCollapsed
+	}
+	s.settings = next
+	s.saveToDiskLocked()
+	s.mu.Unlock()
+	return s.GetSettings()
+}
+
+// GetLogs returns buffered core logs for the Advanced view.
+func (s *CoreService) GetLogs() []string {
+	return s.engine.GetLogs()
+}

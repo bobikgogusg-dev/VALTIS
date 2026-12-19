@@ -1,0 +1,33 @@
+<#
+.SYNOPSIS
+Stops and removes the `ValtisNext` Windows Service (automatically removing any active WFP kill-switch filters).
+#>
+$ErrorActionPreference = "Stop"
+
+$principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    Write-Error "Run scripts\uninstall_service.ps1 from an Administrator PowerShell."
+    exit 1
+}
+
+$serviceName = "ValtisNext"
+$existing = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
+if ($null -eq $existing) {
+    Write-Host "Service '$serviceName' is not installed."
+    exit 0
+}
+
+if ($existing.Status -ne "Stopped") {
+    Write-Host "Stopping '$serviceName' (releasing WFP kill-switch filters)..."
+    & sc.exe stop $serviceName
+    Start-Sleep -Seconds 1
+}
+
+Write-Host "Deleting service '$serviceName'..."
+& sc.exe delete $serviceName
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "sc.exe delete failed with exit code $LASTEXITCODE"
+    exit $LASTEXITCODE
+}
+
+Write-Host "Service '$serviceName' removed cleanly."

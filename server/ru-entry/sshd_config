@@ -1,0 +1,27 @@
+# VALTIS_NEXT RU-Entry hardened OpenSSH configuration.
+# Zero proxy or tunnel binaries exist on this host.
+
+Port 22
+AddressFamily inet
+ListenAddress 0.0.0.0
+
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+ChallengeResponseAuthentication no
+PubkeyAuthentication yes
+AuthorizedKeysFile .ssh/authorized_keys
+
+AllowUsers tunnel
+AllowTcpForwarding remote
+GatewayPorts clientspecified
+PermitTunnel no
+X11Forwarding no
+PermitTTY no
+ForceCommand /usr/sbin/nologin
+
+ClientAliveInterval 30
+ClientAliveCountMax 3
+MaxAuthTries 3
+LoginGraceTime 20
+Subsystem sftp /bin/false

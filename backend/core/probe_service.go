@@ -1,0 +1,691 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"valtis-next/backend/probe"
+	"valtis-next/backend/protocols/registry"
+	"valtis-next/backend/tunnel"
+)
+
+// ProbeProgress reports live batch-probe progress for the UI progress bar.
+type ProbeProgress struct {
+	Running     bool     `json:"running"`
+	Done        int      `json:"done"`
+	Total       int      `json:"total"`
+	CurrentName string   `json:"currentName"`
+	TUNActive   bool     `json:"tunActive,omitempty"`
+	TUNAdapters []string `json:"tunAdapters,omitempty"`
+}
+
+func (s *CoreService) ensureProbeEngine() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.probeOrch == nil {
+		cfg := probe.DefaultSettings()
+		cfg.Seed = s.settings.Seed
+		s.probeOrch = probe.NewOrchestrator(cfg)
+	}
+	if s.quickPinger == nil {
+		s.quickPinger = probe.NewQuickPinger(
+			probe.DefaultQuickConcurrency,
+			probe.DefaultQuickTimeout,
+			probe.DefaultQuickCacheTTL,
+		)
+	}
+	if s.urlTestCache == nil {
+		s.urlTestCache = probe.NewQuickTTLCache(probe.DefaultQuickCacheTTL)
+	}
+	if s.fullProber == nil {
+		s.fullProber = probe.NewFullProber(
+			probe.DefaultFullLayerTimeout,
+			probe.DefaultFullProbes,
+			s.settings.Seed,
+		)
+	}
+	if s.fullCancels == nil {
+		s.fullCancels = make(map[string]context.CancelFunc)
+	}
+	if s.probeMon == nil {
+		s.probeMon = probe.NewHealthMonitor(
+			s.probeOrch,
+			func() []probe.TargetSpec {
+				s.mu.RLock()
+				profs := append([]Profile(nil), s.profiles...)
+				s.mu.RUnlock()
+				out := make([]probe.TargetSpec, 0, len(profs))
+				for _, p := range profs {
+					out = append(out, profileToProbeTarget(p, s.protoRegistry))
+				}
+				return out
+			},
+			func(ev probe.HealthTransitionEvent) {
+				s.mu.Lock()
+				s.probeEvents = append(s.probeEvents, ev)
+				if len(s.probeEvents) > 50 {
+					s.probeEvents = s.probeEvents[len(s.probeEvents)-50:]
+				}
+				s.mu.Unlock()
+				if s.engine != nil {
+					s.engine.AppendLog("WARN", fmt.Sprintf("Health degrade [%s]: %s -> %s (%s)", ev.LocationID, ev.FromHealth, ev.ToHealth, ev.Reason))
+				}
+				go s.handleActiveDegradation(ev)
+			},
+		)
+	}
+}
+
+func (s *CoreService) emitProbeEvent(name string, payload any) {
+	s.mu.RLock()
+	fn := s.eventEmit
+	s.mu.RUnlock()
+	if fn != nil {
+		fn(name, payload)
+	}
+}
+
+func (s *CoreService) applyQuickLatency(qr probe.QuickResult) {
+	if qr.Status == probe.QuickStatusUnknown {
+		return
+	}
+	s.mu.Lock()
+	for i := range s.profiles {
+		if s.profiles[i].ID == qr.LocationID {
+			if qr.Status == probe.QuickStatusOK && qr.LatencyMs > 0 {
+				s.profiles[i].LatencyMs = qr.LatencyMs
+			} else if qr.Status == probe.QuickStatusTimeout || qr.Status == probe.QuickStatusError {
+				s.profiles[i].LatencyMs = -1
+			}
+			break
+		}
+	}
+	s.mu.Unlock()
+}
+
+// GetProbeSettings returns active probe configuration.
+func (s *CoreService) GetProbeSettings() probe.Settings {
+	s.ensureProbeEngine()
+	return s.probeOrch.Settings()
+}
+
+// UpdateProbeSettings saves updated probe settings (interval, layers bitmask, data size, auto-disable).
+func (s *CoreService) UpdateProbeSettings(cfg probe.Settings) probe.Settings {
+	s.ensureProbeEngine()
+	if s.providerMgr != nil {
+		if pcfg := s.providerMgr.ActiveConfig(); pcfg != nil {
+			allowICMP := true
+			if len(pcfg.AllowedPingTypes) > 0 {
+				allowICMP = false
+				for _, t := range pcfg.AllowedPingTypes {
+					if strings.EqualFold(t, "icmp") {
+						allowICMP = true
+						break
+					}
+				}
+			}
+			cfg = cfg.ApplyProviderOverride(pcfg.PingEndpoint, allowICMP)
+		}
+	}
+	return s.probeOrch.UpdateSettings(cfg)
+}
+
+func (s *CoreService) resolveProviderPingEndpoint() string {
+	if s.providerMgr != nil {
+		if pcfg := s.providerMgr.ActiveConfig(); pcfg != nil {
+			if ep := strings.TrimSpace(pcfg.PingEndpoint); ep != "" {
+				return ep
+			}
+		}
+	}
+	if s.probeOrch != nil {
+		if ep := strings.TrimSpace(s.probeOrch.Settings().ProviderEndpoint); ep != "" {
+			return ep
+		}
+	}
+	return ""
+}
+
+// StartQuickPingAll launches a non-blocking, cancellable parallel per-protocol Quick Ping (max 15 concurrent).
+// Uses real sing-box URLTest or native VALTIS protocol handshake with median-of-3 probes + jitter.
+// Streams probe:partial for every location as soon as it finishes; manual runs bypass cache (force=true).
+func (s *CoreService) StartQuickPingAll(force bool) ProbeProgress {
+	s.ensureProbeEngine()
+	s.mu.Lock()
+	if s.quickCancel != nil {
+		s.quickCancel()
+		s.quickCancel = nil
+	}
+	profs := append([]Profile(nil), s.profiles...)
+	reg := s.protoRegistry
+	seed := s.settings.Seed
+	if len(profs) == 0 {
+		s.probeProg = ProbeProgress{Running: false, Done: 0, Total: 0}
+		s.mu.Unlock()
+		return ProbeProgress{}
+	}
+	if force {
+		s.quickPinger.InvalidateAll()
+		s.urlTestCache.Clear()
+		s.probeOrch.InvalidateAll()
+	}
+	activeTUNs := tunnel.DetectActiveExternalTUNAdapters()
+	tunActive := len(activeTUNs) > 0
+	ctx, cancel := context.WithCancel(context.Background())
+	s.quickCancel = cancel
+	total := len(profs)
+	s.probeProg = ProbeProgress{
+		Running:     true,
+		Done:        0,
+		Total:       total,
+		TUNActive:   tunActive,
+		TUNAdapters: activeTUNs,
+	}
+	s.mu.Unlock()
+	providerEP := s.resolveProviderPingEndpoint()
+	if tunActive {
+		s.NotifyUser("warning", "Активен внешний TUN", fmt.Sprintf("Обнаружен %s: замеры пинга могут отличаться от прямого канала.", strings.Join(activeTUNs, ", ")))
+	}
+
+	var realProfs []Profile
+	var fallbackTargets []probe.TargetSpec
+	for _, p := range profs {
+		if shouldUseRealURLTest(p) {
+			realProfs = append(realProfs, p)
+		} else {
+			fallbackTargets = append(fallbackTargets, profileToProbeTarget(p, reg))
+		}
+	}
+
+	go func() {
+		startedAt := time.Now()
+		var doneMu sync.Mutex
+		done := 0
+
+		handleResult := func(qr probe.QuickResult) {
+			_ = s.probeOrch.RecordQuickResult(qr)
+			s.applyQuickLatency(qr)
+			if s.diagStats != nil && qr.Status != probe.QuickStatusUnknown {
+				s.diagStats.RecordLatency(qr.LatencyMs, qr.Status == probe.QuickStatusOK)
+			}
+			if s.workingCache != nil && qr.Status == probe.QuickStatusOK {
+				s.workingCache.MarkWorked("default", qr.LocationID)
+			}
+			doneMu.Lock()
+			done++
+			curDone := done
+			doneMu.Unlock()
+
+			s.mu.Lock()
+			s.probeProg = ProbeProgress{
+				Running:     curDone < total && ctx.Err() == nil,
+				Done:        curDone,
+				Total:       total,
+				CurrentName: qr.Name,
+				TUNActive:   tunActive,
+				TUNAdapters: activeTUNs,
+			}
+			s.mu.Unlock()
+
+			layer := qr.Method
+			if layer == "" {
+				layer = probe.LayerTCP
+			}
+			qrCopy := qr
+			s.emitProbeEvent(probe.EventProbePartial, probe.ProbePartialEvent{
+				LocationID:  qr.LocationID,
+				Name:        qr.Name,
+				Mode:        probe.ModeQuick,
+				Layer:       layer,
+				QuickResult: &qrCopy,
+				Done:        curDone,
+				Total:       total,
+				Timestamp:   time.Now(),
+			})
+		}
+
+		// 1. Real per-protocol ping: native VALTIS handshake (GHOST/ANCHOR/APEX/GenUp) or sing-box HTTP 204 URLTest (3s, 2x retry, 4-endpoint fallback)
+		if len(realProfs) > 0 {
+			RunRealProxyURLTestBatchWithOpts(ctx, realProfs, URLTestOptions{
+				Concurrency:      DefaultURLTestConcurrency,
+				Timeout:          DefaultURLTestTimeout,
+				Probes:           DefaultURLTestProbes,
+				Retries:          DefaultURLTestRetries,
+				ProviderEndpoint: providerEP,
+				Seed:             seed,
+				Registry:         reg,
+				Cache:            s.urlTestCache,
+				Force:            force,
+			}, handleResult)
+		}
+		// 2. TCP fallback for loopback/local test entries
+		if len(fallbackTargets) > 0 {
+			for qr := range s.quickPinger.PingAll(ctx, fallbackTargets, force) {
+				handleResult(qr)
+			}
+		}
+
+		cancelled := ctx.Err() != nil
+		doneMu.Lock()
+		finalDone := done
+		doneMu.Unlock()
+		s.mu.Lock()
+		s.probeProg = ProbeProgress{
+			Running:     false,
+			Done:        finalDone,
+			Total:       total,
+			TUNActive:   tunActive,
+			TUNAdapters: activeTUNs,
+		}
+		s.quickCancel = nil
+		s.mu.Unlock()
+		s.triggerTrayRefresh()
+
+		if cancelled {
+			s.emitProbeEvent(probe.EventProbeCancelled, probe.ProbeCancelledEvent{
+				Mode:      probe.ModeQuick,
+				Timestamp: time.Now(),
+			})
+			return
+		}
+		s.emitProbeEvent(probe.EventProbeComplete, probe.ProbeCompleteEvent{
+			Mode:      probe.ModeQuick,
+			Done:      finalDone,
+			Total:     total,
+			ElapsedMs: time.Since(startedAt).Milliseconds(),
+			Timestamp: time.Now(),
+		})
+	}()
+
+	return ProbeProgress{Running: true, Done: 0, Total: total, TUNActive: tunActive, TUNAdapters: activeTUNs}
+}
+
+// CancelQuickPing cancels any active Quick ping immediately (< 100ms); unfinished locations remain unknown.
+func (s *CoreService) CancelQuickPing() bool {
+	s.mu.Lock()
+	cancel := s.quickCancel
+	s.quickCancel = nil
+	s.probeProg.Running = false
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+		s.emitProbeEvent(probe.EventProbeCancelled, probe.ProbeCancelledEvent{
+			Mode:      probe.ModeQuick,
+			Timestamp: time.Now(),
+		})
+		return true
+	}
+	return false
+}
+
+// StartFullProbe launches a non-blocking, cancellable streaming Full probe for one location:
+// TCP -> TLS -> Protocol -> optional ICMP (never runs Data probe automatically).
+// Manual user actions bypass rate limit; 60s cache is used unless force=true.
+func (s *CoreService) StartFullProbe(profileID string, force bool) error {
+	s.ensureProbeEngine()
+	s.mu.Lock()
+	var target *Profile
+	for i := range s.profiles {
+		if s.profiles[i].ID == profileID {
+			cp := s.profiles[i]
+			target = &cp
+			break
+		}
+	}
+	if target == nil {
+		s.mu.Unlock()
+		return errors.New("probe: profile not found")
+	}
+	if prevCancel, exists := s.fullCancels[profileID]; exists && prevCancel != nil {
+		prevCancel()
+	}
+	if force {
+		s.quickPinger.InvalidateAll()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.fullCancels[profileID] = cancel
+	reg := s.protoRegistry
+	includeICMP := s.probeOrch.Settings().HasLayer(probe.LayerBitICMP)
+	s.mu.Unlock()
+
+	spec := profileToProbeTarget(*target, reg)
+	totalSteps := 3
+	if includeICMP {
+		totalSteps = 4
+	}
+
+	go func() {
+		startedAt := time.Now()
+		collected := make([]probe.LayerResult, 0, totalSteps)
+		step := 0
+
+		for lr := range s.fullProber.ProbeStream(ctx, spec, includeICMP, force) {
+			if ctx.Err() != nil {
+				break
+			}
+			step++
+			collected = append(collected, lr)
+			lrCopy := lr
+			s.emitProbeEvent(probe.EventProbePartial, probe.ProbePartialEvent{
+				LocationID:  spec.LocationID,
+				Name:        spec.Name,
+				Mode:        probe.ModeFull,
+				Layer:       lr.Layer,
+				Step:        step,
+				TotalSteps:  totalSteps,
+				LayerResult: &lrCopy,
+				Timestamp:   time.Now(),
+			})
+		}
+
+		cancelled := ctx.Err() != nil
+		s.mu.Lock()
+		delete(s.fullCancels, profileID)
+		s.mu.Unlock()
+
+		if cancelled {
+			s.emitProbeEvent(probe.EventProbeCancelled, probe.ProbeCancelledEvent{
+				LocationID: profileID,
+				Mode:       probe.ModeFull,
+				Timestamp:  time.Now(),
+			})
+			return
+		}
+
+		res := s.probeOrch.RecordFullLayers(spec, collected)
+		s.mu.Lock()
+		for i := range s.profiles {
+			if s.profiles[i].ID == profileID {
+				if res.ProtocolWorking && res.LatencyMs > 0 {
+					s.profiles[i].LatencyMs = res.LatencyMs
+				} else if res.Health == probe.HealthRed {
+					s.profiles[i].LatencyMs = -1
+				}
+				break
+			}
+		}
+		s.mu.Unlock()
+
+		resCopy := res
+		s.emitProbeEvent(probe.EventProbeComplete, probe.ProbeCompleteEvent{
+			LocationID:  profileID,
+			Mode:        probe.ModeFull,
+			FinalHealth: res.Health,
+			Result:      &resCopy,
+			ElapsedMs:   time.Since(startedAt).Milliseconds(),
+			Timestamp:   time.Now(),
+		})
+	}()
+
+	return nil
+}
+
+// CancelFullProbe cancels an in-flight Full probe for one location (< 100ms).
+func (s *CoreService) CancelFullProbe(profileID string) bool {
+	s.mu.Lock()
+	cancel, ok := s.fullCancels[profileID]
+	if ok {
+		delete(s.fullCancels, profileID)
+	}
+	s.mu.Unlock()
+	if ok && cancel != nil {
+		cancel()
+		s.emitProbeEvent(probe.EventProbeCancelled, probe.ProbeCancelledEvent{
+			LocationID: profileID,
+			Mode:       probe.ModeFull,
+			Timestamp:  time.Now(),
+		})
+		return true
+	}
+	return false
+}
+
+// CancelAllProbes cancels both Quick ping and all in-flight Full probes immediately.
+func (s *CoreService) CancelAllProbes() bool {
+	any := s.CancelQuickPing()
+	s.mu.Lock()
+	ids := make([]string, 0, len(s.fullCancels))
+	for id := range s.fullCancels {
+		ids = append(ids, id)
+	}
+	s.mu.Unlock()
+	for _, id := range ids {
+		if s.CancelFullProbe(id) {
+			any = true
+		}
+	}
+	return any
+}
+
+// RunSpeedTest performs an explicit on-demand 100 KB download speed test for one location.
+// NEVER triggered automatically by Quick ping or Full probe.
+func (s *CoreService) RunSpeedTest(profileID string) (probe.LayerResult, error) {
+	s.ensureProbeEngine()
+	s.mu.RLock()
+	var target *Profile
+	for i := range s.profiles {
+		if s.profiles[i].ID == profileID {
+			cp := s.profiles[i]
+			target = &cp
+			break
+		}
+	}
+	reg := s.protoRegistry
+	cfg := s.probeOrch.Settings()
+	s.mu.RUnlock()
+	if target == nil {
+		return probe.LayerResult{}, errors.New("probe: profile not found")
+	}
+
+	spec := profileToProbeTarget(*target, reg)
+	endpoint := cfg.ProviderEndpoint
+	if spec.DataURL != "" {
+		endpoint = spec.DataURL
+	}
+	startedAt := time.Now()
+	dataRes := probe.RunSpeedTest(context.Background(), cfg.DataProbeKB, endpoint, probe.DefaultSpeedTestTimeout, nil)
+	if s.diagStats != nil && dataRes.Success {
+		s.diagStats.RecordSpeed(dataRes.ThroughputMbps)
+	}
+	merged := s.probeOrch.MergeDataLayer(spec, dataRes)
+
+	lrCopy := dataRes
+	s.emitProbeEvent(probe.EventProbePartial, probe.ProbePartialEvent{
+		LocationID:  profileID,
+		Name:        spec.Name,
+		Mode:        probe.ModeSpeed,
+		Layer:       probe.LayerData,
+		LayerResult: &lrCopy,
+		Timestamp:   time.Now(),
+	})
+	mCopy := merged
+	s.emitProbeEvent(probe.EventProbeComplete, probe.ProbeCompleteEvent{
+		LocationID:  profileID,
+		Mode:        probe.ModeSpeed,
+		FinalHealth: merged.Health,
+		Result:      &mCopy,
+		ElapsedMs:   time.Since(startedAt).Milliseconds(),
+		Timestamp:   time.Now(),
+	})
+	return dataRes, nil
+}
+
+// ProbeLocation runs a synchronous Full probe for one location (used by legacy callers / tests).
+func (s *CoreService) ProbeLocation(profileID string, bypassCache bool) (probe.ProbeResult, error) {
+	s.ensureProbeEngine()
+	s.mu.RLock()
+	var target *Profile
+	for i := range s.profiles {
+		if s.profiles[i].ID == profileID {
+			cp := s.profiles[i]
+			target = &cp
+			break
+		}
+	}
+	reg := s.protoRegistry
+	includeICMP := s.probeOrch.Settings().HasLayer(probe.LayerBitICMP)
+	s.mu.RUnlock()
+
+	if target == nil {
+		return probe.ProbeResult{}, errors.New("probe: profile not found")
+	}
+
+	spec := profileToProbeTarget(*target, reg)
+	collected := make([]probe.LayerResult, 0, 4)
+	for lr := range s.fullProber.ProbeStream(context.Background(), spec, includeICMP, bypassCache) {
+		collected = append(collected, lr)
+	}
+	res := s.probeOrch.RecordFullLayers(spec, collected)
+
+	s.mu.Lock()
+	for i := range s.profiles {
+		if s.profiles[i].ID == profileID {
+			if res.ProtocolWorking && res.LatencyMs > 0 {
+				s.profiles[i].LatencyMs = res.LatencyMs
+			} else if res.Health == probe.HealthRed {
+				s.profiles[i].LatencyMs = -1
+			}
+			break
+		}
+	}
+	s.mu.Unlock()
+	return res, nil
+}
+
+// ProbeAllLocations executes fast parallel Quick pings across all saved locations and returns updated ProbeResults.
+func (s *CoreService) ProbeAllLocations(bypassCache bool) []probe.ProbeResult {
+	s.ensureProbeEngine()
+	s.mu.RLock()
+	profs := append([]Profile(nil), s.profiles...)
+	reg := s.protoRegistry
+	s.mu.RUnlock()
+
+	targets := make([]probe.TargetSpec, 0, len(profs))
+	for _, p := range profs {
+		targets = append(targets, profileToProbeTarget(p, reg))
+	}
+
+	s.mu.Lock()
+	s.probeProg = ProbeProgress{Running: true, Done: 0, Total: len(targets)}
+	s.mu.Unlock()
+
+	results := make([]probe.ProbeResult, 0, len(targets))
+	done := 0
+	for qr := range s.quickPinger.PingAll(context.Background(), targets, bypassCache) {
+		r := s.probeOrch.RecordQuickResult(qr)
+		s.applyQuickLatency(qr)
+		results = append(results, r)
+		done++
+		s.mu.Lock()
+		s.probeProg = ProbeProgress{Running: done < len(targets), Done: done, Total: len(targets), CurrentName: qr.Name}
+		s.mu.Unlock()
+	}
+
+	s.mu.Lock()
+	s.probeProg = ProbeProgress{Running: false, Done: len(targets), Total: len(targets)}
+	s.mu.Unlock()
+	return results
+}
+
+// GetAllProbeResults returns all cached ProbeResults keyed by Profile ID.
+func (s *CoreService) GetAllProbeResults() map[string]probe.ProbeResult {
+	s.ensureProbeEngine()
+	return s.probeOrch.AllResults()
+}
+
+// InvalidateProbeCache clears quick/urltest/full/orchestrator probe caches and physical NIC cache
+// (called on network change, subscription reload, or manual Force refresh).
+func (s *CoreService) InvalidateProbeCache() {
+	s.ensureProbeEngine()
+	s.quickPinger.InvalidateAll()
+	if s.urlTestCache != nil {
+		s.urlTestCache.Clear()
+	}
+	s.fullProber.InvalidateAll()
+	s.probeOrch.InvalidateAll()
+}
+
+// GetProbeDebugLogs returns recent structured probe diagnostic lines (also logged to %TEMP%/valtis-probe.log).
+func (s *CoreService) GetProbeDebugLogs() []string {
+	return probe.RecentDebugLogs()
+}
+
+// GetProbeProgress returns real-time batch probe progress for the UI progress bar.
+func (s *CoreService) GetProbeProgress() ProbeProgress {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.probeProg
+}
+
+// GetProbeEvents returns recent GREEN -> YELLOW/RED health transition events.
+func (s *CoreService) GetProbeEvents() []probe.HealthTransitionEvent {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]probe.HealthTransitionEvent(nil), s.probeEvents...)
+}
+
+// StartHealthMonitor begins the jittered background health monitor (zero fixed-interval ticker).
+func (s *CoreService) StartHealthMonitor() {
+	s.ensureProbeEngine()
+	s.probeMon.Start(context.Background())
+}
+
+// StopHealthMonitor stops the background health monitor cleanly.
+func (s *CoreService) StopHealthMonitor() {
+	s.CancelAllProbes()
+	if s.probeMon != nil {
+		s.probeMon.Stop()
+	}
+}
+
+func profileToProbeTarget(p Profile, reg *registry.Registry) probe.TargetSpec {
+	spec := probe.TargetSpec{
+		LocationID: p.ID,
+		Name:       p.Name,
+		Protocol:   p.Protocol,
+		Address:    p.Address,
+		Port:       p.Port,
+		RawURI:     p.RawURI,
+	}
+
+	if p.Outbound != nil {
+		if tlsMap, ok := p.Outbound["tls"].(map[string]any); ok {
+			if sni, _ := tlsMap["server_name"].(string); sni != "" {
+				spec.SNI = sni
+			}
+		}
+		if donors, ok := p.Outbound["sni_donors"].([]string); ok && len(donors) > 0 && spec.SNI == "" {
+			spec.SNI = donors[0]
+		}
+		if pk, _ := p.Outbound["public_key"].(string); pk != "" {
+			spec.PublicKey = pk
+		} else if pk, _ := p.Outbound["server_public_key"].(string); pk != "" {
+			spec.PublicKey = pk
+		}
+		if psk, _ := p.Outbound["psk"].(string); psk != "" {
+			spec.PSK = psk
+		}
+	}
+	if spec.SNI == "" && p.RawURI != "" {
+		if u, err := url.Parse(p.RawURI); err == nil {
+			if sni := strings.TrimSpace(u.Query().Get("sni")); sni != "" {
+				spec.SNI = sni
+			}
+		}
+	}
+	if reg != nil {
+		for _, cs := range reg.List() {
+			if strings.EqualFold(cs.Name, p.Protocol) {
+				cp := cs
+				spec.CustomSpec = &cp
+				break
+			}
+		}
+	}
+	return spec
+}

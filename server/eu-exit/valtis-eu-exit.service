@@ -1,0 +1,15 @@
+[Unit]
+Description=VALTIS_NEXT EU Exit Core (sing-box + GHOST/ANCHOR)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/valtis/eu-exit.env
+ExecStart=/usr/local/bin/sing-box run -c /etc/valtis/sing-box.json
+Restart=always
+RestartSec=3s
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target

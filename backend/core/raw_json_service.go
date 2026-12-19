@@ -1,0 +1,155 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"valtis-next/backend/state"
+)
+
+// GetProfileOutboundJSON returns pretty-printed sing-box outbound JSON for the requested profile ID.
+func (s *CoreService) GetProfileOutboundJSON(profileID string) (string, error) {
+	id := strings.TrimSpace(profileID)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, p := range s.profiles {
+		if p.ID == id {
+			if p.Outbound == nil {
+				return "{}", nil
+			}
+			b, err := json.MarshalIndent(p.Outbound, "", "  ")
+			if err != nil {
+				return "", err
+			}
+			return string(b), nil
+		}
+	}
+	return "", fmt.Errorf("profile %q not found", id)
+}
+
+// PreviewProfileFullSingBoxJSON builds and returns the complete sing-box 1.14 runtime JSON for inspection.
+func (s *CoreService) PreviewProfileFullSingBoxJSON(profileID string) (string, error) {
+	id := strings.TrimSpace(profileID)
+	s.mu.RLock()
+	var chosen *Profile
+	for i := range s.profiles {
+		if s.profiles[i].ID == id {
+			cp := s.profiles[i]
+			chosen = &cp
+			break
+		}
+	}
+	settings := s.settings
+	rs := s.ruleSet
+	tuning := s.packetTuning
+	splitSt := s.splitState
+	s.mu.RUnlock()
+	if chosen == nil {
+		return "", fmt.Errorf("profile %q not found", id)
+	}
+	if RequiresXrayCore(*chosen) {
+		b, err := BuildXrayConfigJSON(*chosen, 20808)
+		if err != nil {
+			return "", err
+		}
+		return string(b), nil
+	}
+	s.ensureDNSManager()
+	dnsCopy := s.dnsMgr.Config()
+	effEng, effProf, chainOb, _ := s.resolveProfileRoutingAndChain(*chosen)
+	toggles := s.effectiveServiceToggles()
+	raw, err := BuildSingBoxJSON(RuntimeConfig{
+		Profile:              *chosen,
+		Mode:                 settings.Mode,
+		MixedPort:            settings.MixedPort,
+		RuleSet:              rs,
+		RoutingEngine:        effEng,
+		ProtocolMode:         settings.ProtocolMode,
+		DNSMode:              settings.DNSMode,
+		CustomDNS:            settings.CustomDNS,
+		DNSConfig:            &dnsCopy,
+		SplitMode:            splitSt.Mode,
+		SplitProcs:           splitSt.Processes,
+		PacketTuning:         &tuning,
+		ChainEntryOutbound:   chainOb,
+		SRSCacheDir:          s.srsCacheDir(),
+		ServiceToggles:       &toggles,
+		ActiveRoutingProfile: effProf,
+	})
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+// SaveProfileOutboundJSON validates raw outbound JSON against sing-box 1.14's typed parser
+// before updating and persisting the profile.
+func (s *CoreService) SaveProfileOutboundJSON(profileID, rawJSON string) (Profile, error) {
+	id := strings.TrimSpace(profileID)
+	trimmed := strings.TrimSpace(rawJSON)
+	if id == "" || trimmed == "" {
+		return Profile{}, errors.New("empty profile id or json")
+	}
+	var ob map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &ob); err != nil {
+		return Profile{}, fmt.Errorf("синтаксическая ошибка JSON: %w", err)
+	}
+	typ, _ := ob["type"].(string)
+	if strings.TrimSpace(typ) == "" {
+		return Profile{}, errors.New("в JSON отсутствует обязательное поле \"type\"")
+	}
+
+	// Validate strictly via sing-box 1.14 ParseSingBoxOptions before mutating state
+	probeProfile := Profile{
+		ID:       id,
+		Name:     "validate",
+		Protocol: strings.ToLower(strings.TrimSpace(typ)),
+		Outbound: ob,
+	}
+	rawFull, err := BuildSingBoxJSON(RuntimeConfig{
+		Profile:   probeProfile,
+		Mode:      "mixed",
+		MixedPort: 20899,
+		DNSMode:   "default",
+	})
+	if err != nil {
+		return Profile{}, fmt.Errorf("ошибка сборки sing-box: %w", err)
+	}
+	if _, err := ParseSingBoxOptions(context.Background(), rawFull); err != nil {
+		return Profile{}, fmt.Errorf("sing-box 1.14 отклонил конфиг: %w", err)
+	}
+
+	s.mu.Lock()
+	var updated Profile
+	found := false
+	for i := range s.profiles {
+		if s.profiles[i].ID == id {
+			s.profiles[i].Outbound = ob
+			s.profiles[i].Protocol = strings.ToLower(strings.TrimSpace(typ))
+			if srv, ok := ob["server"].(string); ok && srv != "" {
+				s.profiles[i].Address = srv
+			}
+			if sp, ok := ob["server_port"].(float64); ok && sp > 0 {
+				s.profiles[i].Port = int(sp)
+			}
+			updated = s.profiles[i]
+			found = true
+			break
+		}
+	}
+	if !found {
+		s.mu.Unlock()
+		return Profile{}, fmt.Errorf("profile %q not found", id)
+	}
+	wasActive := s.activeProfileID == id && s.engine != nil && s.engine.Status().State == state.StateConnected
+	s.saveToDiskLocked()
+	s.mu.Unlock()
+
+	if wasActive {
+		s.hotReloadIfConnected()
+	}
+	return updated, nil
+}

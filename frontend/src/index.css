@@ -1,0 +1,430 @@
+/*
+ * VALTIS_NEXT Design Contract (Precision Obsidian & Brushed Titanium Hardware UI)
+ * Skills applied: app-ui-ux-pro, anti-slop-design-motion, interactive-3d-maps-ui, lottie-motion-design, svg-animations
+ * Surface steps: #090B0E (canvas) -> #11151B (surface) -> #171C24 (elevated) -> #1E2530 (raised keycap)
+ * Primary Accent: #06E5E5 | Semantic: #10B981 (ok), #F59E0B (warn), #EF4444 (bad)
+ * Signature Easing: cubic-bezier(0.2, 0, 0, 1) | Spring: cubic-bezier(0.175, 0.885, 0.32, 1.275)
+ */
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --valtis-primary: #06E5E5;
+  --valtis-secondary: #10B981;
+  --valtis-bg: #090B0E;
+  --valtis-surface: #11151B;
+  --valtis-elevated: #171C24;
+  --valtis-raised: #1E2530;
+  --valtis-border: rgba(255, 255, 255, 0.08);
+  --valtis-border-strong: rgba(255, 255, 255, 0.14);
+  --valtis-text: #F1F5F9;
+  --valtis-text-secondary: #94A3B8;
+  --valtis-text-muted: #64748B;
+  --valtis-primary-rgb: 6 229 229;
+  --valtis-secondary-rgb: 16 185 129;
+  --valtis-bg-rgb: 9 11 14;
+  --valtis-surface-rgb: 17 21 27;
+  --ease-ui: cubic-bezier(0.2, 0, 0, 1);
+  --ease-spring: cubic-bezier(0.175, 0.885, 0.32, 1.275);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    overflow: hidden;
+    background-color: var(--valtis-bg);
+    color: var(--valtis-text);
+    font-family: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  [role="button"]:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid #00FFFF;
+    outline-offset: 2px;
+  }
+}
+
+/* Precision neutral scrollbar strictly for inner scrollable panes */
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.22);
+  border-radius: 9999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.4);
+}
+
+@layer components {
+  /* Tactile hardware panel with subtle top edge catchlight */
+  .vt-panel {
+    background: linear-gradient(180deg, #151A22 0%, #10141B 100%);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.06),
+      0 8px 24px -12px rgba(0, 0, 0, 0.65);
+  }
+
+  .vt-panel-inset {
+    background: #0B0E13;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.55);
+  }
+
+  /* Tactile sculpted keycap buttons (Primary / Secondary / Ghost / Danger) */
+  .vt-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    font-weight: 500;
+    border-radius: 0.5rem;
+    transition:
+      transform 140ms var(--ease-ui),
+      background-color 140ms var(--ease-ui),
+      border-color 140ms var(--ease-ui),
+      box-shadow 140ms var(--ease-ui),
+      color 140ms var(--ease-ui);
+    user-select: none;
+    cursor: pointer;
+  }
+
+  .vt-btn:active:not(:disabled) {
+    transform: translateY(1px) scale(0.975);
+  }
+
+  .vt-btn:disabled {
+    opacity: 0.42;
+    cursor: not-allowed;
+  }
+
+  .vt-btn-primary {
+    background: linear-gradient(180deg, rgb(var(--valtis-primary-rgb) / 0.96) 0%, rgb(var(--valtis-primary-rgb) / 0.78) 100%);
+    color: #061014;
+    font-weight: 600;
+    border: 1px solid rgb(var(--valtis-primary-rgb) / 0.85);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.45),
+      0 2px 8px -2px rgb(var(--valtis-primary-rgb) / 0.38),
+      0 1px 2px rgba(0, 0, 0, 0.6);
+  }
+
+  .vt-btn-primary:hover:not(:disabled) {
+    background: linear-gradient(180deg, rgb(var(--valtis-primary-rgb) / 1) 0%, rgb(var(--valtis-primary-rgb) / 0.86) 100%);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.55),
+      0 4px 14px -2px rgb(var(--valtis-primary-rgb) / 0.45),
+      0 1px 2px rgba(0, 0, 0, 0.6);
+  }
+
+  .vt-btn-secondary {
+    background: linear-gradient(180deg, #1E2530 0%, #161B24 100%);
+    color: #E2E8F0;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.08),
+      0 1px 3px rgba(0, 0, 0, 0.55);
+  }
+
+  .vt-btn-secondary:hover:not(:disabled) {
+    background: linear-gradient(180deg, #252E3C 0%, #1B222D 100%);
+    border-color: rgba(255, 255, 255, 0.17);
+    color: #FFFFFF;
+  }
+
+  .vt-btn-accent-soft {
+    background: linear-gradient(180deg, rgb(var(--valtis-primary-rgb) / 0.16) 0%, rgb(var(--valtis-primary-rgb) / 0.09) 100%);
+    color: var(--valtis-primary);
+    border: 1px solid rgb(var(--valtis-primary-rgb) / 0.34);
+    box-shadow:
+      inset 0 1px 0 rgb(var(--valtis-primary-rgb) / 0.22),
+      0 1px 3px rgba(0, 0, 0, 0.45);
+  }
+
+  .vt-btn-accent-soft:hover:not(:disabled) {
+    background: linear-gradient(180deg, rgb(var(--valtis-primary-rgb) / 0.24) 0%, rgb(var(--valtis-primary-rgb) / 0.14) 100%);
+    border-color: rgb(var(--valtis-primary-rgb) / 0.52);
+  }
+
+  .vt-btn-ghost {
+    background: transparent;
+    color: #94A3B8;
+    border: 1px solid transparent;
+  }
+
+  .vt-btn-ghost:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.06);
+    border-color: rgba(255, 255, 255, 0.08);
+    color: #F8FAFC;
+  }
+
+  .vt-btn-danger {
+    background: linear-gradient(180deg, rgba(239, 68, 68, 0.22) 0%, rgba(239, 68, 68, 0.12) 100%);
+    color: #FCA5A5;
+    border: 1px solid rgba(239, 68, 68, 0.42);
+    box-shadow: inset 0 1px 0 rgba(254, 202, 202, 0.15);
+  }
+
+  .vt-btn-danger:hover:not(:disabled) {
+    background: linear-gradient(180deg, rgba(239, 68, 68, 0.32) 0%, rgba(239, 68, 68, 0.18) 100%);
+    border-color: rgba(239, 68, 68, 0.65);
+    color: #FEE2E2;
+  }
+
+  /* Precision desktop input / select */
+  .vt-input {
+    background: #0B0E13;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    color: #F1F5F9;
+    border-radius: 0.5rem;
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.55);
+    transition: border-color 140ms var(--ease-ui), box-shadow 140ms var(--ease-ui);
+  }
+
+  .vt-input:hover:not(:disabled) {
+    border-color: rgba(255, 255, 255, 0.18);
+  }
+
+  .vt-input:focus {
+    outline: none;
+    border-color: rgb(var(--valtis-primary-rgb) / 0.72);
+    box-shadow:
+      inset 0 1px 3px rgba(0, 0, 0, 0.55),
+      0 0 0 3px rgb(var(--valtis-primary-rgb) / 0.14);
+  }
+}
+
+/* 3D Hardware Connect Actuator & Kinetic Rings (svg-animations + lottie-motion-design) */
+.vt-actuator-stage {
+  perspective: 900px;
+}
+
+.vt-actuator-housing {
+  position: relative;
+  border-radius: 9999px;
+  background: radial-gradient(circle at 30% 22%, #242C3A 0%, #141922 52%, #0B0E14 100%);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.14),
+    inset 0 -4px 10px rgba(0, 0, 0, 0.72),
+    0 18px 36px -14px rgba(0, 0, 0, 0.85),
+    0 2px 6px rgba(0, 0, 0, 0.6);
+  transition:
+    transform 220ms var(--ease-spring),
+    box-shadow 220ms var(--ease-ui),
+    border-color 220ms var(--ease-ui);
+}
+
+.vt-actuator-housing:hover:not(:disabled) {
+  transform: translateY(-1.5px) scale(1.015);
+  border-color: rgb(var(--valtis-primary-rgb) / 0.42);
+}
+
+.vt-actuator-housing:active:not(:disabled) {
+  transform: translateY(2px) scale(0.965);
+  box-shadow:
+    inset 0 3px 10px rgba(0, 0, 0, 0.78),
+    0 4px 12px -4px rgba(0, 0, 0, 0.8);
+}
+
+.vt-actuator-housing[data-state="connected"] {
+  border-color: rgba(16, 185, 129, 0.55);
+  box-shadow:
+    inset 0 1px 1px rgba(167, 243, 208, 0.25),
+    inset 0 -4px 12px rgba(0, 0, 0, 0.65),
+    0 14px 32px -10px rgba(16, 185, 129, 0.32),
+    0 2px 6px rgba(0, 0, 0, 0.6);
+}
+
+.vt-actuator-housing[data-state="connecting"] {
+  border-color: rgb(var(--valtis-primary-rgb) / 0.58);
+  box-shadow:
+    inset 0 1px 1px rgb(var(--valtis-primary-rgb) / 0.28),
+    inset 0 -4px 12px rgba(0, 0, 0, 0.65),
+    0 14px 32px -10px rgb(var(--valtis-primary-rgb) / 0.28);
+}
+
+.vt-actuator-cap {
+  border-radius: 9999px;
+  background: radial-gradient(circle at 35% 24%, #263040 0%, #151B25 56%, #0E1219 100%);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow:
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.14),
+    inset 0 -3px 8px rgba(0, 0, 0, 0.72),
+    0 6px 14px rgba(0, 0, 0, 0.58);
+  transition: transform 150ms var(--ease-ui), border-color 180ms var(--ease-ui);
+}
+
+.vt-actuator-housing:active:not(:disabled) .vt-actuator-cap {
+  transform: translateY(1px) scale(0.985);
+}
+
+/* 3D/2D Interactive Map Perspective Stage (interactive-3d-maps-ui) */
+.vt-map-stage {
+  perspective: 960px;
+}
+
+.vt-map-plane {
+  transform-style: preserve-3d;
+  transition: transform 380ms var(--ease-ui);
+  will-change: transform;
+}
+
+@keyframes vtOrbitSpin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes vtOrbitCounter {
+  0% {
+    transform: rotate(360deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes vtArcFlow {
+  0% {
+    stroke-dashoffset: 32;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes vtCheckDraw {
+  0% {
+    stroke-dashoffset: 36;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes vtModalEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes vtPageEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes vtToastEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes vtTooltipEnter {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes vtSkeletonShimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.vt-orbit-spin {
+  animation: vtOrbitSpin 1.35s linear infinite;
+  transform-origin: center;
+}
+
+.vt-orbit-counter {
+  animation: vtOrbitCounter 2.4s linear infinite;
+  transform-origin: center;
+}
+
+.vt-arc-flow {
+  animation: vtArcFlow 1.2s linear infinite;
+}
+
+.vt-check-draw {
+  stroke-dasharray: 36;
+  stroke-dashoffset: 0;
+  animation: vtCheckDraw 340ms var(--ease-ui) forwards;
+}
+
+.vt-modal-enter {
+  animation: vtModalEnter 200ms var(--ease-ui) forwards;
+}
+
+.vt-page-enter {
+  animation: vtPageEnter 160ms var(--ease-ui) forwards;
+}
+
+.vt-toast-enter {
+  animation: vtToastEnter 200ms var(--ease-ui) forwards;
+}
+
+.vt-tooltip-enter {
+  animation: vtTooltipEnter 120ms var(--ease-ui) forwards;
+}
+
+.vt-skeleton {
+  background: linear-gradient(90deg, #18181B 25%, #262626 50%, #18181B 75%);
+  background-size: 200% 100%;
+  animation: vtSkeletonShimmer 2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
