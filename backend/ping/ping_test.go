@@ -135,21 +135,21 @@ func TestPingAllModesAndStats(t *testing.T) {
 		t.Fatalf("ICMP probe failed: %+v err=%v", sICMP, err)
 	}
 
-	// Custom protocol probes: vltis-ghost:// and vltis-anchor://
+	// Custom protocol probes: valtis-aegis:// and anytls://
 	key, _ := ecdh.X25519().GenerateKey(mrand.New(mrand.NewSource(42)))
 	pub := base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes())
 	psk := base64.RawURLEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
 
-	ghostURI := "vltis-ghost://" + pub + "@" + tcpLn.Addr().String() + "?psk=" + psk + "&seed=42#Test"
-	sGhost, err := eng.Probe(TypeProtocol, ghostURI, "")
-	if err != nil || !sGhost.OK {
-		t.Fatalf("GHOST protocol probe failed: %+v err=%v", sGhost, err)
+	aegisURI := "valtis-aegis://11111111-2222-3333-4444-555555555555@" + tcpLn.Addr().String() + "?pbk=" + pub + "&psk=" + psk + "&seed=42#Test"
+	sAegis, err := eng.Probe(TypeProtocol, aegisURI, "")
+	if err != nil || !sAegis.OK {
+		t.Fatalf("VALTIS-Aegis protocol probe failed: %+v err=%v", sAegis, err)
 	}
 
-	anchorURI := "vltis-anchor://" + pub + "@" + tcpLn.Addr().String() + "?psk=" + psk + "&seed=42#Test"
-	sAnchor, err := eng.Probe(TypeProtocol, anchorURI, "")
-	if err != nil || !sAnchor.OK {
-		t.Fatalf("ANCHOR protocol probe failed: %+v err=%v", sAnchor, err)
+	anyTLSURI := "anytls://secret@" + tcpLn.Addr().String() + "?sni=localhost#Test"
+	sAnyTLS, err := eng.Probe(TypeProtocol, anyTLSURI, "")
+	if err != nil || !sAnyTLS.OK {
+		t.Fatalf("AnyTLS protocol probe failed: %+v err=%v", sAnyTLS, err)
 	}
 
 	// Throughput 100 KB probe

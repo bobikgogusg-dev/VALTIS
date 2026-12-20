@@ -259,10 +259,10 @@ export const AutomationTab: React.FC = () => {
           </div>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
             {[
-              { id: 'auto', label: 'Auto (Smart)', desc: 'Wi-Fi -> GHOST, LTE/5G -> ANCHOR (APEX fallback)' },
-              { id: 'force-ghost', label: 'Force GHOST', desc: 'Всегда GHOST (не переключать)' },
-              { id: 'force-anchor', label: 'Force ANCHOR', desc: 'Всегда ANCHOR (макс. стабильность)' },
-              { id: 'force-apex', label: 'Force APEX', desc: 'Всегда APEX 5-tier ladder' },
+              { id: 'auto', label: 'Auto (Aegis Smart)', desc: 'Wi-Fi -> XHTTP Anti-16KB, LTE/5G -> RU-Bridge (автосмена волн)' },
+              { id: 'force-xhttp', label: 'Force XHTTP', desc: 'Всегда Gear 1: XHTTP + REALITY + ML-KEM' },
+              { id: 'force-vision', label: 'Force Vision', desc: 'Всегда Gear 2: VLESS + REALITY + Vision' },
+              { id: 'force-anytls', label: 'Force AnyTLS', desc: 'Всегда Gear 3: AnyTLS + Padding + Fragment' },
             ].map((item) => (
               <button
                 key={item.id}

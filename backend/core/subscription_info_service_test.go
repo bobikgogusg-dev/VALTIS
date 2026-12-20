@@ -37,9 +37,9 @@ func TestGetKeyAndLocationSummary(t *testing.T) {
 		},
 	}
 	svc.profiles = []Profile{
-		{ID: "p1", SubID: "sub-1", Name: "Warsaw Fast", Protocol: "valtis-genup", Address: "1.2.3.4", Port: 443, LatencyMs: 42},
+		{ID: "p1", SubID: "sub-1", Name: "Warsaw Fast", Protocol: "valtis-aegis", Address: "1.2.3.4", Port: 443, LatencyMs: 42},
 		{ID: "p2", SubID: "sub-1", Name: "Dead Node", Protocol: "vless", Address: "192.0.2.1", Port: 443, LatencyMs: -1},
-		{ID: "p3", SubID: "sub-1", Name: "Fresh Node", Protocol: "valtis-ghost", Address: "5.6.7.8", Port: 443, LatencyMs: 0},
+		{ID: "p3", SubID: "sub-1", Name: "Fresh Node", Protocol: "anytls", Address: "5.6.7.8", Port: 443, LatencyMs: 0},
 	}
 	svc.mu.Unlock()
 

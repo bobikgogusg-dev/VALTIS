@@ -1,5 +1,5 @@
 [Unit]
-Description=VALTIS_NEXT EU Exit Core (sing-box + GHOST/ANCHOR)
+Description=VALTIS_NEXT EU Exit Core (sing-box + VALTIS-Aegis Vision/AnyTLS)
 After=network-online.target
 Wants=network-online.target
 

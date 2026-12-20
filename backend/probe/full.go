@@ -27,7 +27,7 @@ type FullProber struct {
 	seed         int64
 	cacheTTL     time.Duration
 	hooks        LayerRunnerHooks
-	apexStepFn   APEXStepProbeFunc
+	aegisStepFn  AegisStepProbeFunc
 	cache        map[string]fullCacheEntry
 	nowFn        func() time.Time
 }
@@ -80,11 +80,11 @@ func (f *FullProber) SetHooks(h LayerRunnerHooks) {
 	f.hooks = h
 }
 
-// SetAPEXStepProbe injects a custom APEX ladder runner for testing.
-func (f *FullProber) SetAPEXStepProbe(fn APEXStepProbeFunc) {
+// SetAegisStepProbe injects a custom VALTIS-Aegis gear ladder runner for testing.
+func (f *FullProber) SetAegisStepProbe(fn AegisStepProbeFunc) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.apexStepFn = fn
+	f.aegisStepFn = fn
 }
 
 // InvalidateAll clears the 60s full-probe cache (called on network change or Force refresh).
@@ -138,7 +138,7 @@ func (f *FullProber) ProbeStream(ctx context.Context, target TargetSpec, include
 
 		f.mu.RLock()
 		hooks := f.hooks
-		apexFn := f.apexStepFn
+		aegisFn := f.aegisStepFn
 		timeout := f.layerTimeout
 		probes := f.probes
 		seed := f.seed
@@ -177,11 +177,11 @@ func (f *FullProber) ProbeStream(ctx context.Context, target TargetSpec, include
 			return
 		}
 
-		// Layer 3: Protocol Handshake (GHOST token / ANCHOR Noise_NK / APEX ladder / compat)
+		// Layer 3: Protocol Handshake (VALTIS-Aegis adaptive / AnyTLS / VLESS / compat)
 		if ctx.Err() != nil {
 			return
 		}
-		protoRes := runProtocolLayerWithHook(ctx, target, timeout, seed, hooks.ProtoRun, apexFn)
+		protoRes := runProtocolLayerWithHook(ctx, target, timeout, seed, hooks.ProtoRun, aegisFn)
 		if !emit(protoRes) {
 			return
 		}

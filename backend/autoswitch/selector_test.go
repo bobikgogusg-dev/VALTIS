@@ -10,19 +10,19 @@ import (
 func TestAutoSelectBestByHealthLatencyJitterAndProtocol(t *testing.T) {
 	ctrl := NewController(DefaultConfig())
 	candidates := []Candidate{
-		{ID: "dead", Name: "Dead", Protocol: "valtis-ghost", Health: probe.HealthRed, LatencyMs: 20, SuccessRatePct: 10, AutoDisabled: true},
+		{ID: "dead", Name: "Dead", Protocol: "valtis-aegis", Health: probe.HealthRed, LatencyMs: 20, SuccessRatePct: 10, AutoDisabled: true},
 		{ID: "slow", Name: "Slow", Protocol: "vless", Health: probe.HealthYellow, LatencyMs: 140, JitterMs: 20, SuccessRatePct: 85},
-		{ID: "ghost-wifi", Name: "EU Wi-Fi", Protocol: "valtis-ghost", Health: probe.HealthGreen, LatencyMs: 42, JitterMs: 2, SuccessRatePct: 100},
-		{ID: "anchor-mob", Name: "EU Mobile", Protocol: "valtis-anchor", Health: probe.HealthGreen, LatencyMs: 48, JitterMs: 1, SuccessRatePct: 100},
+		{ID: "aegis-wifi", Name: "EU Wi-Fi", Protocol: "valtis-aegis", Health: probe.HealthGreen, LatencyMs: 42, JitterMs: 2, SuccessRatePct: 100},
+		{ID: "anytls-mob", Name: "EU Mobile", Protocol: "anytls", Health: probe.HealthGreen, LatencyMs: 48, JitterMs: 1, SuccessRatePct: 100},
 	}
 
 	bestWiFi, ok := ctrl.SelectBest(candidates, "", "wifi")
-	if !ok || bestWiFi.ID != "ghost-wifi" {
-		t.Fatalf("expected ghost-wifi on Wi-Fi, got %+v", bestWiFi)
+	if !ok || bestWiFi.ID != "aegis-wifi" {
+		t.Fatalf("expected aegis-wifi on Wi-Fi, got %+v", bestWiFi)
 	}
 	bestLTE, ok := ctrl.SelectBest(candidates, "", "lte")
-	if !ok || bestLTE.ID != "anchor-mob" {
-		t.Fatalf("expected anchor-mob on LTE, got %+v", bestLTE)
+	if !ok || bestLTE.ID != "anytls-mob" {
+		t.Fatalf("expected anytls-mob on LTE, got %+v", bestLTE)
 	}
 }
 
@@ -32,8 +32,8 @@ func TestAutoSwitch4ModesTriggerTimeoutManualLockAndProviderLock(t *testing.T) {
 	ctrl.nowFn = func() time.Time { return now }
 
 	cands := []Candidate{
-		{ID: "cur", Name: "Cur", Protocol: "valtis-ghost", Health: probe.HealthYellow, LatencyMs: 250, SuccessRatePct: 80},
-		{ID: "alt", Name: "Warsaw #2", Protocol: "valtis-ghost", Health: probe.HealthGreen, LatencyMs: 45, JitterMs: 2, SuccessRatePct: 100},
+		{ID: "cur", Name: "Cur", Protocol: "valtis-aegis", Health: probe.HealthYellow, LatencyMs: 250, SuccessRatePct: 80},
+		{ID: "alt", Name: "Warsaw #2", Protocol: "valtis-aegis", Health: probe.HealthGreen, LatencyMs: 45, JitterMs: 2, SuccessRatePct: 100},
 	}
 
 	// First degraded observation -> pending timeout

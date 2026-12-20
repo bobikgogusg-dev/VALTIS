@@ -112,10 +112,8 @@ interface ServerListProps {
 
 const FILTERS = [
   { id: 'ALL', label: 'Все' },
-  { id: 'valtis-genup', label: 'GenUp' },
-  { id: 'valtis-ghost', label: 'GHOST' },
-  { id: 'valtis-anchor', label: 'ANCHOR' },
-  { id: 'valtis-apex', label: 'APEX' },
+  { id: 'valtis-aegis', label: 'Aegis' },
+  { id: 'anytls', label: 'AnyTLS' },
   { id: 'vless', label: 'VLESS' },
   { id: 'vmess', label: 'VMess' },
   { id: 'trojan', label: 'Trojan' },
@@ -127,15 +125,11 @@ const FILTERS = [
 
 function protocolDescription(p: Profile): string {
   switch ((p.protocol || '').toLowerCase()) {
-    case 'valtis-ghost':
-      return 'VALTIS-GHOST · скорость + маскировка трафика'
-    case 'valtis-anchor':
-      return 'VALTIS-ANCHOR · надежный фолбэк с Noise_NK'
-    case 'valtis-apex':
-      return 'VALTIS-APEX · адаптивная лестница протоколов'
-    case 'valtis-genup':
-    case 'genup':
-      return 'VALTIS-GenUp · адаптивный анти-DPI/ML транспорт'
+    case 'valtis-aegis':
+    case 'aegis':
+      return 'VALTIS-Aegis · единый адаптивный 5-ступенчатый анти-ТСПУ/GFW/ИИ протокол'
+    case 'anytls':
+      return 'AnyTLS · маскировка TLS с динамическим паддингом'
     case 'vless':
       return `${formatProtocolLabel(p)} · легковесный прокси-транспорт`
     case 'hysteria2':
@@ -1047,7 +1041,7 @@ export const ServerList: React.FC<ServerListProps> = ({
       {showAdd && (
         <div className="shrink-0 px-4 py-3 border-b border-[#262626] bg-[#141414] space-y-2 vt-modal-enter">
           <div className="text-[11px] text-[#8A8A8A]">
-            Вставьте ссылку подписки (`https://.../sub/...`, `happ://add/...`, `v2raytun://...`) или прямой ключ (`genup://`, `vless://`, `vmess://`, `trojan://`, `ss://`, `hy2://`, `vltis-ghost://`).
+            Вставьте ссылку подписки (`https://.../sub/...`, `happ://add/...`, `v2raytun://...`) или прямой ключ (`valtis-aegis://`, `vless://`, `anytls://`, `vmess://`, `trojan://`, `ss://`, `hy2://`, `wg://`).
           </div>
           <textarea
             rows={3}

@@ -15,8 +15,8 @@ func TestComparativeProbeAllDivergenceModes(t *testing.T) {
 
 	// 1. UDP blocked on local device while peer works
 	vUDP := CompareDevices(
-		DeviceProbeSummary{DeviceName: "WinPC", Protocol: "valtis-ghost", TCPOK: true, TLSOK: true, ProtoOK: false},
-		DeviceProbeSummary{DeviceName: "Phone", Protocol: "valtis-ghost", TCPOK: true, TLSOK: true, ProtoOK: true, LatencyMs: 45},
+		DeviceProbeSummary{DeviceName: "WinPC", Protocol: "valtis-aegis", TCPOK: true, TLSOK: true, ProtoOK: false},
+		DeviceProbeSummary{DeviceName: "Phone", Protocol: "valtis-aegis", TCPOK: true, TLSOK: true, ProtoOK: true, LatencyMs: 45},
 	)
 	if !vUDP.Diverged || vUDP.CauseCode != "udp_blocked" || !strings.Contains(vUDP.Summary, "блокирует UDP") {
 		t.Fatalf("expected udp_blocked verdict, got %+v", vUDP)
@@ -100,8 +100,11 @@ func TestWhitelistDetectorWorkingCacheAndTolerantURIValidator(t *testing.T) {
 	if !okRes.Valid || len(okRes.IgnoredParams) != 1 || okRes.IgnoredParams[0] != "unknown_vendor_flag" {
 		t.Fatalf("expected tolerant validation ignoring unknown param, got %+v", okRes)
 	}
-	if !ValidateURI("genup://eyJob3N0IjoiMS4yLjMuNCJ9").Valid {
-		t.Fatalf("expected genup:// valid")
+	if !ValidateURI("valtis-aegis://eyJzZXJ2ZXIiOiIxOTguNTEuMTAwLjEwIiwic2VydmVyX3BvcnQiOjQ0M30").Valid {
+		t.Fatalf("expected valtis-aegis:// valid")
+	}
+	if !ValidateURI("anytls://secret@198.51.100.10:8443?sni=www.microsoft.com#AnyTLS").Valid {
+		t.Fatalf("expected anytls:// valid")
 	}
 	b64 := base64.StdEncoding.EncodeToString([]byte("vless://u@1.2.3.4:443#A"))
 	if !ValidateURI(b64).Valid || !ValidateURI(`{"outbounds":[]}`).Valid {

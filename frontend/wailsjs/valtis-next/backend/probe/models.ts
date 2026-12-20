@@ -245,7 +245,7 @@ export class ProbeResult {
     "latencyLayer": LayerName;
 
     /**
-     * Human-readable probe method label (e.g. "URLTest via VLESS", "GHOST handshake")
+     * Human-readable probe method label (e.g. "URLTest via VLESS", "VALTIS-Aegis adaptive")
      */
     "methodLabel"?: string;
 

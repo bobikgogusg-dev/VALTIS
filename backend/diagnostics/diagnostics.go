@@ -18,7 +18,7 @@ import (
 var (
 	reUUID      = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 	reSecretKV  = regexp.MustCompile(`(?i)("?(?:password|psk|private_key|privateKey|secret|token|uuid|pbk|sid)"?\s*[:=]\s*"?)([^",\s&}]+)`)
-	reURIAuth   = regexp.MustCompile(`(?i)(vless|vmess|trojan|ss|hy2|hysteria2|vltis-ghost|vltis-anchor|vltis-apex)://([^@\s]+)@`)
+	reURIAuth   = regexp.MustCompile(`(?i)(vless|vmess|trojan|ss|hy2|hysteria2|anytls|valtis-aegis|aegis)://([^@\s]+)@`)
 )
 
 // ScrubSecrets strips UUIDs, passwords, PSKs, private keys, tokens, and URI credentials from logs/snapshots.

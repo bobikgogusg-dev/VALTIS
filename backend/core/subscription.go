@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"valtis-next/backend/protocols/genup"
+	"valtis-next/backend/protocols/aegis"
 )
 
 // Profile represents a parsed server entry ready for sing-box execution and React rendering.
@@ -32,7 +32,7 @@ type Profile struct {
 }
 
 // ParseSubscription parses raw text containing one or more URI schemes (or a base64/base64url subscription payload).
-// Supported schemes: vltis-ghost://, vltis-anchor://, vltis-apex://, vless://, ss://, hy2:// (and hysteria2://).
+// Supported schemes: valtis-aegis://, aegis://, vless://, anytls://, vmess://, trojan://, ss://, hy2://, tuic://, wg://, vpn://, socks://.
 // Never panics on malformed inputs; returns clear, actionable errors.
 func ParseSubscription(raw string) ([]Profile, error) {
 	trimmed := strings.TrimSpace(raw)
@@ -134,14 +134,10 @@ func parseURICore(uri string) (Profile, error) {
 	}
 	lower := strings.ToLower(s)
 	switch {
-	case strings.HasPrefix(lower, "vltis-ghost://"):
-		return parseGhostURI(s)
-	case strings.HasPrefix(lower, "vltis-anchor://"):
-		return parseAnchorURI(s)
-	case strings.HasPrefix(lower, "vltis-apex://"):
-		return parseApexURI(s)
-	case strings.HasPrefix(lower, "genup://"), strings.HasPrefix(lower, "valtis-genup://"), strings.HasPrefix(lower, "vltis-genup://"):
-		return parseGenUpURI(s)
+	case strings.HasPrefix(lower, "valtis-aegis://"), strings.HasPrefix(lower, "aegis://"):
+		return parseAegisURI(s)
+	case strings.HasPrefix(lower, "anytls://"):
+		return parseAnyTLSURI(s)
 	case strings.HasPrefix(lower, "vless://"):
 		return parseVLESSURI(s)
 	case strings.HasPrefix(lower, "vmess://"):
@@ -185,183 +181,77 @@ func parseURICore(uri string) (Profile, error) {
 	}
 }
 
-func parseGenUpURI(raw string) (Profile, error) {
-	cfg, name, err := genup.ParseURI(raw)
+func parseAegisURI(raw string) (Profile, error) {
+	cfg, err := aegis.ParseURI(raw)
 	if err != nil {
 		return Profile{}, err
 	}
+	name := strings.TrimSpace(cfg.Name)
 	if name == "" {
-		name = "GenUp " + cfg.Server
+		name = "VALTIS-Aegis " + cfg.Server
 	}
-	return Profile{
-		ID:       shortID(raw),
-		Name:     name,
-		Protocol: genup.TypeName,
-		Address:  cfg.Server,
-		Port:     int(cfg.ServerPort),
-		Country:  DetectCountry(name),
-		RawURI:   raw,
-		Outbound: map[string]any{
-			"type":           genup.TypeName,
-			"server":         cfg.Server,
-			"server_port":    cfg.ServerPort,
-			"public_key":     cfg.PublicKey,
-			"psk":            cfg.PSK,
-			"sni_donors":     cfg.SNIDonors,
-			"profile":        cfg.Profile,
-			"transport":      string(cfg.Transport),
-			"seed":           cfg.Seed,
-			"budget_padding": cfg.BudgetPadding,
-			"mtu":            cfg.MTU,
-		},
-	}, nil
-}
-
-func parseGhostURI(raw string) (Profile, error) {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return Profile{}, fmt.Errorf("vltis-ghost: invalid uri: %w", err)
-	}
-	pub := strings.TrimSpace(u.User.Username())
-	host := strings.TrimSpace(u.Hostname())
-	if pub == "" || host == "" {
-		return Profile{}, errors.New("vltis-ghost: missing pubkey or server host")
-	}
-	port := parsePortOr(u.Port(), 443)
-	q := u.Query()
-	psk := strings.TrimSpace(q.Get("psk"))
-	if psk == "" {
-		return Profile{}, errors.New("vltis-ghost: missing psk parameter")
-	}
-	seed, _ := strconv.ParseInt(q.Get("seed"), 10, 64)
-	if seed == 0 {
-		seed = 42
-	}
-	pad := 0.10
-	if pStr := q.Get("pad"); pStr != "" {
-		v, err := strconv.ParseFloat(pStr, 64)
-		if err != nil || v < 0 || v > 0.15 {
-			return Profile{}, errors.New("vltis-ghost: pad must be in [0.00..0.15]")
+	var ob map[string]any
+	if cfg.ActiveGear == aegis.GearAnyTLSPad || cfg.ActiveGear == aegis.GearVisionReality || cfg.ActiveGear == aegis.GearRUBridge {
+		ob = aegis.BuildSingBoxOutboundMap(cfg, cfg.ActiveGear)
+	} else {
+		// Native Aegis outbound (also routed through Xray-core sidecar when GearXHTTPReality/GearXHTTPCDN is active)
+		b, _ := json.Marshal(cfg)
+		_ = json.Unmarshal(b, &ob)
+		if ob == nil {
+			ob = map[string]any{}
 		}
-		pad = v
+		ob["type"] = aegis.TypeName
 	}
-	donors := splitCSV(q.Get("sni"))
-	if len(donors) == 0 {
-		donors = []string{"www.microsoft.com"}
-	}
-	name := decodeFrag(u.Fragment, "GHOST "+host)
-
 	return Profile{
 		ID:       shortID(raw),
 		Name:     name,
-		Protocol: "valtis-ghost",
-		Address:  host,
-		Port:     port,
-		Country:  DetectCountry(name),
-		RawURI:   raw,
-		Outbound: map[string]any{
-			"type":           "valtis-ghost",
-			"server":         host,
-			"server_port":    port,
-			"public_key":     pub,
-			"psk":            psk,
-			"sni_donors":     donors,
-			"seed":           seed,
-			"budget_padding": pad,
-			"udp_first":      true,
-		},
-	}, nil
-}
-
-func parseAnchorURI(raw string) (Profile, error) {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return Profile{}, fmt.Errorf("vltis-anchor: invalid uri: %w", err)
-	}
-	pub := strings.TrimSpace(u.User.Username())
-	host := strings.TrimSpace(u.Hostname())
-	if pub == "" || host == "" {
-		return Profile{}, errors.New("vltis-anchor: missing server pubkey or host")
-	}
-	port := parsePortOr(u.Port(), 443)
-	q := u.Query()
-	transport := strings.ToLower(strings.TrimSpace(q.Get("transport")))
-	if transport == "" {
-		transport = "tcp"
-	}
-	if transport != "tcp" && transport != "quic" {
-		return Profile{}, fmt.Errorf("vltis-anchor: unsupported transport %q", transport)
-	}
-	seed, _ := strconv.ParseInt(q.Get("seed"), 10, 64)
-	if seed == 0 {
-		seed = 42
-	}
-	name := decodeFrag(u.Fragment, "ANCHOR "+host)
-
-	return Profile{
-		ID:       shortID(raw),
-		Name:     name,
-		Protocol: "valtis-anchor",
-		Address:  host,
-		Port:     port,
-		Country:  DetectCountry(name),
-		RawURI:   raw,
-		Outbound: map[string]any{
-			"type":              "valtis-anchor",
-			"server":            host,
-			"server_port":       port,
-			"server_public_key": pub,
-			"transport":         transport,
-			"seed":              seed,
-			"battery_mode":      q.Get("battery") == "low",
-			"cascade":           q.Get("cascade") == "1",
-		},
-	}, nil
-}
-
-func parseApexURI(raw string) (Profile, error) {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return Profile{}, fmt.Errorf("vltis-apex: invalid uri: %w", err)
-	}
-	host := strings.TrimSpace(u.Hostname())
-	if host == "" {
-		return Profile{}, errors.New("vltis-apex: missing host")
-	}
-	port := parsePortOr(u.Port(), 443)
-	q := u.Query()
-	mode := strings.ToLower(strings.TrimSpace(q.Get("mode")))
-	if mode == "" {
-		mode = "native"
-	}
-	if mode != "native" && mode != "compat" {
-		return Profile{}, fmt.Errorf("vltis-apex: invalid mode %q", mode)
-	}
-	seed, _ := strconv.ParseInt(q.Get("seed"), 10, 64)
-	if seed == 0 {
-		seed = 42
-	}
-	ladder := splitCSV(q.Get("ladder"))
-	name := decodeFrag(u.Fragment, "APEX "+host)
-
-	ob := map[string]any{
-		"type": "valtis-apex",
-		"mode": mode,
-		"seed": seed,
-	}
-	if len(ladder) > 0 {
-		ob["ladder"] = ladder
-	}
-
-	return Profile{
-		ID:       shortID(raw),
-		Name:     name,
-		Protocol: "valtis-apex",
-		Address:  host,
-		Port:     port,
+		Protocol: aegis.TypeName,
+		Address:  cfg.Server,
+		Port:     cfg.ServerPort,
 		Country:  DetectCountry(name),
 		RawURI:   raw,
 		Outbound: ob,
+	}, nil
+}
+
+func parseAnyTLSURI(raw string) (Profile, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return Profile{}, fmt.Errorf("anytls: invalid uri: %w", err)
+	}
+	host := strings.TrimSpace(u.Hostname())
+	pass := strings.TrimSpace(u.User.Username())
+	if host == "" || pass == "" {
+		return Profile{}, errors.New("anytls: missing password or server host")
+	}
+	port := parsePortOr(u.Port(), 443)
+	q := u.Query()
+	sni := firstNonEmpty(q.Get("sni"), host)
+	fp := firstNonEmpty(q.Get("fp"), "chrome")
+	name := decodeFrag(u.Fragment, "AnyTLS "+host)
+	return Profile{
+		ID:       shortID(raw),
+		Name:     name,
+		Protocol: "anytls",
+		Address:  host,
+		Port:     port,
+		Country:  DetectCountry(name),
+		RawURI:   raw,
+		Outbound: map[string]any{
+			"type":        "anytls",
+			"server":      host,
+			"server_port": port,
+			"password":    pass,
+			"tls": map[string]any{
+				"enabled":     true,
+				"server_name": sni,
+				"insecure":    q.Get("insecure") == "1",
+				"utls": map[string]any{
+					"enabled":     true,
+					"fingerprint": fp,
+				},
+			},
+		},
 	}, nil
 }
 
@@ -729,7 +619,7 @@ func containsKnownScheme(s string) bool {
 		return true
 	}
 	l := strings.ToLower(s)
-	for _, pref := range []string{"vltis-ghost://", "vltis-anchor://", "vltis-apex://", "genup://", "valtis-genup://", "vltis-genup://", "valtis://crypt/", "vless://", "vmess://", "trojan://", "ss://", "hy2://", "hysteria2://", "tuic://", "wireguard://", "wg://", "vpn://", "socks://", "socks5://", "{", "["} {
+	for _, pref := range []string{"valtis-aegis://", "aegis://", "anytls://", "valtis://crypt/", "vless://", "vmess://", "trojan://", "ss://", "hy2://", "hysteria2://", "tuic://", "wireguard://", "wg://", "vpn://", "socks://", "socks5://", "{", "["} {
 		if strings.Contains(l, pref) {
 			return true
 		}

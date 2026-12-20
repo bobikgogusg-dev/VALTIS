@@ -50,7 +50,7 @@ func TestPriorityHierarchyOverrides(t *testing.T) {
 
 func TestExportSingBoxRules(t *testing.T) {
 	rs := DefaultRuleSet()
-	exported := rs.ExportSingBoxRules("valtis-apex")
+	exported := rs.ExportSingBoxRules("valtis-aegis")
 	if len(exported) < 5 {
 		t.Fatalf("expected sniff + hijack-dns + private + default rules, got %d", len(exported))
 	}

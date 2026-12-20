@@ -115,7 +115,7 @@ type DNSConfig struct {
 	IndependentPool bool   `json:"independentCache" yaml:"independentCache"`
 }
 
-// FallbackStage defines one hop/transport in the APEX routing fallback ladder.
+// FallbackStage defines one hop/transport in the VALTIS-Aegis routing fallback ladder.
 type FallbackStage struct {
 	Name     string `json:"name" yaml:"name"`
 	Protocol string `json:"protocol" yaml:"protocol"`
@@ -153,10 +153,10 @@ func DefaultRuleSet() RuleSet {
 			IndependentPool: true,
 		},
 		Fallback: []FallbackStage{
-			{Name: "eu-direct-ghost", Protocol: "valtis-ghost", Cascade: false},
-			{Name: "ru-eu-cascade-anchor", Protocol: "valtis-anchor", Cascade: true},
+			{Name: "aegis-xhttp-reality", Protocol: "valtis-aegis", Cascade: false},
+			{Name: "aegis-ru-bridge", Protocol: "valtis-aegis", Cascade: true},
 			{Name: "compat-vless-reality", Protocol: "vless", Cascade: false},
-			{Name: "compat-hysteria2", Protocol: "hysteria2", Cascade: false},
+			{Name: "compat-anytls", Protocol: "anytls", Cascade: false},
 		},
 		Rules: []Rule{
 			{ID: "private-10", Type: RuleCIDR, Value: "10.0.0.0/8", Action: ActionDirect},

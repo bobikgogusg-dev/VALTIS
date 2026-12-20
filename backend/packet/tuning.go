@@ -21,7 +21,7 @@ var (
 	ValidUTLSProfiles  = []string{"chrome", "firefox", "safari", "randomized"}
 )
 
-// TuningConfig controls packet-level parameters for TUN, GHOST, ANCHOR, APEX, and TLS/Reality outbounds.
+// TuningConfig controls packet-level parameters for TUN, VALTIS-Aegis, AnyTLS, and TLS/Reality outbounds.
 // Every field obeys Invariant #11: defaults < provider remote config < user override (unless locked).
 type TuningConfig struct {
 	MTU              int      `json:"mtu"`
@@ -263,18 +263,15 @@ func (c TuningConfig) ApplyToOutbound(src map[string]any) map[string]any {
 	typ, _ := out["type"].(string)
 
 	switch typ {
-	case "valtis-ghost":
+	case "valtis-aegis", "aegis":
 		pad := c.PaddingBudget
 		if pad > 0.15 {
 			pad = 0.15
 		}
-		out["budget_padding"] = pad
+		out["padding_budget"] = pad
 		out["mtu"] = c.MTU
-		out["sni_donors"] = append([]string(nil), c.SNIPool...)
-	case "valtis-anchor":
-		// ANCHOR uses Seed + BudgetPadding; keep-alive min/max are read via packet tuning state.
-	case "valtis-apex":
-		// APEX delegates outbound parameters to child protocols.
+		out["sni_pool"] = append([]string(nil), c.SNIPool...)
+		out["fingerprint"] = c.UTLSFingerprint
 	default:
 		// Standard compat outbounds (VLESS / Trojan / VMess / Hysteria2 / TUIC)
 		isQUIC := typ == "hysteria2" || typ == "tuic"

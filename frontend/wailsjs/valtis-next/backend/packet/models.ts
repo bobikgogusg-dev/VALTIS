@@ -45,7 +45,7 @@ export class Constraints {
 }
 
 /**
- * TuningConfig controls packet-level parameters for TUN, GHOST, ANCHOR, APEX, and TLS/Reality outbounds.
+ * TuningConfig controls packet-level parameters for TUN, VALTIS-Aegis, AnyTLS, and TLS/Reality outbounds.
  * Every field obeys Invariant #11: defaults < provider remote config < user override (unless locked).
  */
 export class TuningConfig {

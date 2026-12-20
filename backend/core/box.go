@@ -23,6 +23,7 @@ import (
 	"github.com/sagernet/sing-box/dns/transport/local"
 	sblog "github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
+	"github.com/sagernet/sing-box/protocol/anytls"
 	"github.com/sagernet/sing-box/protocol/block"
 	"github.com/sagernet/sing-box/protocol/direct"
 	"github.com/sagernet/sing-box/protocol/http"
@@ -41,15 +42,12 @@ import (
 
 	"valtis-next/backend/dnsconfig"
 	"valtis-next/backend/packet"
-	"valtis-next/backend/protocols/anchor"
-	"valtis-next/backend/protocols/apex"
-	"valtis-next/backend/protocols/genup"
-	"valtis-next/backend/protocols/ghost"
+	"valtis-next/backend/protocols/aegis"
 	"valtis-next/backend/routing"
 )
 
-// BuildCoreContext constructs a clean client-only sing-box context with all 3 VALTIS CustomOutbounds
-// (valtis-ghost, valtis-anchor, valtis-apex) plus standard interoperable protocols registered.
+// BuildCoreContext constructs a clean client-only sing-box context with the unified VALTIS-Aegis CustomOutbound
+// plus standard interoperable protocols (VLESS, AnyTLS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC, WireGuard).
 func BuildCoreContext(ctx context.Context) context.Context {
 	inReg := inbound.NewRegistry()
 	mixed.RegisterInbound(inReg)
@@ -62,6 +60,7 @@ func BuildCoreContext(ctx context.Context) context.Context {
 	direct.RegisterOutbound(outReg)
 	block.RegisterOutbound(outReg)
 	vless.RegisterOutbound(outReg)
+	anytls.RegisterOutbound(outReg)
 	vmess.RegisterOutbound(outReg)
 	trojan.RegisterOutbound(outReg)
 	shadowsocks.RegisterOutbound(outReg)
@@ -69,11 +68,8 @@ func BuildCoreContext(ctx context.Context) context.Context {
 	tuic.RegisterOutbound(outReg)
 	socks.RegisterOutbound(outReg)
 	http.RegisterOutbound(outReg)
-	// Custom VALTIS_NEXT outbounds + verified provider plugin protocols
-	ghost.RegisterOutbound(outReg)
-	anchor.RegisterOutbound(outReg)
-	apex.RegisterOutbound(outReg)
-	genup.RegisterOutbound(outReg)
+	// Unified VALTIS-Aegis adaptive outbound + verified provider plugin protocols
+	aegis.RegisterOutbound(outReg)
 	ActiveCustomRegistry().RegisterWithSingBox(outReg)
 
 	epReg := endpoint.NewRegistry()

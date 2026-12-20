@@ -11,6 +11,7 @@ import (
 	"valtis-next/backend/netselect"
 	"valtis-next/backend/packet"
 	"valtis-next/backend/ping"
+	"valtis-next/backend/protocols/aegis"
 	"valtis-next/backend/routing"
 )
 
@@ -27,6 +28,7 @@ type persistedData struct {
 	AutoSwitchConfig     *autoswitch.Config    `json:"autoSwitchConfig,omitempty"`
 	AutoProtocolPolicy   string                `json:"autoProtocolPolicy,omitempty"`
 	ActiveRoutingProfile string                `json:"activeRoutingProfile,omitempty"`
+	AegisConfig          *aegis.Config         `json:"aegisConfig,omitempty"`
 }
 
 // AttachStorage binds a JSON persistence file path so subscriptions, profiles, custom icons,
@@ -129,6 +131,16 @@ func (s *CoreService) loadFromDisk() error {
 			}
 		}
 	}
+	if d.AegisConfig != nil {
+		ac := *d.AegisConfig
+		s.loadedAegis = &ac
+		if s.aegisInit {
+			if ac.NormalizeAndValidate() == nil {
+				s.aegisCfg = ac
+				s.aegisGearbox, _ = aegis.NewGearbox(ac)
+			}
+		}
+	}
 	return nil
 }
 
@@ -182,6 +194,15 @@ func (s *CoreService) saveToDiskLocked() {
 		routeProf = string(s.routingEng.ActiveProfileID())
 	}
 
+	var aegisPtr *aegis.Config
+	if s.aegisInit {
+		ac := s.aegisCfg
+		aegisPtr = &ac
+	} else if s.loadedAegis != nil {
+		ac := *s.loadedAegis
+		aegisPtr = &ac
+	}
+
 	d := persistedData{
 		Subscriptions:        s.subscriptions,
 		Profiles:             s.profiles,
@@ -195,6 +216,7 @@ func (s *CoreService) saveToDiskLocked() {
 		AutoSwitchConfig:     asPtr,
 		AutoProtocolPolicy:   netPol,
 		ActiveRoutingProfile: routeProf,
+		AegisConfig:          aegisPtr,
 	}
 	b, err := json.MarshalIndent(d, "", "  ")
 	if err != nil {

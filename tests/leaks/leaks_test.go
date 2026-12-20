@@ -21,7 +21,7 @@ func TestEndToEndDNSLeakTriggersFailClosedDisconnect(t *testing.T) {
 	coreSvc := core.NewCoreService(eng)
 	cfg := coreSvc.GetSettings()
 	cfg.Mode = "proxy"
-	cfg.MixedPort = 29481
+	cfg.MixedPort = 29681
 	cfg.KillSwitch = false
 	coreSvc.UpdateSettings(cfg)
 
@@ -43,7 +43,7 @@ func TestEndToEndDNSLeakTriggersFailClosedDisconnect(t *testing.T) {
 	k, _ := ecdh.X25519().GenerateKey(rand.New(rand.NewSource(42)))
 	pub := base64.RawURLEncoding.EncodeToString(k.PublicKey().Bytes())
 	psk := base64.RawURLEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
-	uri := "vltis-ghost://" + pub + "@127.0.0.1:443?psk=" + psk + "&seed=42#DE-LeakTest"
+	uri := "valtis-aegis://11111111-2222-3333-4444-555555555555@127.0.0.1:443?pbk=" + pub + "&psk=" + psk + "&seed=42&gear=vision-reality#DE-LeakTest"
 
 	_, err := coreSvc.StartProfile(uri)
 	if !errors.Is(err, leaks.ErrDNSLeakDetected) {

@@ -60,14 +60,14 @@ type URLTestOptions struct {
 func isNativeValtisProtocol(proto string, reg *registry.Registry) bool {
 	p := strings.ToLower(strings.TrimSpace(proto))
 	switch p {
-	case "valtis-ghost", "valtis-anchor", "valtis-apex", "valtis-genup", "genup":
+	case "valtis-aegis", "aegis":
 		return true
 	}
 	if reg != nil {
 		for _, cs := range reg.List() {
 			if strings.EqualFold(cs.Name, p) {
 				b := strings.ToLower(strings.TrimSpace(cs.Base))
-				if b == "valtis-ghost" || b == "valtis-anchor" || b == "valtis-apex" || b == "valtis-genup" {
+				if b == "valtis-aegis" || b == "aegis" {
 					return true
 				}
 			}
@@ -78,14 +78,10 @@ func isNativeValtisProtocol(proto string, reg *registry.Registry) bool {
 
 func shortProtocolLabel(proto string) string {
 	switch strings.ToLower(strings.TrimSpace(proto)) {
-	case "valtis-ghost":
-		return "GHOST"
-	case "valtis-anchor":
-		return "ANCHOR"
-	case "valtis-apex":
-		return "APEX"
-	case "valtis-genup", "genup":
-		return "GenUp"
+	case "valtis-aegis", "aegis":
+		return "Aegis"
+	case "anytls":
+		return "AnyTLS"
 	case "vless":
 		return "VLESS"
 	case "vmess":
@@ -116,14 +112,10 @@ func shortProtocolLabel(proto string) string {
 
 func nativeMethodLabel(proto string) string {
 	switch strings.ToLower(strings.TrimSpace(proto)) {
-	case "valtis-ghost":
-		return "GHOST handshake"
-	case "valtis-anchor":
-		return "ANCHOR Noise_NK"
-	case "valtis-apex":
-		return "APEX ladder"
-	case "valtis-genup", "genup":
-		return "GenUp handshake"
+	case "valtis-aegis", "aegis":
+		return "VALTIS-Aegis adaptive"
+	case "anytls":
+		return "AnyTLS"
 	default:
 		return shortProtocolLabel(proto) + " handshake"
 	}
@@ -401,7 +393,7 @@ func RunRealProxyURLTestBatchWithOpts(
 	sem := semaphore.NewWeighted(int64(opts.Concurrency))
 	var wg sync.WaitGroup
 
-	// 1. Native VALTIS protocols (GHOST / ANCHOR / APEX / GenUp): real protocol handshake (median of 3)
+	// 1. Unified VALTIS-Aegis protocol: real protocol handshake / adaptive gear check (median of 3)
 	for _, p := range nativeProfs {
 		if ctx.Err() != nil {
 			onResult(makeURLTestCancelledResult(p, nativeMethodLabel(p.Protocol)))
@@ -603,8 +595,8 @@ func runNativeProtocolQuickPing(ctx context.Context, p Profile, opts URLTestOpti
 		st = probe.QuickStatusDegraded
 	}
 	methodLabel := label
-	if strings.EqualFold(p.Protocol, "valtis-apex") && strings.HasPrefix(lastDetail, "step ") {
-		methodLabel = "APEX " + lastDetail
+	if strings.EqualFold(p.Protocol, "valtis-aegis") && strings.HasPrefix(lastDetail, "gear ") {
+		methodLabel = "Aegis " + lastDetail
 	}
 	probe.LogDebug("[quick] loc=%s final median=%dms jitter=%dms cache=live source=native", p.Name, med, jit)
 

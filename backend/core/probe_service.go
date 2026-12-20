@@ -249,7 +249,7 @@ func (s *CoreService) StartQuickPingAll(force bool) ProbeProgress {
 			})
 		}
 
-		// 1. Real per-protocol ping: native VALTIS handshake (GHOST/ANCHOR/APEX/GenUp) or sing-box HTTP 204 URLTest (3s, 2x retry, 4-endpoint fallback)
+		// 1. Real per-protocol ping: unified VALTIS-Aegis adaptive check or sing-box HTTP 204 URLTest (3s, 2x retry, 4-endpoint fallback)
 		if len(realProfs) > 0 {
 			RunRealProxyURLTestBatchWithOpts(ctx, realProfs, URLTestOptions{
 				Concurrency:      DefaultURLTestConcurrency,

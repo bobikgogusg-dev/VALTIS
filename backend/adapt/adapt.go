@@ -97,7 +97,7 @@ func CompareDevices(local, peer DeviceProbeSummary) ComparisonVerdict {
 				Diverged:   true,
 				CauseCode:  "udp_blocked",
 				Summary:    fmt.Sprintf("На этом устройстве: TCP OK, %s FAIL; на %s: %s OK -> причина: оператор или файрвол блокирует UDP", protoName, peer.DeviceName, protoName),
-				Suggestion: "Переключите протокол на ANCHOR (TCP) или включите APEX/GenUp fallback",
+				Suggestion: "Переключите передачу VALTIS-Aegis на XHTTP Anti-16KB или AnyTLS (TCP)",
 			}
 		}
 		if !local.TCPOK {
@@ -262,7 +262,7 @@ var knownQueryParams = map[string]bool{
 var supportedSchemes = map[string]bool{
 	"vless": true, "vmess": true, "ss": true, "trojan": true,
 	"hysteria2": true, "hy2": true, "tuic": true,
-	"vltis-ghost": true, "vltis-anchor": true, "vltis-apex": true, "genup": true,
+	"valtis-aegis": true, "aegis": true, "anytls": true,
 	"http": true, "https": true, "happ": true, "v2raytun": true,
 }
 
@@ -288,7 +288,7 @@ func ValidateURI(raw string) URIValidationResult {
 				return URIValidationResult{Valid: true, Scheme: "base64"}
 			}
 		}
-		return URIValidationResult{Valid: false, ErrorMsg: "Неверный формат ключа: отсутствует схема (vless://, genup://, https://...) и не является Base64-подпиской"}
+		return URIValidationResult{Valid: false, ErrorMsg: "Неверный формат ключа: отсутствует схема (valtis-aegis://, vless://, anytls://, https://...) и не является Base64-подпиской"}
 	}
 
 	u, err := url.Parse(s)
@@ -300,7 +300,7 @@ func ValidateURI(raw string) URIValidationResult {
 		return URIValidationResult{
 			Valid:    false,
 			Scheme:   scheme,
-			ErrorMsg: fmt.Sprintf("Неподдерживаемая схема %q (поддерживаются vless, vmess, ss, trojan, hy2, tuic, vltis-*, genup, https)", scheme),
+			ErrorMsg: fmt.Sprintf("Неподдерживаемая схема %q (поддерживаются valtis-aegis, vless, anytls, vmess, ss, trojan, hy2, tuic, wg, https)", scheme),
 		}
 	}
 	if u.Host == "" && u.Opaque == "" && u.Path == "" {

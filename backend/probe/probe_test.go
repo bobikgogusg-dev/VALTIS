@@ -22,7 +22,7 @@ import (
 	"testing"
 	"time"
 
-	"valtis-next/backend/protocols/ghost"
+	"valtis-next/backend/protocols/aegis"
 	"valtis-next/backend/protocols/registry"
 )
 
@@ -63,7 +63,7 @@ func TestAliveTCPButDeadProtocolIsREDNeverGreen(t *testing.T) {
 		TCPDial: func(_ context.Context, _ string) (int, error) { return 42, nil },
 		TLSDial: func(_ context.Context, _, _ string) (int, error) { return 48, nil },
 		ProtoRun: func(_ context.Context, _ TargetSpec, _ time.Duration, _ int64) LayerResult {
-			return LayerResult{Layer: LayerProtocol, Success: false, ErrorCode: "protocol_fail", ErrorMsg: "ghost token rejected", Detail: "GHOST fail"}
+			return LayerResult{Layer: LayerProtocol, Success: false, ErrorCode: "protocol_fail", ErrorMsg: "aegis handshake rejected", Detail: "VALTIS-Aegis fail"}
 		},
 		DataGet: func(_ context.Context, _ string, _ int64) (int, int64, error) {
 			return 0, 0, context.DeadlineExceeded
@@ -73,7 +73,7 @@ func TestAliveTCPButDeadProtocolIsREDNeverGreen(t *testing.T) {
 	target := TargetSpec{
 		LocationID: "pl-1",
 		Name:       "Warsaw #1",
-		Protocol:   "valtis-ghost",
+		Protocol:   "valtis-aegis",
 		Address:    "198.51.100.1",
 		Port:       443,
 		SNI:        "www.microsoft.com",
@@ -100,7 +100,7 @@ func TestAliveTCPButDeadProtocolIsREDNeverGreen(t *testing.T) {
 	}
 }
 
-func TestAliveGHOSTGreenAndRateLimitNoSpam(t *testing.T) {
+func TestAliveAegisGreenAndRateLimitNoSpam(t *testing.T) {
 	cfg := DefaultSettings()
 	cfg.RateLimitSec = 30
 	cfg.CacheTTLSec = 60
@@ -120,7 +120,7 @@ func TestAliveGHOSTGreenAndRateLimitNoSpam(t *testing.T) {
 		},
 		TLSDial: func(_ context.Context, _, _ string) (int, error) { return 48, nil },
 		ProtoRun: func(_ context.Context, _ TargetSpec, _ time.Duration, _ int64) LayerResult {
-			return LayerResult{Layer: LayerProtocol, Success: true, LatencyMs: 45, Detail: "GHOST token OK", Probes: []int{45}}
+			return LayerResult{Layer: LayerProtocol, Success: true, LatencyMs: 45, Detail: "VALTIS-Aegis OK", Probes: []int{45}}
 		},
 		DataGet: func(_ context.Context, _ string, maxBytes int64) (int, int64, error) {
 			return 340, maxBytes, nil
@@ -130,7 +130,7 @@ func TestAliveGHOSTGreenAndRateLimitNoSpam(t *testing.T) {
 	target := TargetSpec{
 		LocationID: "pl-green",
 		Name:       "Warsaw #1",
-		Protocol:   "valtis-ghost",
+		Protocol:   "valtis-aegis",
 		Address:    "198.51.100.2",
 		Port:       443,
 		DataURL:    "https://probe.example/100k",
@@ -158,7 +158,7 @@ func TestAliveGHOSTGreenAndRateLimitNoSpam(t *testing.T) {
 	}
 }
 
-func TestAPEXLadderStep2AnchorPass(t *testing.T) {
+func TestAegisLadderGear2VisionPass(t *testing.T) {
 	cfg := DefaultSettings()
 	cfg.RateLimitSec = 0
 	cfg.CacheTTLSec = 0
@@ -172,43 +172,43 @@ func TestAPEXLadderStep2AnchorPass(t *testing.T) {
 		TLSDial: func(_ context.Context, _, _ string) (int, error) { return 44, nil },
 		DataGet: func(_ context.Context, _ string, _ int64) (int, int64, error) { return 200, 102400, nil },
 	})
-	orch.SetAPEXStepProbe(func(_ context.Context, tier string, _ TargetSpec, _ time.Duration, _ int64) (int, string, error) {
-		if tier == "valtis-ghost" {
-			return 0, "", errors.New("udp drop")
+	orch.SetAegisStepProbe(func(_ context.Context, gear string, _ TargetSpec, _ time.Duration, _ int64) (int, string, error) {
+		if gear == string(aegis.GearXHTTPReality) {
+			return 0, "", errors.New("16kb stall")
 		}
-		if tier == "valtis-anchor" {
-			return 51, "ANCHOR", nil
+		if gear == string(aegis.GearVisionReality) {
+			return 51, "Vision-REALITY", nil
 		}
 		return 0, "", errors.New("unused")
 	})
 
 	res := orch.ProbeLocation(context.Background(), TargetSpec{
-		LocationID: "apex-1",
-		Name:       "APEX Auto",
-		Protocol:   "valtis-apex",
+		LocationID: "aegis-1",
+		Name:       "Aegis Auto",
+		Protocol:   "valtis-aegis",
 		Address:    "198.51.100.3",
 		Port:       443,
 	}, true)
 
 	if res.Health != HealthGreen || !res.ProtocolWorking {
-		t.Fatalf("expected GREEN APEX on step 2 ANCHOR, got %+v", res)
+		t.Fatalf("expected GREEN Aegis on gear 2 Vision-REALITY, got %+v", res)
 	}
-	if !strings.Contains(res.ProtocolDetail, "step 2/5: ANCHOR ✓") {
-		t.Fatalf("expected 'step 2/5: ANCHOR ✓' in ProtocolDetail, got %q", res.ProtocolDetail)
+	if !strings.Contains(res.ProtocolDetail, "gear 2/5: Vision-REALITY OK") {
+		t.Fatalf("expected 'gear 2/5: Vision-REALITY OK' in ProtocolDetail, got %q", res.ProtocolDetail)
 	}
 
-	// Exhausted APEX ladder -> RED protocol_fail
-	orch.SetAPEXStepProbe(func(_ context.Context, _ string, _ TargetSpec, _ time.Duration, _ int64) (int, string, error) {
+	// Exhausted Aegis ladder -> RED protocol_fail
+	orch.SetAegisStepProbe(func(_ context.Context, _ string, _ TargetSpec, _ time.Duration, _ int64) (int, string, error) {
 		return 0, "", errors.New("blocked")
 	})
 	deadRes := orch.ProbeLocation(context.Background(), TargetSpec{
-		LocationID: "apex-dead",
-		Protocol:   "valtis-apex",
+		LocationID: "aegis-dead",
+		Protocol:   "valtis-aegis",
 		Address:    "198.51.100.4",
 		Port:       443,
 	}, true)
 	if deadRes.Health != HealthRed || deadRes.HealthReason != "protocol_fail" {
-		t.Fatalf("expected RED protocol_fail on exhausted APEX ladder, got %+v", deadRes)
+		t.Fatalf("expected RED protocol_fail on exhausted Aegis ladder, got %+v", deadRes)
 	}
 }
 
@@ -251,7 +251,7 @@ func TestMonitorJitterDeterminismAndDegradeEvent(t *testing.T) {
 		TLSDial: func(_ context.Context, _, _ string) (int, error) { return 35, nil },
 		ProtoRun: func(_ context.Context, _ TargetSpec, _ time.Duration, _ int64) LayerResult {
 			if protoOK {
-				return LayerResult{Layer: LayerProtocol, Success: true, LatencyMs: 40, Detail: "GHOST token OK"}
+				return LayerResult{Layer: LayerProtocol, Success: true, LatencyMs: 40, Detail: "VALTIS-Aegis OK"}
 			}
 			return LayerResult{Layer: LayerProtocol, Success: false, ErrorCode: "protocol_fail", ErrorMsg: "drop"}
 		},
@@ -261,7 +261,7 @@ func TestMonitorJitterDeterminismAndDegradeEvent(t *testing.T) {
 	mon := NewHealthMonitor(
 		o1,
 		func() []TargetSpec {
-			return []TargetSpec{{LocationID: "node-1", Protocol: "valtis-ghost", Address: "198.51.100.9", Port: 443}}
+			return []TargetSpec{{LocationID: "node-1", Protocol: "valtis-aegis", Address: "198.51.100.9", Port: 443}}
 		},
 		func(ev HealthTransitionEvent) { events = append(events, ev) },
 	)
@@ -350,7 +350,7 @@ func TestLayerErrorsSettingsBoundsAndCustomProtocol(t *testing.T) {
 		CustomSpec: &registry.CustomProtocolSpec{
 			Name:      "acme-stealth-v1",
 			URIPrefix: "acme-vpn://",
-			Base:      "valtis-ghost",
+			Base:      "valtis-aegis",
 			Overrides: registry.ProtocolOverrides{SNIPool: []string{"cdn.acme.com"}, Seed: 99},
 		},
 	}, 250*time.Millisecond, 42)
@@ -442,13 +442,13 @@ func TestRealLocalLayersGhostAnchorTLSDataUDPAndHelpers(t *testing.T) {
 				if err != nil || n == 0 {
 					return
 				}
-				if n >= 48 {
-					if _, ok := ghost.ParseClientHello(buf[:n], pskRaw, "www.microsoft.com", time.Now().Unix()); ok {
-						_, _ = conn.Write([]byte("GHOST-ACK"))
+				if n >= 112 {
+					if _, ok := aegis.VerifyClientHello(buf[:n], pskRaw, "www.microsoft.com", time.Now().Unix()); ok {
+						_, _ = conn.Write([]byte("AEGIS-ACK"))
 						return
 					}
 				}
-				_, _ = conn.Write([]byte("NOISE-NK-RESP"))
+				_, _ = conn.Write([]byte("FALLBACK-RESP"))
 			}(c)
 		}
 	}()
@@ -488,18 +488,14 @@ func TestRealLocalLayersGhostAnchorTLSDataUDPAndHelpers(t *testing.T) {
 	uPort, _ := strconv.Atoi(uPortStr)
 
 	ctx := context.Background()
-	// Exercise real GHOST, ANCHOR, APEX default, VLESS, Hysteria2 (UDP), Shadowsocks, and Data layers
-	rGhost := runProtocolHandshakeLayer(ctx, TargetSpec{Protocol: "valtis-ghost", Address: pHost, Port: pPort, SNI: "www.microsoft.com", PSK: pskB64, PublicKey: pubB64}, time.Second, 42)
-	if !rGhost.Success || rGhost.Detail != "GHOST token OK" {
-		t.Fatalf("real GHOST handshake failed: %+v", rGhost)
+	// Exercise real VALTIS-Aegis, AnyTLS, VLESS, Hysteria2 (UDP), Shadowsocks, and Data layers
+	rAegis := runProtocolHandshakeLayer(ctx, TargetSpec{Protocol: "valtis-aegis", Address: pHost, Port: pPort, SNI: "www.microsoft.com", PSK: pskB64, PublicKey: pubB64}, time.Second, 42)
+	if !rAegis.Success || rAegis.Detail != "VALTIS-Aegis OK" {
+		t.Fatalf("real VALTIS-Aegis handshake failed: %+v", rAegis)
 	}
-	rAnchor := runProtocolHandshakeLayer(ctx, TargetSpec{Protocol: "valtis-anchor", Address: pHost, Port: pPort, PublicKey: pubB64}, time.Second, 42)
-	if !rAnchor.Success || rAnchor.Detail != "Noise_NK OK" {
-		t.Fatalf("real ANCHOR handshake failed: %+v", rAnchor)
-	}
-	rApex := runProtocolHandshakeLayer(ctx, TargetSpec{Protocol: "valtis-apex", Address: pHost, Port: pPort, SNI: "www.microsoft.com", PSK: pskB64, PublicKey: pubB64}, time.Second, 42)
-	if !rApex.Success || !strings.Contains(rApex.Detail, "step 1/5: GHOST ✓") {
-		t.Fatalf("real APEX default step 1 failed: %+v", rApex)
+	rAnyTLS := runProtocolHandshakeLayer(ctx, TargetSpec{Protocol: "anytls", Address: tlsHost, Port: tlsPort, SNI: "www.microsoft.com"}, time.Second, 42)
+	if !rAnyTLS.Success {
+		t.Fatalf("real AnyTLS TLS probe failed: %+v", rAnyTLS)
 	}
 	rVLESS := runProtocolHandshakeLayer(ctx, TargetSpec{Protocol: "vless", Address: tlsHost, Port: tlsPort, SNI: "www.microsoft.com"}, time.Second, 42)
 	if !rVLESS.Success {
@@ -540,9 +536,9 @@ func TestRealLocalLayersGhostAnchorTLSDataUDPAndHelpers(t *testing.T) {
 			t.Fatalf("classifyNetErr empty for %q", sampleErr)
 		}
 	}
-	for _, tier := range []string{"valtis-ghost", "valtis-anchor", "vless", "hysteria2", "cascade", "other"} {
-		if shortTierName(tier) == "" {
-			t.Fatalf("shortTierName empty for %q", tier)
+	for _, gear := range []string{"xhttp-reality", "vision-reality", "anytls-pad", "xhttp-cdn", "ru-bridge", "other"} {
+		if shortGearName(gear) == "" {
+			t.Fatalf("shortGearName empty for %q", gear)
 		}
 	}
 	if portOr443(0) != 443 || portOr443(8443) != 8443 {

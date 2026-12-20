@@ -18,7 +18,7 @@ var (
 	ErrHappCryptUnsupported     = errors.New("Зашифрованная ссылка happ://crypt открывается только в приложении Happ. Скопируйте обычную ссылку подписки (https://...) или прямой ключ (vless://, trojan://, hy2://).")
 	ErrHTMLSubscriptionResponse = errors.New("Сервер подписки вернул HTML-страницу вместо списка серверов. Проверьте ссылку подписки или переключите User-Agent.")
 	ErrHomepageURL              = errors.New("Вы вставили адрес главной страницы сайта, а не ссылку подписки. Скопируйте полную ссылку подписки из бота (обычно содержит /sub/... или токен) либо прямой ключ.")
-	embeddedLinkRe              = regexp.MustCompile(`(?i)(?:^|[\s"'<>(\[])((?:happ://add/|v2raytun://import/|hiddify://import/|streisand://import/|v2box://import/|valtis://add/|valtis://crypt/|throne://add/|vltis-ghost://|vltis-anchor://|vltis-apex://|vltis-genup://|valtis-genup://|genup://|vless://|vmess://|trojan://|ss://|hy2://|hysteria2://|tuic://|wireguard://|wg://|vpn://|https?://)\S+)`)
+	embeddedLinkRe              = regexp.MustCompile(`(?i)(?:^|[\s"'<>(\[])((?:happ://add/|v2raytun://import/|hiddify://import/|streisand://import/|v2box://import/|valtis://add/|valtis://crypt/|throne://add/|valtis-aegis://|aegis://|anytls://|vless://|vmess://|trojan://|ss://|hy2://|hysteria2://|tuic://|wireguard://|wg://|vpn://|https?://)\S+)`)
 )
 
 // QuickLink represents an actionable external link announced by a subscription provider
@@ -123,8 +123,7 @@ func UnwrapInput(raw string) (string, error) {
 
 func hasDirectPrefix(lower string) bool {
 	for _, p := range []string{
-		"http://", "https://", "vltis-ghost://", "vltis-anchor://", "vltis-apex://",
-		"genup://", "valtis-genup://", "vltis-genup://",
+		"http://", "https://", "valtis-aegis://", "aegis://", "anytls://",
 		"vless://", "vmess://", "trojan://", "ss://", "hy2://", "hysteria2://",
 		"tuic://", "wireguard://", "wg://", "vpn://", "valtis://crypt/", "socks://", "socks5://", "{", "[",
 	} {

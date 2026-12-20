@@ -23,16 +23,18 @@ type Policy string
 
 const (
 	PolicyAuto        Policy = "auto"
-	PolicyForceGhost  Policy = "force-ghost"
-	PolicyForceAnchor Policy = "force-anchor"
-	PolicyForceApex   Policy = "force-apex"
+	PolicyForceXHTTP  Policy = "force-xhttp"
+	PolicyForceVision Policy = "force-vision"
+	PolicyForceAnyTLS Policy = "force-anytls"
+	PolicyForceBridge Policy = "force-bridge"
 )
 
-// SelectionResult describes the chosen protocol and why it was selected.
+// SelectionResult describes the chosen VALTIS-Aegis gear and why it was selected.
 type SelectionResult struct {
 	Policy           Policy      `json:"policy"`
 	NetworkType      NetworkType `json:"networkType"`
-	SelectedProtocol string      `json:"selectedProtocol"` // valtis-ghost | valtis-anchor | valtis-apex
+	SelectedProtocol string      `json:"selectedProtocol"` // valtis-aegis
+	SelectedGear     string      `json:"selectedGear"`     // xhttp-reality | vision-reality | anytls-pad | xhttp-cdn | ru-bridge
 	Reason           string      `json:"reason"`
 	Locked           bool        `json:"locked,omitempty"`
 }
@@ -96,7 +98,7 @@ func DetectNetworkType() NetworkType {
 	return best
 }
 
-// Selector chooses GHOST vs ANCHOR vs APEX based on active network type, probe health, and user/provider policy.
+// Selector chooses the optimal VALTIS-Aegis gear based on active network type, probe health, and user/provider policy.
 type Selector struct {
 	mu     sync.RWMutex
 	policy Policy
@@ -111,7 +113,7 @@ func NewSelector(policy Policy) *Selector {
 
 func normalizePolicy(p Policy) Policy {
 	switch p {
-	case PolicyAuto, PolicyForceGhost, PolicyForceAnchor, PolicyForceApex:
+	case PolicyAuto, PolicyForceXHTTP, PolicyForceVision, PolicyForceAnyTLS, PolicyForceBridge:
 		return p
 	default:
 		return PolicyAuto
@@ -151,8 +153,8 @@ func (s *Selector) ApplyProviderPolicy(p Policy, locked bool) {
 	s.locked = locked
 }
 
-// Select determines the effective protocol for netType and current GHOST probe workability.
-func (s *Selector) Select(netType NetworkType, ghostWorking bool) SelectionResult {
+// Select determines the effective VALTIS-Aegis gear for netType and current probe workability.
+func (s *Selector) Select(netType NetworkType, primaryWorking bool) SelectionResult {
 	s.mu.RLock()
 	pol := s.policy
 	locked := s.locked
@@ -163,38 +165,43 @@ func (s *Selector) Select(netType NetworkType, ghostWorking bool) SelectionResul
 	}
 
 	switch pol {
-	case PolicyForceGhost:
-		return SelectionResult{Policy: pol, NetworkType: netType, SelectedProtocol: "valtis-ghost", Reason: "user_forced_ghost", Locked: locked}
-	case PolicyForceAnchor:
-		return SelectionResult{Policy: pol, NetworkType: netType, SelectedProtocol: "valtis-anchor", Reason: "user_forced_anchor", Locked: locked}
-	case PolicyForceApex:
-		return SelectionResult{Policy: pol, NetworkType: netType, SelectedProtocol: "valtis-apex", Reason: "user_forced_apex", Locked: locked}
+	case PolicyForceXHTTP:
+		return SelectionResult{Policy: pol, NetworkType: netType, SelectedProtocol: "valtis-aegis", SelectedGear: "xhttp-reality", Reason: "user_forced_xhttp", Locked: locked}
+	case PolicyForceVision:
+		return SelectionResult{Policy: pol, NetworkType: netType, SelectedProtocol: "valtis-aegis", SelectedGear: "vision-reality", Reason: "user_forced_vision", Locked: locked}
+	case PolicyForceAnyTLS:
+		return SelectionResult{Policy: pol, NetworkType: netType, SelectedProtocol: "valtis-aegis", SelectedGear: "anytls-pad", Reason: "user_forced_anytls", Locked: locked}
+	case PolicyForceBridge:
+		return SelectionResult{Policy: pol, NetworkType: netType, SelectedProtocol: "valtis-aegis", SelectedGear: "ru-bridge", Reason: "user_forced_bridge", Locked: locked}
 	}
 
-	// Auto mode: LTE/5G -> ANCHOR; Wi-Fi/Ethernet -> GHOST (with APEX ladder fallback to ANCHOR if GHOST probe failed)
+	// Auto mode: LTE/5G -> XHTTP Anti-16KB / Bridge; Wi-Fi/Ethernet -> XHTTP-REALITY (fallback AnyTLS if degraded)
 	if netType == NetworkLTE || netType == Network5G {
 		return SelectionResult{
 			Policy:           pol,
 			NetworkType:      netType,
-			SelectedProtocol: "valtis-anchor",
-			Reason:           "mobile_network_stability",
+			SelectedProtocol: "valtis-aegis",
+			SelectedGear:     "ru-bridge",
+			Reason:           "mobile_whitelist_resilience",
 			Locked:           locked,
 		}
 	}
-	if !ghostWorking {
+	if !primaryWorking {
 		return SelectionResult{
 			Policy:           pol,
 			NetworkType:      netType,
-			SelectedProtocol: "valtis-anchor",
-			Reason:           "apex_fallback_ghost_unavailable",
+			SelectedProtocol: "valtis-aegis",
+			SelectedGear:     "anytls-pad",
+			Reason:           "aegis_fallback_primary_unavailable",
 			Locked:           locked,
 		}
 	}
 	return SelectionResult{
 		Policy:           pol,
 		NetworkType:      netType,
-		SelectedProtocol: "valtis-ghost",
-		Reason:           "stable_network_speed",
+		SelectedProtocol: "valtis-aegis",
+		SelectedGear:     "xhttp-reality",
+		Reason:           "stable_network_anti_16kb_default",
 		Locked:           locked,
 	}
 }

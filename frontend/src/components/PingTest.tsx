@@ -20,15 +20,11 @@ interface PingTestProps {
 
 function shortProtocolCode(protocol: string): string {
   switch ((protocol || '').toLowerCase()) {
-    case 'valtis-genup':
-    case 'genup':
-      return 'GenUp'
-    case 'valtis-ghost':
-      return 'GHOST'
-    case 'valtis-anchor':
-      return 'ANCHOR'
-    case 'valtis-apex':
-      return 'APEX'
+    case 'valtis-aegis':
+    case 'aegis':
+      return 'Aegis'
+    case 'anytls':
+      return 'AnyTLS'
     case 'vless':
       return 'VLESS'
     case 'vmess':

@@ -21,6 +21,7 @@ import (
 	"valtis-next/backend/ping"
 	"valtis-next/backend/pool"
 	"valtis-next/backend/probe"
+	"valtis-next/backend/protocols/aegis"
 	"valtis-next/backend/protocols/registry"
 	"valtis-next/backend/provider"
 	"valtis-next/backend/routing"
@@ -50,7 +51,7 @@ type Metrics struct {
 // ClientSettings holds user-configurable desktop settings stored strictly in Go backend.
 type ClientSettings struct {
 	ProtocolMode   string   `json:"protocolMode"`   // "native" | "compat"
-	PreferredProto string   `json:"preferredProto"` // "valtis-apex" | "valtis-ghost" | "valtis-anchor" | "vless" | "ss" | "hysteria2"
+	PreferredProto string   `json:"preferredProto"` // "valtis-aegis" | "vless" | "anytls" | "ss" | "hysteria2"
 	Mode           string   `json:"mode"`           // "tun" | "proxy"
 	DNSMode        string   `json:"dnsMode"`        // "doh" | "default" | "custom"
 	CustomDNS      string   `json:"customDns"`
@@ -74,7 +75,7 @@ func DefaultClientSettings() ClientSettings {
 	defaultTrue2 := true
 	return ClientSettings{
 		ProtocolMode:   "native",
-		PreferredProto: "valtis-apex",
+		PreferredProto: "valtis-aegis",
 		Mode:           "proxy",
 		DNSMode:        "doh",
 		CustomDNS:      "https://1.1.1.1/dns-query",
@@ -199,6 +200,10 @@ type CoreService struct {
 	loadedAutoSwitch     *autoswitch.Config
 	loadedNetPolicy      string
 	loadedRoutingProfile string
+	aegisCfg             aegis.Config
+	aegisGearbox         *aegis.Gearbox
+	aegisInit            bool
+	loadedAegis          *aegis.Config
 }
 
 // NewCoreService initializes the backend CoreService with clean defaults.

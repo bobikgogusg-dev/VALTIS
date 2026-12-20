@@ -1,7 +1,7 @@
 # VALTIS_NEXT RU-EU Cascade Architecture
 
 Status: Production Deployment Blueprint (Part 2)
-Topology: `Client -> RU-VDS:443 (Clean SSH Relay) -> Reverse SSH Tunnel (ssh -R) -> EU-VDS (sing-box + GHOST/ANCHOR) -> Internet`
+Topology: `Client -> RU-VDS:443 (Clean SSH Relay) -> Reverse SSH Tunnel (ssh -R) -> EU-VDS (VALTIS-Aegis: XHTTP+REALITY / Vision / AnyTLS) -> Internet`
 
 ---
 
@@ -13,14 +13,14 @@ Topology: `Client -> RU-VDS:443 (Clean SSH Relay) -> Reverse SSH Tunnel (ssh -R)
    - Externally indistinguishable from an idle developer jumpbox / empty VM.
    - Only accepts incoming SSH from the EU-VDS IP with `GatewayPorts clientspecified` (or `yes`) and a locked-down `tunnel` user (`ForceCommand /usr/sbin/nologin`, `AllowTcpForwarding remote`, `PermitTTY no`).
 2. **EU-VDS (Exit & Control Plane):**
-   - Hosts the entire VPN stack (`sing-box` with `VALTIS-GHOST` / `VALTIS-ANCHOR` / `VLESS+Reality` / `Hysteria2`) and all private keys.
+   - Hosts the entire VPN stack (`sing-box` + `Xray-core` serving `VALTIS-Aegis`: `VLESS+XHTTP+REALITY`, `VLESS+Vision+REALITY`, and `AnyTLS`) and all private keys.
    - Actively **initiates** the outbound SSH connection to RU-VDS (`ssh -N -T -R 0.0.0.0:443:127.0.0.1:8443 tunnel@<RU_VDS_IP>`).
    - If RU-VDS is inspected or seized, zero VPN binaries, zero user keys, and zero outbound EU credentials are present on RU-VDS (only the public SSH key in `authorized_keys`).
 
 ```mermaid
 flowchart LR
-    C["VALTIS_NEXT Client\n(RU Mobile / ISP)"] -->|"TCP 443\n(GHOST TLS / ANCHOR)"| RU["RU-VDS Entry\n(Clean OpenSSH Only\n0 VPN files)"]
-    EU["EU-VDS Exit\n(Poland Primary / France Backup\nsing-box + GHOST/ANCHOR)"] -->|"Initiates ssh -R\n(Keys live on EU only)"| RU
+    C["VALTIS_NEXT Client\n(RU Mobile / ISP)"] -->|"TCP 443\n(VALTIS-Aegis Adaptive)"| RU["RU-VDS Entry\n(Clean OpenSSH Only\n0 VPN files)"]
+    EU["EU-VDS Exit\n(Poland Primary / France Backup\nVALTIS-Aegis XHTTP / Vision / AnyTLS)"] -->|"Initiates ssh -R\n(Keys live on EU only)"| RU
     RU -->|"Forwarded via\nReverse SSH Tunnel"| EU
     EU -->|"Encrypted Egress"| NET["Open Internet\n(EU IP visible)"]
 ```
@@ -36,7 +36,7 @@ flowchart LR
   - Clean residential/datacenter IP reputation and direct peering to Western Europe.
 - **Backup EU: France (Paris / Gravelines)**
   - Typical RTT from Moscow/SPb: `45-65 ms`
-  - Automatic failover target in `VALTIS-APEX` ladder when Primary Poland degrades.
+  - Automatic failover target in the `VALTIS-Aegis` 5-gear adaptive ladder when Primary Poland degrades.
 
 ### RU Entry Providers & Whitelist AS Verification
 Domestic RU mobile operators increasingly enforce strict AS/IP allowlists during regional throttling. Before deploying an RU entry VM, verify the allocated IP belongs to a whitelisted domestic autonomous system:

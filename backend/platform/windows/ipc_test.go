@@ -157,7 +157,7 @@ func TestGUIServiceStatusProviderFailClosedWithoutAdmin(t *testing.T) {
 	}
 
 	// Connect attempt stays fail-closed (IDLE) and surfaces actionable Russian message
-	if _, err := coreSvc.StartProfile(testGhostURI(t)); err == nil {
+	if _, err := coreSvc.StartProfile(testAegisURI(t)); err == nil {
 		t.Fatal("expected fail-closed error when ValtisNext service is not running")
 	}
 	st, err := coreSvc.GetState()

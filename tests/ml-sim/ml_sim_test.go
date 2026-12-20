@@ -6,10 +6,7 @@ import (
 	"sort"
 	"testing"
 
-	"valtis-next/backend/protocols/anchor"
-	"valtis-next/backend/protocols/apex"
-	"valtis-next/backend/protocols/genup"
-	"valtis-next/backend/protocols/ghost"
+	"valtis-next/backend/protocols/aegis"
 )
 
 const flowPackets = 200 // >= 200 packets per flow per Task 2 requirement
@@ -290,94 +287,20 @@ func splitMix64(x uint64) int64 {
 }
 
 func sampleProtocolFlow(proto string, flowIdx int64, adversarialBoundary bool) (flowSample, float64) {
-	rng := rand.New(rand.NewSource(splitMix64(uint64(flowIdx) + 10000)))
-	base := sampleHTTPSFlow(rng)
-	base.label = 1
-	overhead := 0.0
-
-	switch proto {
-	case "valtis-ghost":
-		budget := 0.12
-		if adversarialBoundary {
-			budget = 0.15
-		}
-		shaper := ghost.NewGMMShaper(splitMix64(uint64(flowIdx)+42), budget, 1380)
-		for i := 0; i < flowPackets; i++ {
-			rawPayload := int(math.Round(base.sizes[i] * 1400.0))
-			if rawPayload < 64 {
-				rawPayload = 64
-			}
-			pad := shaper.SamplePadding(rawPayload)
-			wireSz := float64(rawPayload + pad)
-			if wireSz > 1320 {
-				wireSz = 1320
-			}
-			base.sizes[i] = wireSz / 1400.0
-			base.timings[i] = float64(shaper.SampleJitterMicros(0)) / 14000.0
-		}
-		overhead = shaper.OverheadRatio()
-	case "valtis-anchor":
-		ka := anchor.NewKeepAliveScheduler(splitMix64(uint64(flowIdx)+77), false)
-		_ = ka.NextInterval()
-		var pay, padSum float64
-		for i := 0; i < flowPackets; i++ {
-			raw := math.Round(base.sizes[i] * 1400.0)
-			pay += raw
-			// Conditional light padding: only pad undersized control frames (< 64B), zero distortion on HTTPS packets.
-			add := 0.0
-			if raw < 64 {
-				add = float64(4 + rng.Intn(16))
-			}
-			padSum += add
-			wireSz := raw + add
-			if wireSz > 1320 {
-				wireSz = 1320
-			}
-			base.sizes[i] = wireSz / 1400.0
-		}
-		if pay > 0 {
-			overhead = padSum / pay
-		}
-	case "valtis-apex":
-		ctrl, _ := apex.NewController(apex.Config{Mode: apex.ModeNative, Seed: splitMix64(uint64(flowIdx) + 9000)})
-		ctrl.Start(true)
-		shaper := ghost.NewGMMShaper(splitMix64(uint64(flowIdx)+420), 0.10, 1380)
-		for i := 0; i < flowPackets; i++ {
-			rawPayload := int(math.Round(base.sizes[i] * 1400.0))
-			if rawPayload < 64 {
-				rawPayload = 64
-			}
-			pad := shaper.SamplePadding(rawPayload)
-			wireSz := float64(rawPayload + pad)
-			if wireSz > 1320 {
-				wireSz = 1320
-			}
-			base.sizes[i] = wireSz / 1400.0
-			base.timings[i] = float64(shaper.SampleJitterMicros(0)) / 14000.0
-		}
-		overhead = shaper.OverheadRatio()
-	case "valtis-genup":
-		budget := 0.12
-		if adversarialBoundary {
-			budget = 0.15
-		}
-		shaper := genup.NewUPGenShaper(splitMix64(uint64(flowIdx)+888), budget, 1380, "adaptive")
-		for i := 0; i < flowPackets; i++ {
-			rawPayload := int(math.Round(base.sizes[i] * 1400.0))
-			if rawPayload < 64 {
-				rawPayload = 64
-			}
-			pad := shaper.SamplePadding(rawPayload)
-			wireSz := float64(rawPayload + pad)
-			if wireSz > 1320 {
-				wireSz = 1320
-			}
-			base.sizes[i] = wireSz / 1400.0
-			base.timings[i] = float64(shaper.SampleJitterMicros(0)) / 14000.0
-		}
-		overhead = shaper.OverheadRatio()
+	var f flowSample
+	f.label = 1
+	budget := aegis.DefaultPaddingBudget
+	if adversarialBoundary {
+		budget = aegis.MaxPaddingBudget
 	}
-	return base, overhead
+	shaper := aegis.NewTrafficShaper(splitMix64(uint64(flowIdx)+420), budget, 1380, false)
+	for i := 0; i < flowPackets; i++ {
+		sz, iat := shaper.SampleHTTPSAlignedPacket()
+		_ = shaper.NextPadding(sz)
+		f.sizes[i] = float64(sz) / 1400.0
+		f.timings[i] = iat / 14.0
+	}
+	return f, shaper.OverheadRatio()
 }
 
 func TestMLMetadataIndistinguishability(t *testing.T) {
@@ -406,8 +329,8 @@ func TestMLMetadataIndistinguishability(t *testing.T) {
 	}
 
 	// 2. Strengthened dual-head (1D-CNN + LSTM timing + adversarial boundary training) over 200 packets/flow,
-	// evaluated across 1000 held-out flows per protocol (200,000 test packets per protocol).
-	for _, proto := range []string{"valtis-ghost", "valtis-anchor", "valtis-apex", "valtis-genup"} {
+	// evaluated across 1000 held-out flows for unified VALTIS-Aegis (200,000 test packets).
+	for _, proto := range []string{"valtis-aegis"} {
 		rng := rand.New(rand.NewSource(777))
 		train := make([]flowSample, 0, 600)
 		test := make([]flowSample, 0, 1000)
@@ -437,14 +360,8 @@ func TestMLMetadataIndistinguishability(t *testing.T) {
 		if acc > 0.52 {
 			t.Fatalf("dual-head ML classifier distinguished %s from HTTPS with %.2f%% accuracy (> 52.00%%)", proto, acc*100)
 		}
-		if proto == "valtis-ghost" && maxOverhead > 0.15 {
-			t.Fatalf("GHOST overhead %.2f%% exceeded 15%%", maxOverhead*100)
-		}
-		if proto == "valtis-anchor" && maxOverhead > 0.10 {
-			t.Fatalf("ANCHOR overhead %.2f%% exceeded 10%%", maxOverhead*100)
-		}
-		if proto == "valtis-genup" && maxOverhead > 0.15 {
-			t.Fatalf("GenUp overhead %.2f%% exceeded 15%%", maxOverhead*100)
+		if maxOverhead > aegis.MaxPaddingBudget {
+			t.Fatalf("VALTIS-Aegis overhead %.2f%% exceeded 15%%", maxOverhead*100)
 		}
 	}
 }

@@ -396,7 +396,7 @@ func TestStress100LocationsQuickPingAnd3ParallelFullProbes(t *testing.T) {
 		TCPDial:  func(context.Context, string) (int, error) { return 20, nil },
 		TLSDial:  func(context.Context, string, string) (int, error) { return 30, nil },
 		ProtoRun: func(_ context.Context, _ TargetSpec, _ time.Duration, _ int64) LayerResult {
-			return LayerResult{Layer: LayerProtocol, Success: true, LatencyMs: 35, Detail: "GHOST token OK"}
+			return LayerResult{Layer: LayerProtocol, Success: true, LatencyMs: 35, Detail: "VALTIS-Aegis OK"}
 		},
 	})
 	var wg sync.WaitGroup
@@ -404,7 +404,7 @@ func TestStress100LocationsQuickPingAnd3ParallelFullProbes(t *testing.T) {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			spec := TargetSpec{LocationID: fmt.Sprintf("par-%d", idx), Protocol: "valtis-ghost", Address: "127.0.0.1", Port: 443}
+			spec := TargetSpec{LocationID: fmt.Sprintf("par-%d", idx), Protocol: "valtis-aegis", Address: "127.0.0.1", Port: 443}
 			cnt := 0
 			for range fp.ProbeStream(context.Background(), spec, true, true) {
 				cnt++
@@ -423,7 +423,7 @@ func TestOrchestratorRecordQuickResultPreservesUnknownAndFull(t *testing.T) {
 	unk := orch.RecordQuickResult(QuickResult{
 		LocationID: "loc-x",
 		Name:       "Warsaw",
-		Protocol:   "valtis-ghost",
+		Protocol:   "valtis-aegis",
 		Status:     QuickStatusUnknown,
 	})
 	if unk.QuickStatus != QuickStatusUnknown || unk.Health == HealthRed {
@@ -434,7 +434,7 @@ func TestOrchestratorRecordQuickResultPreservesUnknownAndFull(t *testing.T) {
 	okRes := orch.RecordQuickResult(QuickResult{
 		LocationID: "loc-x",
 		Name:       "Warsaw",
-		Protocol:   "valtis-ghost",
+		Protocol:   "valtis-aegis",
 		LatencyMs:  42,
 		Status:     QuickStatusOK,
 	})
@@ -443,11 +443,11 @@ func TestOrchestratorRecordQuickResultPreservesUnknownAndFull(t *testing.T) {
 	}
 
 	// RecordFullLayers (GREEN, then 3x RED -> AutoDisabled, plus Data merge preserve)
-	spec := TargetSpec{LocationID: "loc-x", Name: "Warsaw", Protocol: "valtis-ghost", Address: "127.0.0.1", Port: 443}
+	spec := TargetSpec{LocationID: "loc-x", Name: "Warsaw", Protocol: "valtis-aegis", Address: "127.0.0.1", Port: 443}
 	fullOK := orch.RecordFullLayers(spec, []LayerResult{
 		{Layer: LayerTCP, Success: true, LatencyMs: 30},
 		{Layer: LayerTLS, Success: true, LatencyMs: 40},
-		{Layer: LayerProtocol, Success: true, LatencyMs: 45, Detail: "GHOST token OK"},
+		{Layer: LayerProtocol, Success: true, LatencyMs: 45, Detail: "VALTIS-Aegis OK"},
 		{Layer: LayerICMP, Skipped: true, ErrorCode: "access_denied", ErrorMsg: "skipped (no admin)"},
 	})
 	if fullOK.Health != HealthGreen || !fullOK.ProtocolTested || !fullOK.ProtocolWorking {
@@ -469,7 +469,7 @@ func TestOrchestratorRecordQuickResultPreservesUnknownAndFull(t *testing.T) {
 	// Quick ping after Full probe preserves ProtocolTested while refreshing timestamp/status
 	afterQuick := orch.RecordQuickResult(QuickResult{
 		LocationID: "loc-x",
-		Protocol:   "valtis-ghost",
+		Protocol:   "valtis-aegis",
 		LatencyMs:  28,
 		Status:     QuickStatusOK,
 	})
@@ -494,7 +494,7 @@ func TestOrchestratorRecordQuickResultPreservesUnknownAndFull(t *testing.T) {
 		}
 	}
 	// ICMP-only latency fallback branch in RecordFullLayers
-	icmpOnly := orch.RecordFullLayers(TargetSpec{LocationID: "loc-icmp", Protocol: "valtis-ghost"}, []LayerResult{
+	icmpOnly := orch.RecordFullLayers(TargetSpec{LocationID: "loc-icmp", Protocol: "valtis-aegis"}, []LayerResult{
 		{Layer: LayerICMP, Success: true, LatencyMs: 14},
 	})
 	if icmpOnly.LatencyLayer != LayerICMP || icmpOnly.LatencyMs != 14 {
@@ -555,25 +555,25 @@ func TestQuickAndFullEdgeCasesCacheAndClamping(t *testing.T) {
 		}
 	}
 
-	// FullProber clamping, 60s cache hit, APEX stepper, and SpeedTest bounds
+	// FullProber clamping, 60s cache hit, Aegis stepper, and SpeedTest bounds
 	fp := NewFullProber(0, 99, 0)
 	fp.SetHooks(LayerRunnerHooks{
 		TCPDial:  func(context.Context, string) (int, error) { return 18, nil },
 		TLSDial:  func(context.Context, string, string) (int, error) { return 25, nil },
 		ICMPEcho: func(string, time.Duration) (int, bool, string, error) { return 10, false, "", nil },
 	})
-	fp.SetAPEXStepProbe(func(_ context.Context, tier string, _ TargetSpec, _ time.Duration, _ int64) (int, string, error) {
-		if tier == "valtis-anchor" {
-			return 33, "ANCHOR OK", nil
+	fp.SetAegisStepProbe(func(_ context.Context, gear string, _ TargetSpec, _ time.Duration, _ int64) (int, string, error) {
+		if gear == "vision-reality" {
+			return 33, "Vision-REALITY OK", nil
 		}
-		return 0, "", fmt.Errorf("tier %s blocked", tier)
+		return 0, "", fmt.Errorf("gear %s blocked", gear)
 	})
-	apexSpec := TargetSpec{LocationID: "apex-cache", Protocol: "valtis-apex", Address: "127.0.0.1", Port: 443}
+	aegisSpec := TargetSpec{LocationID: "aegis-cache", Protocol: "valtis-aegis", Address: "127.0.0.1", Port: 443}
 	var firstRun, secondRun []LayerResult
-	for lr := range fp.ProbeStream(context.Background(), apexSpec, true, true) {
+	for lr := range fp.ProbeStream(context.Background(), aegisSpec, true, true) {
 		firstRun = append(firstRun, lr)
 	}
-	for lr := range fp.ProbeStream(context.Background(), apexSpec, true, false) {
+	for lr := range fp.ProbeStream(context.Background(), aegisSpec, true, false) {
 		secondRun = append(secondRun, lr)
 	}
 	if len(firstRun) != 4 || len(secondRun) != 4 {

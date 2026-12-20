@@ -1,0 +1,693 @@
+import React, { useCallback, useEffect, useState } from 'react'
+import {
+  Check,
+  Copy,
+  Layers,
+  Plus,
+  RefreshCw,
+  Save,
+  Server,
+  ShieldCheck,
+  Trash2,
+  Waves,
+} from 'lucide-react'
+import {
+  CreateAegisProfile,
+  DeleteAegisFeature,
+  ExportAegisCompatBundle,
+  GetAegisConfig,
+  ObserveAegisWave,
+  ResetAegisDefaults,
+  ToggleAegisFeature,
+  UpdateAegisConfig,
+  UpsertAegisFeature,
+} from '../../wailsjs/valtis-next/backend/core/coreservice'
+import type {
+  CompatExportBundle,
+  Config as AegisConfig,
+  CustomFeature,
+  FeatureCategory,
+  GearID,
+  ShiftDecision,
+} from '../../wailsjs/valtis-next/backend/protocols/aegis/models'
+import { useServersStore } from '../stores/useServersStore'
+import { pushToast } from '../stores/useToastStore'
+import { TactileButton, ToggleSwitch } from './ui/Controls'
+import { Tooltip } from './ui/Tooltip'
+
+async function copyTextWithToast(text: string, label: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    pushToast({ kind: 'copy', message: `Скопировано: ${label}` })
+  } catch {
+    pushToast({ kind: 'error', message: `Не удалось скопировать: ${label}` })
+  }
+}
+
+const GEARS: { id: GearID; title: string; badge: string; desc: string }[] = [
+  {
+    id: 'xhttp-reality' as GearID,
+    title: 'Gear 1: XHTTP + REALITY + ML-KEM',
+    badge: 'По умолчанию',
+    desc: 'Анти-16 КБ ТСПУ + анти-ИИ ротация сессий xmux + Referer padding. Работает в VALTIS, Happ, v2rayN, V2RayTun, Shadowrocket.',
+  },
+  {
+    id: 'vision-reality' as GearID,
+    title: 'Gear 2: VLESS + REALITY + Vision',
+    badge: 'Макс. скорость',
+    desc: 'Минимальный пинг, без TLS-in-TLS. Работает абсолютно во всех популярных клиентах.',
+  },
+  {
+    id: 'anytls-pad' as GearID,
+    title: 'Gear 3: AnyTLS + Padding + Fragment',
+    badge: 'Анти-GFW',
+    desc: 'Нативный AnyTLS в sing-box 1.14 с динамической padding_scheme и фрагментацией ClientHello. Работает в VALTIS, Hiddify, Nekobox, Mihomo.',
+  },
+  {
+    id: 'xhttp-cdn' as GearID,
+    title: 'Gear 4: XHTTP + TLS 1.3 (CDN)',
+    badge: 'Скрытый IP',
+    desc: 'Трафик за Cloudflare / CDN / реальным веб-сайтом. Полностью скрывает IP VPS от ASN-банов и активного пробинга.',
+  },
+  {
+    id: 'ru-bridge' as GearID,
+    title: 'Gear 5: RU-мост -> EU-выход',
+    badge: 'Белые списки',
+    desc: 'Прозрачный каскад через российский IP из белого списка. Работает во всех клиентах через обычную vless:// ссылку.',
+  },
+]
+
+const FEATURE_CATEGORIES: { id: FeatureCategory; label: string; hintKey: string; hintVal: string }[] = [
+  { id: 'header' as FeatureCategory, label: 'HTTP-заголовок', hintKey: 'X-Custom-Client', hintVal: 'Chrome/134' },
+  { id: 'padding' as FeatureCategory, label: 'Паддинг / Анти-16КБ', hintKey: 'xPaddingBytes', hintVal: '120-950' },
+  { id: 'xmux' as FeatureCategory, label: 'XMUX ротация (Анти-ИИ)', hintKey: 'hMaxReusableSecs', hintVal: '35-120' },
+  { id: 'sni' as FeatureCategory, label: 'SNI-донор / Пул', hintKey: 'pool', hintVal: 'www.microsoft.com,cdn.jsdelivr.net' },
+  { id: 'fragment' as FeatureCategory, label: 'TLS-фрагментация', hintKey: 'lengthRange', hintVal: '30-80' },
+  { id: 'transport' as FeatureCategory, label: 'XHTTP транспорт', hintKey: 'xhttpPath', hintVal: '/api/v3/sync' },
+  { id: 'split' as FeatureCategory, label: 'Асимметричный Split', hintKey: 'path', hintVal: '/api/v3/stream' },
+]
+
+export const AegisProtocolTab: React.FC = () => {
+  const syncServers = useServersStore((s) => s.sync)
+  const [cfg, setCfg] = useState<AegisConfig | null>(null)
+  const [bundle, setBundle] = useState<CompatExportBundle | null>(null)
+  const [waveDec, setWaveDec] = useState<ShiftDecision | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [statusMsg, setStatusMsg] = useState('')
+  const [showServerJson, setShowServerJson] = useState<'none' | 'xray' | 'singbox'>('none')
+
+  // Custom feature creator state
+  const [newFeatName, setNewFeatName] = useState('')
+  const [newFeatCat, setNewFeatCat] = useState<FeatureCategory>('header' as FeatureCategory)
+  const [newFeatKey, setNewFeatKey] = useState('X-Client-Profile')
+  const [newFeatVal, setNewFeatVal] = useState('chrome-desktop')
+  const [newFeatDesc, setNewFeatDesc] = useState('')
+
+  const loadAll = useCallback(async () => {
+    try {
+      const c = await GetAegisConfig()
+      if (c) {
+        setCfg(c)
+        const exp = await ExportAegisCompatBundle(c)
+        if (exp) setBundle(exp)
+      }
+    } catch {
+      // Ignore outside Wails runtime
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadAll()
+  }, [loadAll])
+
+  const handleSave = async (nextCfg?: AegisConfig) => {
+    const target = nextCfg || cfg
+    if (!target) return
+    setSaving(true)
+    setStatusMsg('')
+    try {
+      const updated = await UpdateAegisConfig(target)
+      setCfg(updated)
+      const exp = await ExportAegisCompatBundle(updated)
+      setBundle(exp)
+      setStatusMsg('Протокол VALTIS-Aegis сохранен и применен.')
+      pushToast({ kind: 'success', message: 'Настройки VALTIS-Aegis сохранены' })
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e)
+      setStatusMsg(msg)
+      pushToast({ kind: 'error', message: msg })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleResetDefaults = async () => {
+    try {
+      const def = await ResetAegisDefaults()
+      setCfg(def)
+      const exp = await ExportAegisCompatBundle(def)
+      setBundle(exp)
+      setWaveDec(null)
+      setStatusMsg('Восстановлен идеальный пресет VALTIS-Aegis по умолчанию.')
+      pushToast({ kind: 'success', message: 'Восстановлен пресет по умолчанию' })
+    } catch (e: unknown) {
+      pushToast({ kind: 'error', message: e instanceof Error ? e.message : String(e) })
+    }
+  }
+
+  const handleToggleFeature = async (id: string, enabled: boolean) => {
+    try {
+      const updated = await ToggleAegisFeature(id, enabled)
+      setCfg(updated)
+      const exp = await ExportAegisCompatBundle(updated)
+      setBundle(exp)
+    } catch (e: unknown) {
+      pushToast({ kind: 'error', message: e instanceof Error ? e.message : String(e) })
+    }
+  }
+
+  const handleCreateFeature = async () => {
+    if (!newFeatName.trim() || !newFeatKey.trim() || !newFeatVal.trim()) {
+      pushToast({ kind: 'warn', message: 'Заполните название, параметр и значение фичи' })
+      return
+    }
+    const slug =
+      'custom-' +
+      newFeatName
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') +
+      '-' +
+      String(Date.now()).slice(-4)
+    const feat = {
+      id: slug,
+      name: newFeatName.trim(),
+      category: newFeatCat,
+      enabled: true,
+      builtIn: false,
+      description: newFeatDesc.trim() || `Пользовательская фича (${newFeatKey.trim()}=${newFeatVal.trim()})`,
+      params: { [newFeatKey.trim()]: newFeatVal.trim() },
+    } as CustomFeature
+    try {
+      const updated = await UpsertAegisFeature(feat)
+      setCfg(updated)
+      const exp = await ExportAegisCompatBundle(updated)
+      setBundle(exp)
+      setNewFeatName('')
+      setNewFeatDesc('')
+      pushToast({ kind: 'success', message: `Фича "${feat.name}" добавлена в VALTIS-Aegis` })
+    } catch (e: unknown) {
+      pushToast({ kind: 'error', message: e instanceof Error ? e.message : String(e) })
+    }
+  }
+
+  const handleDeleteFeature = async (id: string) => {
+    try {
+      const updated = await DeleteAegisFeature(id)
+      setCfg(updated)
+      const exp = await ExportAegisCompatBundle(updated)
+      setBundle(exp)
+      pushToast({ kind: 'info', message: 'Пользовательская фича удалена' })
+    } catch (e: unknown) {
+      pushToast({ kind: 'error', message: e instanceof Error ? e.message : String(e) })
+    }
+  }
+
+  const handleTestWave = async (kind: '16kb' | 'sni' | 'whitelist' | 'ml') => {
+    try {
+      const sample = {
+        networkType: kind === 'whitelist' ? 'lte' : 'wifi',
+        synTimeout: kind === 'whitelist',
+        tlsHandshakeReset: kind === 'sni',
+        stalledBytes: kind === '16kb' ? 16384 : 0,
+        udpSilentDrop: false,
+        lossRatio: 0,
+        longFlowThrottled: kind === 'ml',
+        rttMs: 55,
+      }
+      const dec = await ObserveAegisWave(sample)
+      setWaveDec(dec)
+      const latest = await GetAegisConfig()
+      if (latest) {
+        setCfg(latest)
+        setBundle(await ExportAegisCompatBundle(latest))
+      }
+      pushToast({ kind: 'info', message: dec.reason })
+    } catch (e: unknown) {
+      pushToast({ kind: 'error', message: e instanceof Error ? e.message : String(e) })
+    }
+  }
+
+  const handleAddToServerList = async () => {
+    if (!cfg) return
+    try {
+      await CreateAegisProfile(cfg)
+      await syncServers()
+      pushToast({ kind: 'success', message: 'Профиль VALTIS-Aegis добавлен в список серверов' })
+    } catch (e: unknown) {
+      pushToast({ kind: 'error', message: e instanceof Error ? e.message : String(e) })
+    }
+  }
+
+  if (!cfg) {
+    return <div className="text-xs text-[#8A8A8A]">Загрузка конфигурации VALTIS-Aegis...</div>
+  }
+
+  return (
+    <div className="space-y-6 text-xs">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#262626]">
+        <div>
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-[#00FFFF]" strokeWidth={1.75} />
+            <h2 className="text-sm font-semibold text-[#EDEDED]">Единый протокол VALTIS-Aegis</h2>
+            <span className="px-1.5 py-0.5 rounded bg-[#00FFAA]/10 border border-[#00FFAA]/30 text-[10px] font-mono text-[#00FFAA]">
+              5 передач · Xray + sing-box
+            </span>
+          </div>
+          <p className="text-[#8A8A8A] mt-0.5">
+            Идеальный пресет против ТСПУ (16 КБ, белые списки, UDP-блок), GFW и ИИ-анализа трафика. Совместим с Happ, v2rayN, Hiddify и V2RayTun.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Tooltip content="Сбросить все параметры на боевой пресет по умолчанию">
+            <TactileButton
+              variant="secondary"
+              size="sm"
+              onClick={() => void handleResetDefaults()}
+              icon={<RefreshCw className="w-3.5 h-3.5 text-[#94A3B8]" strokeWidth={1.6} />}
+            >
+              <span>Идеальный пресет</span>
+            </TactileButton>
+          </Tooltip>
+          <TactileButton
+            variant="primary"
+            size="sm"
+            loading={saving}
+            onClick={() => void handleSave()}
+            icon={<Save className="w-3.5 h-3.5" strokeWidth={1.7} />}
+          >
+            <span>Сохранить</span>
+          </TactileButton>
+        </div>
+      </div>
+
+      {/* 1. Adaptive 5-Gear Selector & Wave Detector */}
+      <div className="rounded-lg border border-[#262626] bg-[#141414] p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Layers className="w-4 h-4 text-[#00FFFF]" />
+            <span className="font-semibold text-[#EDEDED]">Адаптивная коробка передач (Wave Detector)</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setCfg({ ...cfg, mode: 'auto' })}
+              className={`px-2.5 py-1 rounded text-[11px] font-medium border ${
+                cfg.mode !== 'pinned'
+                  ? 'bg-[#00FFFF]/15 border-[#00FFFF]/50 text-[#00FFFF]'
+                  : 'bg-[#0A0A0A] border-[#262626] text-[#8A8A8A]'
+              }`}
+            >
+              Авто-обход волн
+            </button>
+            <button
+              type="button"
+              onClick={() => setCfg({ ...cfg, mode: 'pinned' })}
+              className={`px-2.5 py-1 rounded text-[11px] font-medium border ${
+                cfg.mode === 'pinned'
+                  ? 'bg-[#00FFFF]/15 border-[#00FFFF]/50 text-[#00FFFF]'
+                  : 'bg-[#0A0A0A] border-[#262626] text-[#8A8A8A]'
+              }`}
+            >
+              Закрепить передачу
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-2">
+          {GEARS.map((g) => {
+            const active = cfg.active_gear === g.id
+            return (
+              <button
+                key={g.id}
+                type="button"
+                onClick={() => setCfg({ ...cfg, active_gear: g.id })}
+                className={`text-left px-3 py-2.5 rounded-md border transition-colors ${
+                  active
+                    ? 'bg-[#00FFFF]/10 border-[#00FFFF]/50'
+                    : 'bg-[#0A0A0A] border-[#262626] hover:border-white/20'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className={`font-medium ${active ? 'text-[#00FFFF]' : 'text-[#EDEDED]'}`}>{g.title}</span>
+                  <span className="px-1.5 py-0.5 rounded bg-white/5 font-mono text-[10px] text-[#94A3B8]">
+                    {active ? 'АКТИВНА' : g.badge}
+                  </span>
+                </div>
+                <div className="text-[11px] text-[#8A8A8A] mt-0.5">{g.desc}</div>
+              </button>
+            )
+          })}
+        </div>
+
+        {/* Live Wave Detector Check */}
+        <div className="pt-2 border-t border-[#262626] space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 text-[11px] text-[#94A3B8]">
+              <Waves className="w-3.5 h-3.5 text-[#00FFAA]" />
+              Проверка реакции на волны ТСПУ / GFW:
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => void handleTestWave('16kb')}
+                className="px-2 py-1 rounded bg-[#1E1E1E] border border-[#262626] text-[11px] text-[#EDEDED] hover:border-[#00FFFF]/40"
+              >
+                Волна 16 КБ
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleTestWave('sni')}
+                className="px-2 py-1 rounded bg-[#1E1E1E] border border-[#262626] text-[11px] text-[#EDEDED] hover:border-[#00FFFF]/40"
+              >
+                Сброс SNI/TLS
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleTestWave('whitelist')}
+                className="px-2 py-1 rounded bg-[#1E1E1E] border border-[#262626] text-[11px] text-[#EDEDED] hover:border-[#00FFFF]/40"
+              >
+                Белые списки
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleTestWave('ml')}
+                className="px-2 py-1 rounded bg-[#1E1E1E] border border-[#262626] text-[11px] text-[#EDEDED] hover:border-[#00FFFF]/40"
+              >
+                ИИ-троттлинг
+              </button>
+            </div>
+          </div>
+          {waveDec && (
+            <div className="px-3 py-2 rounded bg-[#0A0A0A] border border-[#00FFAA]/30 font-mono text-[11px] text-[#00FFAA]">
+              [{waveDec.wave}] {waveDec.fromGear} -&gt; {waveDec.toGear} · SNI: {waveDec.sniDonor} · {waveDec.reason}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* 2. Custom Features Pipeline (Built-in + Create Your Own) */}
+      <div className="rounded-lg border border-[#262626] bg-[#141414] p-4 space-y-3">
+        <div>
+          <div className="font-semibold text-[#EDEDED]">Модули и свои фичи протокола</div>
+          <div className="text-[11px] text-[#8A8A8A]">
+            Базовые защиты уже включены по умолчанию. Можно добавлять свои заголовки, пулы SNI, правила паддинга, ротацию XMUX и split-пути.
+          </div>
+        </div>
+
+        <div className="divide-y divide-[#262626] rounded-md border border-[#262626] bg-[#0A0A0A]">
+          {(cfg.custom_features || []).map((f) => (
+            <div key={f.id} className="px-3 py-2.5 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="font-medium text-[#EDEDED] truncate">{f.name}</span>
+                  <span className="px-1.5 py-0.5 rounded bg-white/5 font-mono text-[10px] text-[#00FFFF]">
+                    {f.category}
+                  </span>
+                  {!f.builtIn && (
+                    <span className="px-1.5 py-0.5 rounded bg-[#00FFAA]/10 font-mono text-[10px] text-[#00FFAA]">
+                      custom
+                    </span>
+                  )}
+                </div>
+                {f.description && <div className="text-[11px] text-[#8A8A8A] mt-0.5">{f.description}</div>}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <ToggleSwitch
+                  checked={Boolean(f.enabled)}
+                  onChange={(v) => void handleToggleFeature(f.id, v)}
+                  ariaLabel={f.name}
+                />
+                {!f.builtIn && (
+                  <Tooltip content="Удалить пользовательскую фичу">
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteFeature(f.id)}
+                      className="p-1 rounded text-[#8A8A8A] hover:text-[#EF4444]"
+                      aria-label={`Удалить ${f.name}`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </Tooltip>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* Add Custom Feature Form */}
+        <div className="pt-2 border-t border-[#262626] space-y-2">
+          <div className="text-[11px] font-medium text-[#EDEDED]">Создать свою фичу</div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <input
+              type="text"
+              value={newFeatName}
+              onChange={(e) => setNewFeatName(e.target.value)}
+              placeholder="Название (напр. Мобильный SNI пул)"
+              className="px-2.5 py-1.5 rounded bg-[#0A0A0A] border border-[#262626] text-[#EDEDED] placeholder-[#5A5A5A]"
+            />
+            <select
+              value={newFeatCat}
+              onChange={(e) => {
+                const cat = e.target.value as FeatureCategory
+                setNewFeatCat(cat)
+                const meta = FEATURE_CATEGORIES.find((x) => x.id === cat)
+                if (meta) {
+                  setNewFeatKey(meta.hintKey)
+                  setNewFeatVal(meta.hintVal)
+                }
+              }}
+              className="px-2.5 py-1.5 rounded bg-[#0A0A0A] border border-[#262626] text-[#EDEDED]"
+            >
+              {FEATURE_CATEGORIES.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.label}
+                </option>
+              ))}
+            </select>
+            <input
+              type="text"
+              value={newFeatKey}
+              onChange={(e) => setNewFeatKey(e.target.value)}
+              placeholder="Ключ параметра"
+              className="px-2.5 py-1.5 rounded bg-[#0A0A0A] border border-[#262626] font-mono text-[#EDEDED] placeholder-[#5A5A5A]"
+            />
+            <input
+              type="text"
+              value={newFeatVal}
+              onChange={(e) => setNewFeatVal(e.target.value)}
+              placeholder="Значение"
+              className="px-2.5 py-1.5 rounded bg-[#0A0A0A] border border-[#262626] font-mono text-[#EDEDED] placeholder-[#5A5A5A]"
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <input
+              type="text"
+              value={newFeatDesc}
+              onChange={(e) => setNewFeatDesc(e.target.value)}
+              placeholder="Краткое описание (необязательно)"
+              className="flex-1 px-2.5 py-1.5 rounded bg-[#0A0A0A] border border-[#262626] text-[#EDEDED] placeholder-[#5A5A5A]"
+            />
+            <TactileButton
+              variant="accent"
+              size="sm"
+              onClick={() => void handleCreateFeature()}
+              icon={<Plus className="w-3.5 h-3.5" />}
+            >
+              <span>Добавить фичу</span>
+            </TactileButton>
+          </div>
+        </div>
+      </div>
+
+      {/* 3. Server Endpoint & Cross-Client Export (Happ, v2rayN, Hiddify, V2RayTun, Shadowrocket) */}
+      <div className="rounded-lg border border-[#262626] bg-[#141414] p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Server className="w-4 h-4 text-[#00FFAA]" />
+            <span className="font-semibold text-[#EDEDED]">Параметры сервера и экспорт в Happ / v2rayN / Hiddify</span>
+          </div>
+          <TactileButton
+            variant="secondary"
+            size="xs"
+            onClick={() => void handleAddToServerList()}
+            icon={<Plus className="w-3 h-3 text-[#00FFFF]" />}
+          >
+            <span>Добавить в список серверов</span>
+          </TactileButton>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <label className="space-y-1">
+            <span className="text-[11px] text-[#8A8A8A]">IP / Домен EU-сервера</span>
+            <input
+              type="text"
+              value={cfg.server}
+              onChange={(e) => setCfg({ ...cfg, server: e.target.value })}
+              placeholder="198.51.100.10"
+              className="w-full px-2.5 py-1.5 rounded bg-[#0A0A0A] border border-[#262626] font-mono text-[#EDEDED]"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-[11px] text-[#8A8A8A]">UUID</span>
+            <input
+              type="text"
+              value={cfg.uuid}
+              onChange={(e) => setCfg({ ...cfg, uuid: e.target.value })}
+              className="w-full px-2.5 py-1.5 rounded bg-[#0A0A0A] border border-[#262626] font-mono text-[#EDEDED]"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-[11px] text-[#8A8A8A]">SNI-донор (REALITY)</span>
+            <input
+              type="text"
+              value={cfg.sni || ''}
+              onChange={(e) => setCfg({ ...cfg, sni: e.target.value })}
+              className="w-full px-2.5 py-1.5 rounded bg-[#0A0A0A] border border-[#262626] font-mono text-[#EDEDED]"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-[11px] text-[#8A8A8A]">REALITY Public Key (pbk)</span>
+            <input
+              type="text"
+              value={cfg.public_key || ''}
+              onChange={(e) => setCfg({ ...cfg, public_key: e.target.value })}
+              placeholder="Публичный ключ X25519"
+              className="w-full px-2.5 py-1.5 rounded bg-[#0A0A0A] border border-[#262626] font-mono text-[#EDEDED]"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-[11px] text-[#8A8A8A]">CDN домен (Gear 4, опц.)</span>
+            <input
+              type="text"
+              value={cfg.cdn_domain || ''}
+              onChange={(e) => setCfg({ ...cfg, cdn_domain: e.target.value })}
+              placeholder="cdn.example.com"
+              className="w-full px-2.5 py-1.5 rounded bg-[#0A0A0A] border border-[#262626] font-mono text-[#EDEDED]"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-[11px] text-[#8A8A8A]">RU-мост IP (Gear 5, опц.)</span>
+            <input
+              type="text"
+              value={cfg.bridge_address || ''}
+              onChange={(e) => setCfg({ ...cfg, bridge_address: e.target.value })}
+              placeholder="IP российского моста"
+              className="w-full px-2.5 py-1.5 rounded bg-[#0A0A0A] border border-[#262626] font-mono text-[#EDEDED]"
+            />
+          </label>
+        </div>
+
+        {bundle && (
+          <div className="space-y-2 pt-2 border-t border-[#262626]">
+            <div className="text-[11px] font-medium text-[#EDEDED]">Готовые ключи с одного сервера</div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {[
+                { label: 'VALTIS-Aegis (все 5 передач)', uri: bundle.valtisUri },
+                { label: 'Happ / v2rayN / V2RayTun (XHTTP Anti-16KB)', uri: bundle.xhttpRealityUri },
+                { label: 'Универсальный (Vision REALITY, все клиенты)', uri: bundle.visionRealityUri },
+                { label: 'Hiddify / Nekobox / Mihomo (AnyTLS)', uri: bundle.anytlsUri },
+                ...(bundle.cdnUri ? [{ label: 'CDN XHTTP (все клиенты)', uri: bundle.cdnUri }] : []),
+                ...(bundle.bridgeUri ? [{ label: 'RU-мост белые списки (все клиенты)', uri: bundle.bridgeUri }] : []),
+              ].map((item) => (
+                <button
+                  key={item.label}
+                  type="button"
+                  onClick={() => void copyTextWithToast(item.uri, item.label)}
+                  className="flex items-center justify-between gap-2 px-3 py-2 rounded bg-[#0A0A0A] border border-[#262626] hover:border-[#00FFFF]/40 text-left"
+                >
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-medium text-[#EDEDED] truncate">{item.label}</div>
+                    <div className="text-[10px] font-mono text-[#64748B] truncate">{item.uri}</div>
+                  </div>
+                  <Copy className="w-3.5 h-3.5 text-[#00FFFF] shrink-0" />
+                </button>
+              ))}
+            </div>
+
+            {/* Honest Compatibility Table */}
+            <div className="pt-2 space-y-1.5">
+              <div className="text-[11px] font-medium text-[#EDEDED]">Честная таблица совместимости</div>
+              <div className="rounded border border-[#262626] divide-y divide-[#262626] bg-[#0A0A0A]">
+                {(bundle.compatMatrix || []).map((row) => (
+                  <div key={row.client} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="font-medium text-[#EDEDED]">{row.client}</span>
+                        <span className="text-[10px] font-mono text-[#64748B]">{row.engine}</span>
+                        {row.nativeAdaptive && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#00FFAA]/10 text-[10px] text-[#00FFAA]">
+                            <Check className="w-2.5 h-2.5" /> авто-волны
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[10px] text-[#8A8A8A] mt-0.5">{row.notes}</div>
+                    </div>
+                    <div className="text-[10px] font-mono text-[#00FFFF]">{row.supportedGears.length}/5 передач</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Ready VPS Server Configs */}
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowServerJson(showServerJson === 'xray' ? 'none' : 'xray')}
+                className="px-2.5 py-1 rounded bg-[#1E1E1E] border border-[#262626] text-[11px] text-[#EDEDED]"
+              >
+                {showServerJson === 'xray' ? 'Скрыть Xray-сервер JSON' : 'Показать Xray-сервер JSON'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowServerJson(showServerJson === 'singbox' ? 'none' : 'singbox')}
+                className="px-2.5 py-1 rounded bg-[#1E1E1E] border border-[#262626] text-[11px] text-[#EDEDED]"
+              >
+                {showServerJson === 'singbox' ? 'Скрыть sing-box сервер JSON' : 'Показать sing-box сервер JSON'}
+              </button>
+            </div>
+            {showServerJson !== 'none' && (
+              <div className="space-y-1.5">
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void copyTextWithToast(
+                        showServerJson === 'xray' ? bundle.xrayServerJson : bundle.singBoxServerJson,
+                        showServerJson === 'xray' ? 'Xray server JSON' : 'sing-box server JSON',
+                      )
+                    }
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#00FFFF]/15 text-[#00FFFF] text-[11px]"
+                  >
+                    <Copy className="w-3 h-3" /> Копировать JSON
+                  </button>
+                </div>
+                <pre className="p-3 rounded bg-[#0A0A0A] border border-[#262626] font-mono text-[10px] text-[#EDEDED] max-h-56 overflow-y-auto whitespace-pre select-text">
+                  {showServerJson === 'xray' ? bundle.xrayServerJson : bundle.singBoxServerJson}
+                </pre>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {statusMsg && (
+        <div className="px-3 py-2 rounded-md bg-[#141414] border border-[#262626] font-mono text-[11px] text-[#00FFAA]">
+          {statusMsg}
+        </div>
+      )}
+    </div>
+  )
+}

@@ -38,7 +38,7 @@ func TestFullSpeedTestDownloadUploadPingHistoryAndProviderOverride(t *testing.T)
 
 	// Run 6 tests to verify 5-entry history cap + previous delta comparison
 	for i := 0; i < 6; i++ {
-		res, err := runner.Run(context.Background(), "valtis-ghost", "Warsaw #1", "")
+		res, err := runner.Run(context.Background(), "valtis-aegis", "Warsaw #1", "")
 		if err != nil {
 			t.Fatalf("run %d failed: %v", i, err)
 		}
@@ -57,7 +57,7 @@ func TestFullSpeedTestDownloadUploadPingHistoryAndProviderOverride(t *testing.T)
 	// Verify context cancellation aborts cleanly
 	cctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := runner.Run(cctx, "valtis-anchor", "EU", ""); err == nil {
+	if _, err := runner.Run(cctx, "anytls", "EU", ""); err == nil {
 		t.Fatalf("expected cancellation error")
 	}
 

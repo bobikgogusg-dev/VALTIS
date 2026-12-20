@@ -16,8 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"valtis-next/backend/protocols/anchor"
-	"valtis-next/backend/protocols/ghost"
+	"valtis-next/backend/protocols/aegis"
 )
 
 const (
@@ -341,8 +340,7 @@ func probeTLS(target, sni string, timeout time.Duration) (float64, error) {
 	return float64(time.Since(start).Microseconds()) / 1000.0, nil
 }
 
-// probeCustomProtocol performs a real VALTIS protocol handshake probe over TCP/UDP for
-// vltis-ghost://, vltis-anchor://, or vltis-apex:// URIs.
+// probeCustomProtocol performs a real VALTIS-Aegis protocol handshake probe over TCP for valtis-aegis:// URIs.
 func probeCustomProtocol(uri string, timeout time.Duration, seed int64) (float64, error) {
 	u, err := url.Parse(strings.TrimSpace(uri))
 	if err != nil || u.Host == "" {
@@ -357,37 +355,19 @@ func probeCustomProtocol(uri string, timeout time.Duration, seed int64) (float64
 	nowSec := start.Unix()
 	rng := rand.New(rand.NewSource(seed))
 	switch scheme {
-	case "vltis-ghost", "vltis-apex":
+	case "valtis-aegis", "aegis":
 		conn, err := net.DialTimeout("tcp", addr, timeout)
 		if err != nil {
 			return 0, fmt.Errorf("protocol ping (%s) dial %s: %w", scheme, addr, err)
 		}
 		defer conn.Close()
 		_ = conn.SetDeadline(time.Now().Add(timeout))
-		_, wire, err := ghost.BuildClientHello(rng, psk, "www.microsoft.com", nowSec)
+		_, wire, err := aegis.BuildClientHello(rng, psk, "www.microsoft.com", nowSec)
 		if err != nil {
 			return 0, fmt.Errorf("protocol ping (%s) build hello: %w", scheme, err)
 		}
 		if _, err := conn.Write(wire); err != nil {
 			return 0, fmt.Errorf("protocol ping (%s) write: %w", scheme, err)
-		}
-		var buf [64]byte
-		_, _ = conn.Read(buf[:])
-		return float64(time.Since(start).Microseconds()) / 1000.0, nil
-	case "vltis-anchor":
-		conn, err := net.DialTimeout("tcp", addr, timeout)
-		if err != nil {
-			return 0, fmt.Errorf("protocol ping (anchor) dial %s: %w", addr, err)
-		}
-		defer conn.Close()
-		_ = conn.SetDeadline(time.Now().Add(timeout))
-		pub := decodeKeyOrDefault(u.User.Username(), "0123456789abcdef0123456789abcdef")
-		_, msg, err := anchor.BuildClientMsg1(rng, seed, pub, nowSec, false)
-		if err != nil {
-			return 0, fmt.Errorf("protocol ping (anchor) build init: %w", err)
-		}
-		if _, err := conn.Write(msg); err != nil {
-			return 0, fmt.Errorf("protocol ping (anchor) write: %w", err)
 		}
 		var buf [64]byte
 		_, _ = conn.Read(buf[:])

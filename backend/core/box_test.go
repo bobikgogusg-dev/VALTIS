@@ -24,9 +24,9 @@ func TestSingBoxParsesAllCustomAndStandardProtocols(t *testing.T) {
 	psk := base64.RawURLEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
 
 	uris := []string{
-		"vltis-ghost://" + pub + "@127.0.0.1:443?psk=" + psk + "&seed=42&pad=0.10#DE-Ghost",
-		"vltis-anchor://" + pub + "@127.0.0.1:443?transport=tcp&seed=42#PL-Anchor",
-		"vltis-apex://main@127.0.0.1:443?mode=native&seed=42#APEX-Auto",
+		"valtis-aegis://11111111-2222-3333-4444-555555555555@127.0.0.1:443?pbk=" + pub + "&psk=" + psk + "&seed=42&gear=xhttp-reality#DE-Aegis",
+		"valtis-aegis://11111111-2222-3333-4444-555555555555@127.0.0.1:443?pbk=" + pub + "&gear=vision-reality#PL-Aegis-Vision",
+		"anytls://secretpass@127.0.0.1:443?sni=www.microsoft.com#FI-AnyTLS",
 		"vless://11111111-2222-3333-4444-555555555555@127.0.0.1:443?security=reality&sni=www.microsoft.com&pbk=" + pub + "&sid=0102#NL-Reality",
 		"ss://YWVzLTI1Ni1nY206cGFzczEyMw@127.0.0.1:8388#FI-SS",
 		"hy2://secretpass@127.0.0.1:443?sni=example.com#FR-HY2",
@@ -64,7 +64,7 @@ func TestCoreServiceLiveStartStopAndSettings(t *testing.T) {
 
 	pub := genPubB64(t, 77)
 	psk := base64.RawURLEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
-	uri := "vltis-ghost://" + pub + "@127.0.0.1:443?psk=" + psk + "&seed=42&pad=0.10#Germany-Ghost"
+	uri := "valtis-aegis://11111111-2222-3333-4444-555555555555@127.0.0.1:443?pbk=" + pub + "&psk=" + psk + "&seed=42&gear=vision-reality#Germany-Aegis"
 
 	cfg := svc.GetSettings()
 	cfg.MixedPort = 29188
@@ -75,7 +75,7 @@ func TestCoreServiceLiveStartStopAndSettings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartProfile failed: %v", err)
 	}
-	if m.State != state.StateConnected || m.Protocol != "valtis-ghost" {
+	if m.State != state.StateConnected || m.Protocol != "valtis-aegis" {
 		t.Fatalf("unexpected metrics after start: %+v", m)
 	}
 	st, err := svc.GetState()

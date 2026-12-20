@@ -41,7 +41,7 @@ func sampleAcmeConfig(t *testing.T, priv ed25519.PrivateKey) RemoteConfig {
 		SubscriptionURL:  "https://provider.acme.example/sub/{uuid}",
 		PingEndpoint:     "https://provider.acme.example/ping",
 		AllowedPingTypes: []string{"tcp", "tls", "protocol"},
-		AllowedProtocols: []string{"valtis-ghost", "valtis-anchor", "acme-stealth-v1"},
+		AllowedProtocols: []string{"valtis-aegis", "anytls", "acme-stealth-v1"},
 		LockedSettings: map[string]any{
 			"mtu":            1420,
 			"padding_budget": 0.12,
@@ -51,7 +51,7 @@ func sampleAcmeConfig(t *testing.T, priv ed25519.PrivateKey) RemoteConfig {
 			{
 				Name:      "acme-stealth-v1",
 				URIPrefix: "acme-vpn://",
-				Base:      "valtis-ghost",
+				Base:      "valtis-aegis",
 				Overrides: registry.ProtocolOverrides{
 					Cipher:        "aes-256-gcm",
 					KEX:           "x25519",

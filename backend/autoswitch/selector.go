@@ -175,15 +175,15 @@ func ScoreCandidate(cand Candidate, networkType string) float64 {
 	netLow := strings.ToLower(networkType)
 	isMobile := netLow == "lte" || netLow == "5g" || netLow == "mobile" || netLow == "cellular"
 	if isMobile {
-		if proto == "valtis-anchor" {
-			score -= 15.0 // ANCHOR preferred for unstable mobile links
+		if proto == "valtis-aegis" || proto == "anytls" {
+			score -= 15.0 // VALTIS-Aegis adaptive / AnyTLS preferred for unstable mobile links
 		}
 		if strings.Contains(strings.ToLower(cand.Name), "mobile") || strings.Contains(strings.ToLower(cand.Name), "lte") {
 			score -= 25.0
 		}
 	} else {
-		if proto == "valtis-ghost" {
-			score -= 10.0 // GHOST preferred for fast Wi-Fi/Ethernet
+		if proto == "valtis-aegis" {
+			score -= 10.0 // VALTIS-Aegis preferred for fast Wi-Fi/Ethernet
 		}
 		if strings.Contains(strings.ToLower(cand.Name), "wi-fi") || strings.Contains(strings.ToLower(cand.Name), "wifi") {
 			score -= 20.0

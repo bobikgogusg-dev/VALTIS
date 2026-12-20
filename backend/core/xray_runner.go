@@ -19,11 +19,22 @@ import (
 	"time"
 
 	"golang.org/x/net/proxy"
+
+	"valtis-next/backend/protocols/aegis"
 )
 
 // RequiresXrayCore reports whether a profile uses Xray-specific transports or encryption
-// (e.g. XHTTP / SplitHTTP or VLESS post-quantum ML-KEM-768 encryption) not natively supported by sing-box.
+// (e.g. XHTTP / SplitHTTP, VLESS ML-KEM-768, or VALTIS-Aegis XHTTP/CDN gears) not natively supported by sing-box.
 func RequiresXrayCore(p Profile) bool {
+	if strings.EqualFold(p.Protocol, aegis.TypeName) || strings.EqualFold(p.Protocol, aegis.TypeAlias) {
+		if cfg, err := aegis.ParseURI(p.RawURI); err == nil {
+			// Only engage Xray sidecar for real remote endpoints with XHTTP/CDN gears when xray.exe exists.
+			if aegis.UsesXraySidecar(cfg, cfg.ActiveGear) && FindXrayBinary() != "" {
+				return true
+			}
+		}
+		return false
+	}
 	if raw := strings.TrimSpace(p.RawURI); raw != "" {
 		if u, err := url.Parse(raw); err == nil {
 			q := u.Query()
@@ -101,6 +112,17 @@ func BuildXrayConfigJSON(p Profile, socksPort int) ([]byte, error) {
 	raw := strings.TrimSpace(p.RawURI)
 	if raw == "" {
 		return nil, errors.New("xray: profile missing raw URI")
+	}
+	if strings.HasPrefix(strings.ToLower(raw), aegis.URIScheme) || strings.HasPrefix(strings.ToLower(raw), aegis.AliasURIScheme) {
+		cfg, err := aegis.ParseURI(raw)
+		if err != nil {
+			return nil, fmt.Errorf("xray: parse aegis uri: %w", err)
+		}
+		vlessURI, err := aegis.BuildXrayClientURI(cfg, cfg.ActiveGear)
+		if err != nil {
+			return nil, fmt.Errorf("xray: build aegis xhttp uri: %w", err)
+		}
+		raw = vlessURI
 	}
 	u, err := url.Parse(raw)
 	if err != nil {

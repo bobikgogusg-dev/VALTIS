@@ -163,7 +163,7 @@ func TestP2QuickPingerRetriesTransientTimeoutAndDirectTCPReachable(t *testing.T)
 	}
 
 	// Exercise RunProtocolHandshake exported wrapper on loopback listener across protocol families
-	for _, proto := range []string{"vless", "vmess", "trojan", "ss", "hysteria2", "valtis-apex"} {
+	for _, proto := range []string{"vless", "vmess", "trojan", "ss", "hysteria2", "anytls", "valtis-aegis"} {
 		lr := RunProtocolHandshake(context.Background(), TargetSpec{
 			LocationID: "proto-" + proto,
 			Protocol:   proto,
@@ -216,13 +216,13 @@ func TestP2QuickPingerRetriesTransientTimeoutAndDirectTCPReachable(t *testing.T)
 		}
 	}
 
-	// Exercise APEX ladder exhaustion & recovery branches
-	apexFail := probeAPEXLadder(context.Background(), TargetSpec{Protocol: "valtis-apex", Address: "127.0.0.1", Port: port}, 200*time.Millisecond, 42,
+	// Exercise VALTIS-Aegis ladder exhaustion & recovery branches
+	aegisFail := probeAegisLadder(context.Background(), TargetSpec{Protocol: "valtis-aegis", Address: "127.0.0.1", Port: port}, 200*time.Millisecond, 42,
 		func(context.Context, string, TargetSpec, time.Duration, int64) (int, string, error) {
 			return 0, "", errors.New("step blocked")
 		})
-	if apexFail.Success {
-		t.Fatalf("expected apex ladder fail when all tiers fail")
+	if aegisFail.Success {
+		t.Fatalf("expected aegis ladder fail when all gears fail")
 	}
 	if classifyIP(nil) != HostKindWAN {
 		t.Fatalf("nil ip should classify as WAN")

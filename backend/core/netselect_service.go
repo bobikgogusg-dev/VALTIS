@@ -21,15 +21,15 @@ func (s *CoreService) ensureNetSelector() {
 // GetAutoProtocolState detects the active network (Wi-Fi/LTE/5G/Ethernet) and returns the selected protocol.
 func (s *CoreService) GetAutoProtocolState() netselect.SelectionResult {
 	s.ensureNetSelector()
-	ghostOK := true
+	aegisOK := true
 	if s.probeOrch != nil {
 		if active := s.GetActiveProfileID(); active != "" {
-			if pr := s.probeOrch.GetResult(active); pr != nil && pr.ProtocolTested && strings.EqualFold(pr.Protocol, "valtis-ghost") {
-				ghostOK = pr.ProtocolWorking
+			if pr := s.probeOrch.GetResult(active); pr != nil && pr.ProtocolTested && strings.EqualFold(pr.Protocol, "valtis-aegis") {
+				aegisOK = pr.ProtocolWorking
 			}
 		}
 	}
-	return s.netSel.Select(netselect.DetectNetworkType(), ghostOK)
+	return s.netSel.Select(netselect.DetectNetworkType(), aegisOK)
 }
 
 // SetAutoProtocolPolicy updates auto / force-ghost / force-anchor / force-apex policy (enforcing provider lock).

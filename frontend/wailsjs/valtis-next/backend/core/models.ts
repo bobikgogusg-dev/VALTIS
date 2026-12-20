@@ -190,7 +190,7 @@ export class ClientSettings {
     "protocolMode": string;
 
     /**
-     * "valtis-apex" | "valtis-ghost" | "valtis-anchor" | "vless" | "ss" | "hysteria2"
+     * "valtis-aegis" | "vless" | "anytls" | "ss" | "hysteria2"
      */
     "preferredProto": string;
 

@@ -16,17 +16,15 @@ import (
 	"github.com/sagernet/sing-box/adapter/outbound"
 	"github.com/sagernet/sing-box/log"
 
-	"valtis-next/backend/protocols/anchor"
-	"valtis-next/backend/protocols/apex"
-	"valtis-next/backend/protocols/ghost"
+	"valtis-next/backend/protocols/aegis"
 )
 
 var (
-	// BuiltInBases lists the built-in VALTIS protocols that plugin protocols can extend.
-	BuiltInBases = []string{ghost.TypeName, anchor.TypeName, apex.TypeName}
+	// BuiltInBases lists the built-in VALTIS protocol base that provider plugin protocols can extend.
+	BuiltInBases = []string{aegis.TypeName}
 
 	reservedPrefixes = []string{
-		"vltis-ghost://", "vltis-anchor://", "vltis-apex://",
+		"valtis-aegis://", "aegis://", "anytls://",
 		"vless://", "vmess://", "trojan://", "ss://", "hy2://", "hysteria2://",
 		"tuic://", "socks://", "socks5://", "http://", "https://",
 	}
@@ -85,7 +83,7 @@ type Registry struct {
 	specsByPrefix    map[string]CustomProtocolSpec
 }
 
-// New creates a new protocol registry with built-in GHOST/ANCHOR/APEX support.
+// New creates a new protocol registry with unified VALTIS-Aegis base support.
 func New() *Registry {
 	return &Registry{
 		trustedProviders: make(map[string]bool),
@@ -266,7 +264,7 @@ func (r *Registry) ParseURI(rawURI string) (ParsedCustomProfile, error) {
 }
 
 // RegisterWithSingBox registers all active custom plugin protocols onto sing-box's outbound.Registry
-// as real CustomOutbounds delegating to their validated base (GHOST, ANCHOR, or APEX) with overrides applied.
+// as real CustomOutbounds delegating to VALTIS-Aegis with validated overrides applied.
 func (r *Registry) RegisterWithSingBox(obReg *outbound.Registry) {
 	if obReg == nil {
 		return
@@ -280,49 +278,34 @@ func (r *Registry) RegisterWithSingBox(obReg *outbound.Registry) {
 
 	for _, spec := range specs {
 		sp := spec
-		switch sp.Base {
-		case ghost.TypeName:
-			outbound.Register[ghost.Config](obReg, sp.Name, func(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, opts ghost.Config) (adapter.Outbound, error) {
-				applyGhostOverrides(&opts, sp.Overrides)
-				return ghost.NewOutbound(ctx, router, logger, tag, opts)
-			})
-		case anchor.TypeName:
-			outbound.Register[anchor.Config](obReg, sp.Name, func(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, opts anchor.Config) (adapter.Outbound, error) {
-				applyAnchorOverrides(&opts, sp.Overrides)
-				return anchor.NewOutbound(ctx, router, logger, tag, opts)
-			})
-		case apex.TypeName:
-			outbound.Register[apex.Config](obReg, sp.Name, func(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, opts apex.Config) (adapter.Outbound, error) {
-				if sp.Overrides.Seed != 0 && opts.Seed == 0 {
-					opts.Seed = sp.Overrides.Seed
-				}
-				return apex.NewOutbound(ctx, router, logger, tag, opts)
+		if sp.Base == aegis.TypeName {
+			outbound.Register[aegis.Config](obReg, sp.Name, func(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, opts aegis.Config) (adapter.Outbound, error) {
+				applyAegisOverrides(&opts, sp.Overrides)
+				return aegis.NewOutbound(ctx, router, logger, tag, opts)
 			})
 		}
 	}
 }
 
-func applyGhostOverrides(opts *ghost.Config, ov ProtocolOverrides) {
-	if strings.EqualFold(ov.Cipher, "aes-256-gcm") {
-		opts.PreferAESGCM = true
-	} else if strings.EqualFold(ov.Cipher, "chacha20-poly1305") {
-		opts.PreferAESGCM = false
-	}
+func applyAegisOverrides(opts *aegis.Config, ov ProtocolOverrides) {
 	if ov.PaddingBudget != nil {
-		opts.BudgetPadding = *ov.PaddingBudget
+		opts.PaddingBudget = *ov.PaddingBudget
 	}
 	if len(ov.SNIPool) > 0 {
-		opts.SNIDonors = append([]string(nil), ov.SNIPool...)
+		opts.SNIPool = append([]string(nil), ov.SNIPool...)
+		if opts.SNI == "" {
+			opts.SNI = ov.SNIPool[0]
+		}
+	}
+	if ov.UTLS != "" {
+		opts.Fingerprint = strings.ToLower(strings.TrimSpace(ov.UTLS))
+	}
+	if ov.Fragment != "" {
+		opts.TLSFragment.Mode = strings.ToLower(strings.TrimSpace(ov.Fragment))
 	}
 	if ov.MTU >= 576 && ov.MTU <= 1500 {
 		opts.MTU = ov.MTU
 	}
-	if ov.Seed != 0 && opts.Seed == 0 {
-		opts.Seed = ov.Seed
-	}
-}
-
-func applyAnchorOverrides(opts *anchor.Config, ov ProtocolOverrides) {
 	if ov.BatteryMode != nil {
 		opts.BatteryMode = *ov.BatteryMode
 	}
@@ -388,34 +371,28 @@ func buildMergedOutbound(spec CustomProtocolSpec, host string, port int, pub, ps
 		"seed":        seed,
 	}
 	if pub != "" {
-		if spec.Base == ghost.TypeName {
-			ob["public_key"] = pub
-		} else {
-			ob["server_public_key"] = pub
-		}
+		ob["public_key"] = pub
 	}
 	if psk != "" {
 		ob["psk"] = psk
 	}
-	if spec.Base == ghost.TypeName {
-		cipher := "chacha20-poly1305"
-		if spec.Overrides.Cipher != "" {
-			cipher = strings.ToLower(spec.Overrides.Cipher)
-		}
-		ob["prefer_aes_gcm"] = cipher == "aes-256-gcm"
-		pad := 0.10
+	if spec.Base == aegis.TypeName {
+		pad := aegis.DefaultPaddingBudget
 		if spec.Overrides.PaddingBudget != nil {
 			pad = *spec.Overrides.PaddingBudget
 		}
-		ob["budget_padding"] = pad
+		ob["padding_budget"] = pad
+		ob["mode"] = "auto"
 		if len(spec.Overrides.SNIPool) > 0 {
-			ob["sni_donors"] = append([]string(nil), spec.Overrides.SNIPool...)
+			ob["sni_pool"] = append([]string(nil), spec.Overrides.SNIPool...)
+			ob["sni"] = spec.Overrides.SNIPool[0]
 		} else {
-			ob["sni_donors"] = []string{"www.microsoft.com"}
+			ob["sni"] = "www.microsoft.com"
+			ob["sni_pool"] = []string{"www.microsoft.com", "www.apple.com"}
 		}
-	}
-	if spec.Base == apex.TypeName {
-		ob["mode"] = "native"
+		if spec.Overrides.UTLS != "" {
+			ob["fingerprint"] = strings.ToLower(spec.Overrides.UTLS)
+		}
 	}
 	return ob
 }

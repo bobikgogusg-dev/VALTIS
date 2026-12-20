@@ -1,6 +1,6 @@
 # VALTIS 1.1
 
-Open-source Windows VPN client built on **Wails v3 + Go + React/TypeScript** with an embedded **sing-box 1.14** core, bundled **Xray-core** sidecar (XHTTP / ML-KEM-768), native **Wintun TUN** Windows service, deterministic smart routing (`.srs` rule-sets, Multi-Hop, split tunneling), and anti-DPI protocol architecture (`VALTIS-GHOST`, `VALTIS-ANCHOR`, `VALTIS-APEX`, `GenUp`).
+Open-source Windows VPN client built on **Wails v3 + Go + React/TypeScript** with an embedded **sing-box 1.14** core (including native **AnyTLS**), bundled **Xray-core** sidecar (XHTTP / ML-KEM-768), native **Wintun TUN** Windows service, deterministic smart routing (`.srs` rule-sets, Multi-Hop, split tunneling), and the unified wave-adaptive **VALTIS-Aegis** protocol (`valtis-aegis://`, 5 interoperable gears with custom feature pipeline and cross-client export to Happ, v2rayN, Hiddify, V2RayTun, Shadowrocket, Nekobox, and Mihomo).
 
 > **Note:** Desktop-first (Windows primary). **iOS is explicitly excluded.**
 
@@ -21,10 +21,8 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 - [docs/DECISIONS.md](docs/DECISIONS.md) - Architecture Decision Records (ADR log).
 - [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) - Threat matrix (passive DPI, active probing, ML traffic analysis, whitelists).
 - [docs/ROUTING.md](docs/ROUTING.md) - Deterministic routing hierarchy, split DNS, app split-tunneling, and fallback cascade.
-- Protocol wire specifications:
-  - [backend/protocols/ghost/wire-spec.md](backend/protocols/ghost/wire-spec.md)
-  - [backend/protocols/anchor/wire-spec.md](backend/protocols/anchor/wire-spec.md)
-  - [backend/protocols/apex/wire-spec.md](backend/protocols/apex/wire-spec.md)
+- Protocol wire specification:
+  - [backend/protocols/aegis/wire-spec.md](backend/protocols/aegis/wire-spec.md) - Unified wave-adaptive VALTIS-Aegis specification (5 gears, custom features, ML/DPI defense, client interoperability matrix).
 
 ## Prerequisites
 

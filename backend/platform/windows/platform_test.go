@@ -23,7 +23,7 @@ func TestSleepWakeNoFalseKillSwitch(t *testing.T) {
 	k, _ := ecdh.X25519().GenerateKey(rand.New(rand.NewSource(42)))
 	pub := base64.RawURLEncoding.EncodeToString(k.PublicKey().Bytes())
 	psk := base64.RawURLEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
-	uri := "vltis-ghost://" + pub + "@127.0.0.1:443?psk=" + psk + "&seed=42#DE-Test"
+	uri := "valtis-aegis://11111111-2222-3333-4444-555555555555@127.0.0.1:443?pbk=" + pub + "&psk=" + psk + "&seed=42&gear=vision-reality#DE-Test"
 
 	if _, err := coreSvc.StartProfile(uri); err != nil {
 		t.Fatalf("StartProfile failed: %v", err)

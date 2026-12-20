@@ -13,6 +13,7 @@ import (
 	"valtis-next/backend/dnsconfig"
 	"valtis-next/backend/netselect"
 	"valtis-next/backend/packet"
+	"valtis-next/backend/protocols/aegis"
 	"valtis-next/backend/routing"
 	"valtis-next/backend/state"
 	"valtis-next/backend/tunnel"
@@ -61,7 +62,7 @@ func TestUpdateSettingsPreservesAuxiliaryFields(t *testing.T) {
 	// Simulate partial payload from Advanced General tab omitting pointer/auxiliary fields
 	updated := svc.UpdateSettings(ClientSettings{
 		ProtocolMode:   "compat",
-		PreferredProto: "valtis-ghost",
+		PreferredProto: "valtis-aegis",
 		Mode:           "proxy",
 		DNSMode:        "doh",
 		CustomDNS:      "https://1.1.1.1/dns-query",
@@ -245,7 +246,7 @@ func TestFullDiskPersistenceAcrossRestarts(t *testing.T) {
 	}
 
 	// 4. AutoProtocol policy
-	if _, err := svc1.SetAutoProtocolPolicy(string(netselect.PolicyForceAnchor)); err != nil {
+	if _, err := svc1.SetAutoProtocolPolicy(string(netselect.PolicyForceAnyTLS)); err != nil {
 		t.Fatalf("SetAutoProtocolPolicy failed: %v", err)
 	}
 
@@ -269,10 +270,98 @@ func TestFullDiskPersistenceAcrossRestarts(t *testing.T) {
 	if got := svc2.GetAutoSwitchConfig(); got.SwitchMode != autoswitch.ModeSwitch || got.TriggerTimeoutSec != 12 {
 		t.Fatalf("AutoSwitchConfig did not persist across restart: got %+v", got)
 	}
-	if got := svc2.GetAutoProtocolState(); got.Policy != netselect.PolicyForceAnchor {
+	if got := svc2.GetAutoProtocolState(); got.Policy != netselect.PolicyForceAnyTLS {
 		t.Fatalf("AutoProtocolPolicy did not persist across restart: got %+v", got)
 	}
 	if got := svc2.GetRoutingState(); got.ActiveProfile != routing.ProfileGlobal {
 		t.Fatalf("ActiveRoutingProfile did not persist across restart: got %+v", got)
+	}
+}
+
+func TestCoreServiceAegisConfigFeaturesWaveAndPersistence(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), "valtis_aegis_state.json")
+	svc1 := NewCoreService(NewSingBoxEngine(state.NewStateService()))
+	_ = svc1.AttachStorage(storePath)
+
+	cfg := svc1.GetAegisConfig()
+	if cfg.ActiveGear != aegis.GearXHTTPReality || len(cfg.CustomFeatures) < 6 {
+		t.Fatalf("unexpected default Aegis config: %+v", cfg)
+	}
+	cfg.Server = "203.0.113.55"
+	cfg.CDNDomain = "edge.example.org"
+	cfg.BridgeAddress = "198.51.100.99"
+	updated, err := svc1.UpdateAegisConfig(cfg)
+	if err != nil || updated.Server != "203.0.113.55" {
+		t.Fatalf("UpdateAegisConfig failed: %v %+v", err, updated)
+	}
+
+	// Add custom user feature, toggle it, export compat bundle, observe wave, create profile
+	feat := aegis.CustomFeature{
+		ID:       "user-custom-hdr",
+		Name:     "Custom API Header",
+		Category: aegis.FeatureCategoryHeader,
+		Enabled:  true,
+		Params:   map[string]any{"name": "X-Client-Region", "value": "eu-central"},
+	}
+	afterAdd, err := svc1.UpsertAegisFeature(feat)
+	if err != nil || len(afterAdd.CustomFeatures) != len(cfg.CustomFeatures)+1 {
+		t.Fatalf("UpsertAegisFeature failed: %v", err)
+	}
+	if _, err := svc1.ToggleAegisFeature("user-custom-hdr", false); err != nil {
+		t.Fatalf("ToggleAegisFeature failed: %v", err)
+	}
+	if _, err := svc1.ToggleAegisFeature("user-custom-hdr", true); err != nil {
+		t.Fatalf("re-enable ToggleAegisFeature failed: %v", err)
+	}
+
+	bundle, err := svc1.ExportAegisCompatBundle(svc1.GetAegisConfig())
+	if err != nil || len(bundle.AllCompatURIs) < 5 || len(bundle.CompatMatrix) < 5 || bundle.XrayServerJSON == "" || bundle.SingBoxServerJSON == "" {
+		t.Fatalf("ExportAegisCompatBundle incomplete: err=%v links=%d matrix=%d", err, len(bundle.AllCompatURIs), len(bundle.CompatMatrix))
+	}
+
+	// Simulate TSPU 16KB stall wave -> gearbox shifts cleanly
+	dec := svc1.ObserveAegisWave(aegis.TelemetrySample{
+		StalledBytes: 17000,
+		NetworkType:  "lte",
+	})
+	if dec.Wave != aegis.Wave16KBStall || dec.ToGear == "" {
+		t.Fatalf("expected wave shift decision, got %+v", dec)
+	}
+
+	// Create profile into server list
+	profs, err := svc1.CreateAegisProfile(svc1.GetAegisConfig())
+	if err != nil || len(profs) == 0 || profs[0].Protocol != aegis.TypeName {
+		t.Fatalf("CreateAegisProfile failed: err=%v profs=%+v", err, profs)
+	}
+
+	// Verify persistence across app restart
+	svc2 := NewCoreService(NewSingBoxEngine(state.NewStateService()))
+	if err := svc2.AttachStorage(storePath); err != nil {
+		t.Fatalf("svc2 AttachStorage failed: %v", err)
+	}
+	reloaded := svc2.GetAegisConfig()
+	if reloaded.Server != "203.0.113.55" || reloaded.CDNDomain != "edge.example.org" {
+		t.Fatalf("AegisConfig did not persist across restart: %+v", reloaded)
+	}
+	foundFeat := false
+	for _, f := range reloaded.CustomFeatures {
+		if f.ID == "user-custom-hdr" {
+			foundFeat = true
+		}
+	}
+	if !foundFeat {
+		t.Fatal("user-created Aegis CustomFeature did not persist across restart")
+	}
+
+	// Built-in features cannot be deleted, user feature can
+	if _, err := svc2.DeleteAegisFeature("anti-16kb-xhttp-padding"); err == nil {
+		t.Fatal("expected deleting built-in feature to fail")
+	}
+	if _, err := svc2.DeleteAegisFeature("user-custom-hdr"); err != nil {
+		t.Fatalf("DeleteAegisFeature(user-custom-hdr) failed: %v", err)
+	}
+	reset := svc2.ResetAegisDefaults()
+	if reset.Server != "203.0.113.55" || reset.ActiveGear != aegis.GearXHTTPReality {
+		t.Fatalf("ResetAegisDefaults should keep server endpoint and restore defaults: %+v", reset)
 	}
 }

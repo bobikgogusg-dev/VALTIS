@@ -24,9 +24,9 @@ func TestParseSubscriptionAllSchemesAndEdgeCases(t *testing.T) {
 	psk := base64.RawURLEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
 
 	bundle := "# VALTIS test sub\n" +
-		"vltis-ghost://" + pub + "@de.example.com:443?psk=" + psk + "&seed=42&pad=0.12#🇩🇪 Frankfurt\n" +
-		"vltis-anchor://" + pub + "@pl.example.com:443?transport=quic&battery=low&cascade=1#Польша\n" +
-		"vltis-apex://auto@eu.example.com:443?mode=compat&ladder=vless-reality,hysteria2#NL-1\n" +
+		"valtis-aegis://11111111-2222-3333-4444-555555555555@de.example.com:443?pbk=" + pub + "&psk=" + psk + "&seed=42&gear=xhttp-reality#🇩🇪 Frankfurt\n" +
+		"valtis-aegis://11111111-2222-3333-4444-555555555555@pl.example.com:443?pbk=" + pub + "&gear=vision-reality&battery=1#Польша\n" +
+		"anytls://secretpass@nl.example.com:443?sni=www.microsoft.com#NL-1\n" +
 		"vless://11111111-2222-3333-4444-555555555555@us.example.com:443?security=reality&pbk=" + pub + "&fp=random&flow=xtls-rprx-vision-udp443#USA\n" +
 		"ss://" + base64.RawURLEncoding.EncodeToString([]byte("aes-256-gcm:pass123@fi.example.com:8388")) + "#[FI] Fast\n" +
 		"hy2://mypw@fr.example.com:443?sni=fr.example.com&insecure=1#Paris\n"
@@ -54,7 +54,7 @@ func TestParseSubscriptionAllSchemesAndEdgeCases(t *testing.T) {
 	}
 
 	// 3. Base64URL JSON outbound parse
-	jsonSub := `[{"type":"valtis-apex","tag":"UK-JSON","server":"1.2.3.4","server_port":443,"mode":"native"}]`
+	jsonSub := `[{"type":"valtis-aegis","tag":"UK-JSON","server":"198.51.100.4","server_port":443,"mode":"auto"}]`
 	profsJSON, err := ParseSubscription(base64.RawURLEncoding.EncodeToString([]byte(jsonSub)))
 	if err != nil || len(profsJSON) != 1 || profsJSON[0].Country != "GB" {
 		t.Fatalf("JSON outbound parse failed: %+v %v", profsJSON, err)
@@ -66,13 +66,9 @@ func TestParseSubscriptionAllSchemesAndEdgeCases(t *testing.T) {
 		"   ",
 		"!!!not-valid-base64!!!",
 		"ftp://example.com:21",
-		"vltis-ghost://@127.0.0.1:443",
-		"vltis-ghost://" + pub + "@127.0.0.1:443", // missing psk
-		"vltis-ghost://" + pub + "@127.0.0.1:443?psk=" + psk + "&pad=0.9",
-		"vltis-anchor://@127.0.0.1:443",
-		"vltis-anchor://" + pub + "@127.0.0.1:443?transport=udp_bad",
-		"vltis-apex://@:443",
-		"vltis-apex://a@127.0.0.1:443?mode=broken",
+		"valtis-aegis://",
+		"valtis-aegis://@:443",
+		"anytls://@127.0.0.1:443",
 		"vless://@127.0.0.1:443",
 		"vless://uuid@127.0.0.1:443?security=reality", // missing pbk
 		"ss://badbase64!!!",

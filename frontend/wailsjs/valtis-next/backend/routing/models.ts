@@ -90,7 +90,7 @@ export class Decision {
 }
 
 /**
- * FallbackStage defines one hop/transport in the APEX routing fallback ladder.
+ * FallbackStage defines one hop/transport in the VALTIS-Aegis routing fallback ladder.
  */
 export class FallbackStage {
     "name": string;

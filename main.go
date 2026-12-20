@@ -25,7 +25,7 @@ import (
 
 // Build metadata injected via reproducible -ldflags at release time.
 var (
-	version   = "1.1.3"
+	version   = "1.1.4"
 	commit    = "dev"
 	buildDate = ""
 )
@@ -179,7 +179,8 @@ func main() {
 						imported = true
 					}
 				}
-			} else if strings.HasPrefix(lower, "vltis-") || strings.HasPrefix(lower, "vless://") ||
+			} else if strings.HasPrefix(lower, "valtis-aegis://") || strings.HasPrefix(lower, "aegis://") ||
+				strings.HasPrefix(lower, "anytls://") || strings.HasPrefix(lower, "vless://") ||
 				strings.HasPrefix(lower, "vmess://") || strings.HasPrefix(lower, "trojan://") ||
 				strings.HasPrefix(lower, "ss://") || strings.HasPrefix(lower, "hy2://") ||
 				strings.HasPrefix(lower, "hysteria2://") || strings.HasPrefix(lower, "wg://") ||

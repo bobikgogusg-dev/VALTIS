@@ -30,12 +30,12 @@ func (s *spyFirewallBackend) RemoveKillSwitch() error {
 	return s.removeErr
 }
 
-func testGhostURI(t *testing.T) string {
+func testAegisURI(t *testing.T) string {
 	t.Helper()
 	k, _ := ecdh.X25519().GenerateKey(rand.New(rand.NewSource(42)))
 	pub := base64.RawURLEncoding.EncodeToString(k.PublicKey().Bytes())
 	psk := base64.RawURLEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
-	return "vltis-ghost://" + pub + "@127.0.0.1:443?psk=" + psk + "&seed=42#DE-WFP"
+	return "valtis-aegis://11111111-2222-3333-4444-555555555555@127.0.0.1:443?pbk=" + pub + "&psk=" + psk + "&seed=42&gear=vision-reality#DE-WFP"
 }
 
 func TestWFPOrderAddOnConnectDeleteOnDisconnect(t *testing.T) {
@@ -49,7 +49,7 @@ func TestWFPOrderAddOnConnectDeleteOnDisconnect(t *testing.T) {
 	spy := &spyFirewallBackend{}
 	pm := NewPlatformManager(coreSvc, spy)
 
-	if _, err := coreSvc.StartProfile(testGhostURI(t)); err != nil {
+	if _, err := coreSvc.StartProfile(testAegisURI(t)); err != nil {
 		t.Fatalf("StartProfile failed: %v", err)
 	}
 	if !pm.KillSwitch().IsActive() {
@@ -79,7 +79,7 @@ func TestWFPFailClosedWhenFilterInstallFails(t *testing.T) {
 	spy := &spyFirewallBackend{installErr: ErrElevationRequired}
 	pm := NewPlatformManager(coreSvc, spy)
 
-	_, err := coreSvc.StartProfile(testGhostURI(t))
+	_, err := coreSvc.StartProfile(testAegisURI(t))
 	if err == nil {
 		t.Fatal("expected fail-closed error when WFP filter installation fails")
 	}

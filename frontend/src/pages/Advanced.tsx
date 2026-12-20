@@ -61,6 +61,7 @@ import type { Status as SubHealthStatus } from '../../wailsjs/valtis-next/backen
 import type { State as CrashState } from '../../wailsjs/valtis-next/backend/telemetry/models'
 import type { CheckResult as UpdateCheckResult } from '../../wailsjs/valtis-next/backend/update/models'
 import valtisLogoPng from '../assets/branding/valtis-logo.png'
+import { AegisProtocolTab } from '../components/AegisProtocolTab'
 import { AutomationTab } from '../components/AutomationTab'
 import { BackupWebDAVSection } from '../components/BackupWebDAVSection'
 import { useBranding } from '../components/BrandingProvider'
@@ -93,6 +94,7 @@ interface AdvancedPageProps {
 
 type AdvTab =
   | 'security'
+  | 'aegis'
   | 'tunnel'
   | 'keyinfo'
   | 'routing'
@@ -114,14 +116,14 @@ const PING_TYPES = [
   { id: 'tcp', label: 'TCP Handshake (порт 443, по умолчанию)' },
   { id: 'tls', label: 'TLS Handshake (SNI)' },
   { id: 'icmp', label: 'ICMP Echo (требует прав администратора, fallback -> TCP)' },
-  { id: 'protocol', label: 'Custom Protocol (GHOST/ANCHOR/APEX)' },
+  { id: 'protocol', label: 'VALTIS-Aegis (Adaptive Protocol)' },
   { id: 'throughput', label: 'Throughput Probe (100 KB)' },
 ]
 
 const PROBE_LAYERS = [
   { bit: 2, name: 'TCP', desc: 'L1 Handshake (Quick + Full)', adminWarn: false },
   { bit: 4, name: 'TLS', desc: 'L2 SNI Handshake (Full)', adminWarn: false },
-  { bit: 8, name: 'Protocol', desc: 'L3 GHOST / ANCHOR / APEX / VLESS (Full)', adminWarn: false },
+  { bit: 8, name: 'Protocol', desc: 'L3 VALTIS-Aegis / AnyTLS / VLESS (Full)', adminWarn: false },
   { bit: 1, name: 'ICMP', desc: 'L4 Echo (опционально)', adminWarn: true },
 ]
 
@@ -130,6 +132,7 @@ const SIDEBAR_GROUPS: { group: string; items: { id: AdvTab; label: string; icon:
     group: 'Основное',
     items: [
       { id: 'security', label: 'Безопасность', icon: Shield },
+      { id: 'aegis', label: 'VALTIS-Aegis', icon: Cpu },
       { id: 'tunnel', label: 'Туннель', icon: Network },
       { id: 'keyinfo', label: 'Ключ и локации', icon: KeyRound },
       { id: 'routing', label: 'Маршруты', icon: Route },
@@ -198,7 +201,7 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab }) => {
 
   // Core protocol & system preferences
   const [protocolMode, setProtocolMode] = useState(settings?.protocolMode || 'native')
-  const [preferredProto, setPreferredProto] = useState(settings?.preferredProto || 'valtis-apex')
+  const [preferredProto, setPreferredProto] = useState(settings?.preferredProto || 'valtis-aegis')
   const [killSwitch, setKillSwitch] = useState(settings?.killSwitch ?? true)
   const [batteryMode, setBatteryMode] = useState(settings?.batteryMode ?? false)
   const [closeToTray, setCloseToTray] = useState(settings?.closeToTray ?? true)
@@ -464,6 +467,7 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab }) => {
             />
           )}
 
+          {tab === 'aegis' && <AegisProtocolTab />}
           {tab === 'tunnel' && <TunnelTab />}
           {tab === 'keyinfo' && <SubscriptionLocationsTab />}
           {tab === 'routing' && <RoutingTab />}
@@ -863,7 +867,7 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab }) => {
                   </label>
                   <label className="space-y-1">
                     <span className="flex items-center justify-between text-[11px] text-[#8A8A8A]">
-                      <span>GHOST Fragmentation</span>
+                      <span>TLS ClientHello Fragmentation</span>
                       {isLocked('fragmentation') && <Lock className="w-3 h-3 text-[#F59E0B]" strokeWidth={1.5} />}
                     </span>
                     <select
@@ -1093,7 +1097,7 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab }) => {
                       ))}
                     </div>
                   ) : (
-                    <div className="text-[#5A5A5A]">Встроенные протоколы: GHOST, ANCHOR, APEX, GenUp, VLESS, VMess, Trojan, SS, HY2.</div>
+                    <div className="text-[#5A5A5A]">Встроенные протоколы: VALTIS-Aegis, AnyTLS, VLESS, VMess, Trojan, SS, HY2, WireGuard.</div>
                   )}
                 </div>
               </div>
@@ -1135,8 +1139,8 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab }) => {
                       onChange={(e) => setProtocolMode(e.target.value)}
                       className="w-full px-2.5 py-1.5 rounded-md bg-[#0A0A0A] border border-[#262626] text-[#EDEDED]"
                     >
-                      <option value="native">Native (GHOST / ANCHOR / APEX)</option>
-                      <option value="compat">Compat (VLESS / SS / HY2)</option>
+                      <option value="native">Native (VALTIS-Aegis)</option>
+                      <option value="compat">Compat (VLESS / AnyTLS / SS / HY2)</option>
                     </select>
                   </label>
                   <label className="space-y-1">
@@ -1146,11 +1150,9 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab }) => {
                       onChange={(e) => setPreferredProto(e.target.value)}
                       className="w-full px-2.5 py-1.5 rounded-md bg-[#0A0A0A] border border-[#262626] text-[#EDEDED]"
                     >
-                      <option value="valtis-apex">VALTIS-APEX</option>
-                      <option value="valtis-genup">VALTIS-GENUP</option>
-                      <option value="valtis-ghost">VALTIS-GHOST</option>
-                      <option value="valtis-anchor">VALTIS-ANCHOR</option>
-                      <option value="vless">VLESS + Reality</option>
+                      <option value="valtis-aegis">VALTIS-Aegis (5 передач)</option>
+                      <option value="vless">VLESS + Reality / XHTTP</option>
+                      <option value="anytls">AnyTLS</option>
                       <option value="shadowsocks">Shadowsocks</option>
                       <option value="hysteria2">Hysteria2</option>
                     </select>
@@ -1198,7 +1200,7 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab }) => {
 
                 <div className="px-4 py-3 flex items-center justify-between gap-4">
                   <div>
-                    <div className="text-[#F8FAFC] font-medium">Battery Mode (ANCHOR 0% shaping)</div>
+                    <div className="text-[#F8FAFC] font-medium">Battery Mode (VALTIS-Aegis 0% shaping)</div>
                     <div className="text-[11px] text-[#94A3B8]">Минимизирует расход батареи и трафика</div>
                   </div>
                   <ToggleSwitch checked={batteryMode} onChange={setBatteryMode} ariaLabel="Battery Mode" />
@@ -1276,7 +1278,7 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab }) => {
 
                 <div className="px-4 py-3 space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="text-[#EDEDED] font-medium">Server Pool &amp; APEX Failover ({poolNodes.length})</span>
+                    <span className="text-[#EDEDED] font-medium">Server Pool &amp; Aegis Failover ({poolNodes.length})</span>
                     <button
                       type="button"
                       onClick={() => void RefreshServerPoolHealth().then(setPoolNodes)}

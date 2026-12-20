@@ -20,7 +20,7 @@ func TestPrivacyFirstCrashReportingScrubbingAndOptIn(t *testing.T) {
 server=eu-node.example.com ipv6=2001:db8::1 user=C:\Projects\VALTIS\main.go:42
 url=https://secret.sub.ru/token/abc`
 
-	rec := rep.RecordLocalCrash("valtis-ghost/1.0", dirtyStack)
+	rec := rep.RecordLocalCrash("valtis-aegis/1.1", dirtyStack)
 
 	// Verify ZERO PII leaked into scrubbed crash report
 	for _, forbidden := range []string{
@@ -38,7 +38,7 @@ url=https://secret.sub.ru/token/abc`
 	}
 
 	preview, err := rep.PreviewJSON()
-	if err != nil || !strings.Contains(preview, "valtis-ghost/1.0") {
+	if err != nil || !strings.Contains(preview, "valtis-aegis/1.1") {
 		t.Fatalf("PreviewJSON failed: %q err=%v", preview, err)
 	}
 

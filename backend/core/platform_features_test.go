@@ -58,7 +58,7 @@ func TestProviderAcmeSimulationCustomProtocolHotReloadAndPing(t *testing.T) {
 		SubscriptionURL:  "https://provider.acme.example/sub/{uuid}",
 		PingEndpoint:     ln.Addr().String(),
 		AllowedPingTypes: []string{ping.TypeTCP, ping.TypeTLS, ping.TypeProtocol},
-		AllowedProtocols: []string{"valtis-ghost", "valtis-anchor", "acme-stealth-v1"},
+		AllowedProtocols: []string{"valtis-aegis", "anytls", "acme-stealth-v1"},
 		LockedSettings: map[string]any{
 			"mtu":            1420,
 			"padding_budget": 0.12,
@@ -67,7 +67,7 @@ func TestProviderAcmeSimulationCustomProtocolHotReloadAndPing(t *testing.T) {
 			{
 				Name:      "acme-stealth-v1",
 				URIPrefix: "acme-vpn://",
-				Base:      "valtis-ghost",
+				Base:      "valtis-aegis",
 				Overrides: registry.ProtocolOverrides{
 					Cipher:        "aes-256-gcm",
 					KEX:           "x25519",

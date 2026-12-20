@@ -21,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	"valtis-next/backend/protocols/ghost"
+	"valtis-next/backend/protocols/aegis"
 )
 
 func startTestTLSServer(t *testing.T) (string, int, func()) {
@@ -67,7 +67,7 @@ func startTestTLSServer(t *testing.T) (string, int, func()) {
 	return h, port, func() { _ = ln.Close() }
 }
 
-func startTestGHOSTServer(t *testing.T, psk []byte) (string, int, func()) {
+func startTestAegisServer(t *testing.T, psk []byte) (string, int, func()) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -81,13 +81,13 @@ func startTestGHOSTServer(t *testing.T, psk []byte) (string, int, func()) {
 			}
 			go func(conn net.Conn) {
 				defer conn.Close()
-				var buf [64]byte
+				var buf [128]byte
 				n, err := conn.Read(buf[:])
-				if err != nil || n < 48 {
+				if err != nil || n < 112 {
 					return
 				}
-				if _, ok := ghost.ParseClientHello(buf[:n], psk, "www.microsoft.com", time.Now().Unix()); ok {
-					_, _ = conn.Write([]byte("GHOST-ACK-OK"))
+				if _, ok := aegis.VerifyClientHello(buf[:n], psk, "www.microsoft.com", time.Now().Unix()); ok {
+					_, _ = conn.Write([]byte("AEGIS-ACK-OK"))
 				}
 			}(c)
 		}
@@ -97,18 +97,18 @@ func startTestGHOSTServer(t *testing.T, psk []byte) (string, int, func()) {
 	return h, port, func() { _ = ln.Close() }
 }
 
-func TestProbeIntegrationLocalTCPTLSGhostDataAndDeadEndpoint(t *testing.T) {
+func TestProbeIntegrationLocalTCPTLSAegisDataAndDeadEndpoint(t *testing.T) {
 	// 1. Local TLS server -> TCP + TLS layers PASS
 	tlsHost, tlsPort, stopTLS := startTestTLSServer(t)
 	defer stopTLS()
 
-	// 2. Local GHOST server validating real ClientHello token -> Protocol layer PASS
+	// 2. Local VALTIS-Aegis server validating real ClientHello token -> Protocol layer PASS
 	pskRaw := []byte("0123456789abcdef0123456789abcdef")
 	pskB64 := base64.RawURLEncoding.EncodeToString(pskRaw)
 	k, _ := ecdh.X25519().GenerateKey(mrand.New(mrand.NewSource(42)))
 	pubB64 := base64.RawURLEncoding.EncodeToString(k.PublicKey().Bytes())
-	ghostHost, ghostPort, stopGhost := startTestGHOSTServer(t, pskRaw)
-	defer stopGhost()
+	aegisHost, aegisPort, stopAegis := startTestAegisServer(t, pskRaw)
+	defer stopAegis()
 
 	// 3. Local 100 KB Data probe server
 	dataPayload := make([]byte, 128*1024)
@@ -141,22 +141,22 @@ func TestProbeIntegrationLocalTCPTLSGhostDataAndDeadEndpoint(t *testing.T) {
 			tlsRes.Layers[0].Success, tlsRes.Layers[0].Skipped, tlsRes.Layers[0].ErrorCode, tlsRes.Layers[0].ErrorMsg)
 	}
 
-	// B) Real GHOST handshake probe against local GHOST token server -> GREEN!
-	cfgGhost := cfg
-	cfgGhost.LayersMask = LayerBitICMP | LayerBitTCP | LayerBitProtocol | LayerBitData
-	orchGhost := NewOrchestrator(cfgGhost)
-	ghostRes := orchGhost.ProbeLocation(context.Background(), TargetSpec{
-		LocationID: "int-ghost",
-		Protocol:   "valtis-ghost",
-		Address:    ghostHost,
-		Port:       ghostPort,
+	// B) Real VALTIS-Aegis handshake probe against local token server -> GREEN!
+	cfgAegis := cfg
+	cfgAegis.LayersMask = LayerBitICMP | LayerBitTCP | LayerBitProtocol | LayerBitData
+	orchAegis := NewOrchestrator(cfgAegis)
+	aegisRes := orchAegis.ProbeLocation(context.Background(), TargetSpec{
+		LocationID: "int-aegis",
+		Protocol:   "valtis-aegis",
+		Address:    aegisHost,
+		Port:       aegisPort,
 		SNI:        "www.microsoft.com",
 		PublicKey:  pubB64,
 		PSK:        pskB64,
 		DataURL:    dataSrv.URL,
 	}, true)
-	if !ghostRes.ProtocolWorking || ghostRes.Health != HealthGreen || ghostRes.ProtocolDetail != "GHOST token OK" {
-		t.Fatalf("local GHOST integration failed: %+v", ghostRes)
+	if !aegisRes.ProtocolWorking || aegisRes.Health != HealthGreen || aegisRes.ProtocolDetail != "VALTIS-Aegis OK" {
+		t.Fatalf("local VALTIS-Aegis integration failed: %+v", aegisRes)
 	}
 
 	// C) Dead endpoint (closed ephemeral port) -> ALL non-skipped layers FAIL, Health=RED!
@@ -167,7 +167,7 @@ func TestProbeIntegrationLocalTCPTLSGhostDataAndDeadEndpoint(t *testing.T) {
 
 	deadRes := orch.ProbeLocation(context.Background(), TargetSpec{
 		LocationID: "int-dead",
-		Protocol:   "valtis-ghost",
+		Protocol:   "valtis-aegis",
 		Address:    "127.0.0.1",
 		Port:       deadPort,
 		SNI:        "www.microsoft.com",

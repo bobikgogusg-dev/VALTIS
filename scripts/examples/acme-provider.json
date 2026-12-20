@@ -24,8 +24,8 @@
     "throughput"
   ],
   "allowed_protocols": [
-    "valtis-ghost",
-    "valtis-anchor",
+    "valtis-aegis",
+    "anytls",
     "acme-stealth-v1"
   ],
   "locked_settings": {
@@ -62,7 +62,7 @@
     {
       "name": "acme-stealth-v1",
       "uri_prefix": "acme-vpn://",
-      "base": "valtis-ghost",
+      "base": "valtis-aegis",
       "overrides": {
         "cipher": "aes-256-gcm",
         "kex": "x25519",
@@ -74,7 +74,7 @@
         "fragment": "stealth",
         "uTLS": "chrome"
       },
-      "notes": "AcmeVPN proprietary AES-256-GCM GHOST stealth configuration"
+      "notes": "AcmeVPN proprietary AES-256-GCM VALTIS-Aegis stealth configuration"
     }
   ],
   "update_channel": "https://provider.acme.example/updates/manifest.json"

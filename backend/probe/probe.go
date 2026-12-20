@@ -36,7 +36,7 @@ type ProbeResult struct {
 	JitterMs         int           `json:"jitterMs,omitempty"`
 	RawProbes        []int         `json:"rawProbes,omitempty"`
 	LatencyLayer     LayerName     `json:"latencyLayer"`            // Explicit layer that produced LatencyMs (never ambiguous!)
-	MethodLabel      string        `json:"methodLabel,omitempty"`   // Human-readable probe method label (e.g. "URLTest via VLESS", "GHOST handshake")
+	MethodLabel      string        `json:"methodLabel,omitempty"`   // Human-readable probe method label (e.g. "URLTest via VLESS", "VALTIS-Aegis adaptive")
 	EndpointLabel    string        `json:"endpointLabel,omitempty"` // Winning probe endpoint: "cloudflare" | "gstatic" | "trace" | "ipify" | "provider"
 	OutboundUsed     string        `json:"outboundUsed,omitempty"`  // Outbound tag exercised during probe (never "direct")
 	TUNActive        bool          `json:"tunActive,omitempty"`     // True if an external TUN adapter (e.g. happ-xray) was active
@@ -74,7 +74,7 @@ type Orchestrator struct {
 	mu          sync.Mutex
 	settings    Settings
 	hooks       LayerRunnerHooks
-	apexStepFn  APEXStepProbeFunc
+	aegisStepFn AegisStepProbeFunc
 	trackers    map[string]*locationTracker
 	nowFn       func() time.Time
 }
@@ -129,11 +129,11 @@ func (o *Orchestrator) SetHooks(h LayerRunnerHooks) {
 	o.hooks = h
 }
 
-// SetAPEXStepProbe injects a deterministic APEX ladder stepper for testing.
-func (o *Orchestrator) SetAPEXStepProbe(fn APEXStepProbeFunc) {
+// SetAegisStepProbe injects a deterministic VALTIS-Aegis gear stepper for testing.
+func (o *Orchestrator) SetAegisStepProbe(fn AegisStepProbeFunc) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.apexStepFn = fn
+	o.aegisStepFn = fn
 }
 
 // InvalidateAll clears all cached probe trackers (called on network change).
@@ -182,7 +182,7 @@ func (o *Orchestrator) ProbeLocation(ctx context.Context, target TargetSpec, byp
 	now := o.nowFn()
 	cfg := o.settings
 	hooks := o.hooks
-	apexFn := o.apexStepFn
+	aegisFn := o.aegisStepFn
 
 	tr, ok := o.trackers[target.LocationID]
 	if !ok {
@@ -230,9 +230,9 @@ func (o *Orchestrator) ProbeLocation(ctx context.Context, target TargetSpec, byp
 		layers = append(layers, tlsRes)
 	}
 
-	// Layer 4: Protocol handshake (GHOST token / ANCHOR Noise_NK / APEX 5-step ladder / custom / compat)
+	// Layer 4: Protocol handshake (VALTIS-Aegis adaptive 5-gear ladder / AnyTLS / custom / compat)
 	if cfg.HasLayer(LayerBitProtocol) {
-		protoRes = runProtocolLayerWithHook(ctx, target, timeout, cfg.Seed, hooks.ProtoRun, apexFn)
+		protoRes = runProtocolLayerWithHook(ctx, target, timeout, cfg.Seed, hooks.ProtoRun, aegisFn)
 		hasProto = true
 		layers = append(layers, protoRes)
 	}
@@ -402,10 +402,10 @@ func runProtocolLayerWithHook(
 	timeout time.Duration,
 	seed int64,
 	protoHook func(context.Context, TargetSpec, time.Duration, int64) LayerResult,
-	apexFn APEXStepProbeFunc,
+	aegisFn AegisStepProbeFunc,
 ) LayerResult {
-	if strings.EqualFold(target.Protocol, "valtis-apex") && apexFn != nil {
-		return probeAPEXLadder(ctx, target, timeout, seed, apexFn)
+	if (strings.EqualFold(target.Protocol, "valtis-aegis") || strings.EqualFold(target.Protocol, "aegis")) && aegisFn != nil {
+		return probeAegisLadder(ctx, target, timeout, seed, aegisFn)
 	}
 	if protoHook == nil {
 		protoHook = runProtocolHandshakeLayer

@@ -157,16 +157,16 @@ func TestStartProfileAutoResolvesBothBusyMixedPorts(t *testing.T) {
 	}
 }
 
-func TestQuickPingGhostUsesHandshakeNotBareTCP(t *testing.T) {
-	// 1. Mock GHOST responder: reads ClientHello wire bytes, sleeps 6ms, replies with protocol ack bytes
-	ghostLn, err := net.Listen("tcp", "127.0.0.1:0")
+func TestQuickPingAegisUsesHandshakeNotBareTCP(t *testing.T) {
+	// 1. Mock VALTIS-Aegis responder: reads ClientHello wire bytes, sleeps 6ms, replies with protocol ack bytes
+	aegisLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ghostLn.Close()
+	defer aegisLn.Close()
 	go func() {
 		for {
-			c, err := ghostLn.Accept()
+			c, err := aegisLn.Accept()
 			if err != nil {
 				return
 			}
@@ -177,7 +177,7 @@ func TestQuickPingGhostUsesHandshakeNotBareTCP(t *testing.T) {
 				n, rerr := conn.Read(buf)
 				if rerr == nil && n > 0 {
 					time.Sleep(6 * time.Millisecond)
-					_, _ = conn.Write([]byte("GHOST-ACK-OK-0123456789"))
+					_, _ = conn.Write([]byte("AEGIS-ACK-OK-0123456789"))
 				}
 			}(c)
 		}
@@ -199,25 +199,25 @@ func TestQuickPingGhostUsesHandshakeNotBareTCP(t *testing.T) {
 		}
 	}()
 
-	ghostPort := ghostLn.Addr().(*net.TCPAddr).Port
+	aegisPort := aegisLn.Addr().(*net.TCPAddr).Port
 	barePort := bareLn.Addr().(*net.TCPAddr).Port
 
 	profs := []Profile{
 		{
-			ID:       "ghost-ok",
-			Name:     "GHOST Valid",
-			Protocol: "valtis-ghost",
+			ID:       "aegis-ok",
+			Name:     "VALTIS-Aegis Valid",
+			Protocol: "valtis-aegis",
 			Address:  "127.0.0.1",
-			Port:     ghostPort,
-			Outbound: map[string]any{"type": "valtis-ghost", "server": "127.0.0.1", "server_port": ghostPort},
+			Port:     aegisPort,
+			Outbound: map[string]any{"type": "valtis-aegis", "server": "127.0.0.1", "server_port": aegisPort},
 		},
 		{
-			ID:       "ghost-bare-tcp",
-			Name:     "GHOST Bare TCP Fake",
-			Protocol: "valtis-ghost",
+			ID:       "aegis-bare-tcp",
+			Name:     "VALTIS-Aegis Bare TCP Fake",
+			Protocol: "valtis-aegis",
 			Address:  "127.0.0.1",
 			Port:     barePort,
-			Outbound: map[string]any{"type": "valtis-ghost", "server": "127.0.0.1", "server_port": barePort},
+			Outbound: map[string]any{"type": "valtis-aegis", "server": "127.0.0.1", "server_port": barePort},
 		},
 	}
 
@@ -232,17 +232,17 @@ func TestQuickPingGhostUsesHandshakeNotBareTCP(t *testing.T) {
 		got[qr.LocationID] = qr
 	})
 
-	okRes := got["ghost-ok"]
-	if okRes.Status != probe.QuickStatusOK || okRes.Method != probe.LayerProtocol || okRes.MethodLabel != "GHOST handshake" {
-		t.Fatalf("expected GHOST handshake OK, got %+v", okRes)
+	okRes := got["aegis-ok"]
+	if okRes.Status != probe.QuickStatusOK || okRes.Method != probe.LayerProtocol || okRes.MethodLabel != "VALTIS-Aegis adaptive" {
+		t.Fatalf("expected VALTIS-Aegis adaptive OK, got %+v", okRes)
 	}
 	if len(okRes.RawProbes) != 3 || okRes.LatencyMs < 1 {
 		t.Fatalf("expected 3 raw probes and positive median latency, got %+v", okRes)
 	}
 
-	bareRes := got["ghost-bare-tcp"]
+	bareRes := got["aegis-bare-tcp"]
 	if bareRes.Status == probe.QuickStatusOK || bareRes.LatencyMs >= 0 {
-		t.Fatalf("bare TCP port without GHOST ack MUST fail (never 0ms/OK), got %+v", bareRes)
+		t.Fatalf("bare TCP port without Aegis ack MUST fail (never 0ms/OK), got %+v", bareRes)
 	}
 }
 

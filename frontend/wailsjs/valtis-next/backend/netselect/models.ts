@@ -31,22 +31,28 @@ export enum Policy {
     $zero = "",
 
     PolicyAuto = "auto",
-    PolicyForceGhost = "force-ghost",
-    PolicyForceAnchor = "force-anchor",
-    PolicyForceApex = "force-apex",
+    PolicyForceXHTTP = "force-xhttp",
+    PolicyForceVision = "force-vision",
+    PolicyForceAnyTLS = "force-anytls",
+    PolicyForceBridge = "force-bridge",
 };
 
 /**
- * SelectionResult describes the chosen protocol and why it was selected.
+ * SelectionResult describes the chosen VALTIS-Aegis gear and why it was selected.
  */
 export class SelectionResult {
     "policy": Policy;
     "networkType": NetworkType;
 
     /**
-     * valtis-ghost | valtis-anchor | valtis-apex
+     * valtis-aegis
      */
     "selectedProtocol": string;
+
+    /**
+     * xhttp-reality | vision-reality | anytls-pad | xhttp-cdn | ru-bridge
+     */
+    "selectedGear": string;
     "reason": string;
     "locked"?: boolean;
 
@@ -60,6 +66,9 @@ export class SelectionResult {
         }
         if (!("selectedProtocol" in $$source)) {
             this["selectedProtocol"] = "";
+        }
+        if (!("selectedGear" in $$source)) {
+            this["selectedGear"] = "";
         }
         if (!("reason" in $$source)) {
             this["reason"] = "";

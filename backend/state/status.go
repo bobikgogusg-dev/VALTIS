@@ -54,7 +54,7 @@ func NewStateService() *StateService {
 	return &StateService{
 		status: Status{
 			State:         StateIdle,
-			Protocol:      "valtis-apex",
+			Protocol:      "valtis-aegis",
 			ActiveProfile: "",
 			Mode:          "tun",
 			Version:       "0.1.0-next",

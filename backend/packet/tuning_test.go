@@ -88,17 +88,14 @@ func TestPacketTuningDangerWarningsAndApplyToOutbound(t *testing.T) {
 		t.Fatalf("expected 2 danger warnings for MTU<1000 and padding>20%%, got %v", warns)
 	}
 
-	// Round-trip into GHOST, ANCHOR, APEX, and VLESS outbounds (strict sing-box JSON schema safe)
-	ghostOut := risky.ApplyToOutbound(map[string]any{"type": "valtis-ghost", "server": "1.2.3.4"})
-	if ghostOut["mtu"] != 800 || ghostOut["budget_padding"] != 0.15 {
-		t.Fatalf("unexpected GHOST outbound tuning: %+v", ghostOut)
+	// Round-trip into VALTIS-Aegis and VLESS outbounds (strict sing-box JSON schema safe)
+	aegisOut := risky.ApplyToOutbound(map[string]any{"type": "valtis-aegis", "server": "1.2.3.4"})
+	if aegisOut["mtu"] != 800 || aegisOut["padding_budget"] != 0.15 || aegisOut["fingerprint"] != "chrome" {
+		t.Fatalf("unexpected VALTIS-Aegis outbound tuning: %+v", aegisOut)
 	}
 	if risky.EffectiveTCPMSS() != 760 {
 		t.Fatalf("expected auto EffectiveTCPMSS=760, got %d", risky.EffectiveTCPMSS())
 	}
-
-	_ = risky.ApplyToOutbound(map[string]any{"type": "valtis-anchor"})
-	_ = risky.ApplyToOutbound(map[string]any{"type": "valtis-apex"})
 
 	vlessOut := risky.ApplyToOutbound(map[string]any{
 		"type": "vless",

@@ -1,11 +1,9 @@
 import type { Profile } from '../../wailsjs/valtis-next/backend/core/models'
 
 const CANONICAL_NAMES: Record<string, string> = {
-  'valtis-genup': 'VALTIS-GENUP',
-  genup: 'VALTIS-GENUP',
-  'valtis-ghost': 'VALTIS-GHOST',
-  'valtis-anchor': 'VALTIS-ANCHOR',
-  'valtis-apex': 'VALTIS-APEX',
+  'valtis-aegis': 'VALTIS-Aegis',
+  aegis: 'VALTIS-Aegis',
+  anytls: 'AnyTLS',
   vless: 'VLESS',
   vmess: 'VMess',
   trojan: 'Trojan',
@@ -31,7 +29,7 @@ function queryParamFromRawURI(rawUri: string | undefined, key: string): string {
 }
 
 export function formatProtocolLabel(p: Profile | null | undefined): string {
-  if (!p) return 'VALTIS-APEX'
+  if (!p) return 'VALTIS-Aegis'
   const protoKey = (p.protocol || '').toLowerCase()
   const base = CANONICAL_NAMES[protoKey] || p.protocol.toUpperCase()
 

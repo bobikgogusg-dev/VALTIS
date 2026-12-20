@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"valtis-next/backend/ping"
-	"valtis-next/backend/protocols/apex"
+	"valtis-next/backend/protocols/aegis"
 )
 
 // ErrNoHealthyServer is returned when every server in the pool is currently unreachable.
@@ -37,7 +37,7 @@ type Node struct {
 type ProbeFunc func(node Node) (latencyMs float64, ok bool)
 
 // Pool manages server health checks, lowest-latency + highest-success-rate selection,
-// session-resumption failover, and APEX controller integration.
+// session-resumption failover, and VALTIS-Aegis gearbox integration.
 type Pool struct {
 	mu      sync.RWMutex
 	nodes   []Node
@@ -188,23 +188,23 @@ func (p *Pool) Failover(failedID, sessionTicket string) (Node, error) {
 	return p.nodes[idx], nil
 }
 
-// SelectForAPEX integrates Pool health selection with the APEX adaptive meta-controller:
-// when APEX reaches StateSwitchWait after failure quorum + dwell, it switches to the next healthy pool server.
-func (p *Pool) SelectForAPEX(ctrl *apex.Controller, currentID string, sample apex.DPIProfileSample) (Node, apex.SwitchDecision, error) {
-	if ctrl == nil {
+// SelectForAegis integrates Pool health selection with the VALTIS-Aegis adaptive gearbox:
+// when Aegis enters StateShifting after detecting a TSPU/GFW wave, it fails over to the next healthy pool server.
+func (p *Pool) SelectForAegis(gb *aegis.Gearbox, currentID string, sample aegis.TelemetrySample) (Node, aegis.ShiftDecision, error) {
+	if gb == nil {
 		n, err := p.SelectBest()
-		return n, apex.SwitchDecision{}, err
+		return n, aegis.ShiftDecision{}, err
 	}
-	if ctrl.State() == apex.StateSwitchWait {
-		dec := ctrl.CompleteDwell(true)
+	if gb.State() == aegis.StateShifting {
+		dec := gb.CommitShift(true, sample.NetworkType)
 		if dec.Switched {
-			n, err := p.Failover(currentID, "apex-resume-"+dec.ToTier)
+			n, err := p.Failover(currentID, "aegis-resume-"+string(dec.ToGear))
 			return n, dec, err
 		}
 		n, err := p.SelectBest()
 		return n, dec, err
 	}
-	dec := ctrl.ObserveTelemetry(sample)
+	dec := gb.Observe(sample)
 	p.mu.RLock()
 	for _, n := range p.nodes {
 		if n.ID == currentID && n.Healthy {

@@ -7,9 +7,7 @@ import (
 	"math/rand"
 	"testing"
 
-	"valtis-next/backend/protocols/anchor"
-	"valtis-next/backend/protocols/apex"
-	"valtis-next/backend/protocols/ghost"
+	"valtis-next/backend/protocols/aegis"
 )
 
 func genKey(r *rand.Rand) *ecdh.PrivateKey {
@@ -21,24 +19,24 @@ func genKey(r *rand.Rand) *ecdh.PrivateKey {
 	return k
 }
 
-func TestAllProtocolsDeterministicSeed42(t *testing.T) {
-	// GHOST determinism x2
-	ghostRun := func() []byte {
+func TestAegisDeterministicSeed42(t *testing.T) {
+	// 1. VALTIS-Aegis wire handshake + 20 shaped frames determinism x2
+	wireRun := func() []byte {
 		r := rand.New(rand.NewSource(42))
 		sStatic, sEph := genKey(r), genKey(r)
 		psk := []byte("0123456789abcdef0123456789abcdef")
-		h, hw, err := ghost.BuildClientHello(r, psk, "www.microsoft.com", 1700000000)
+		h, hw, err := aegis.BuildClientHello(r, psk, "www.microsoft.com", 1700000000)
 		if err != nil {
 			t.Fatal(err)
 		}
-		cs, err := ghost.NewClientSession(h.ClientPriv, sStatic.PublicKey().Bytes(), sEph.PublicKey().Bytes(), psk, 42, 0.10, 1380, false)
+		cs, err := aegis.NewClientSession(h.ClientPriv, sStatic.PublicKey().Bytes(), sEph.PublicKey().Bytes(), psk, 42, 0.12, 1380, false)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var out bytes.Buffer
 		out.Write(hw)
 		for i := 0; i < 20; i++ {
-			w, err := cs.SealFrame(ghost.FrameData, uint16(i+1), []byte("determinism-payload"))
+			w, err := cs.SealFrame(aegis.FrameData, uint16(i+1), []byte("determinism-payload"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -46,56 +44,31 @@ func TestAllProtocolsDeterministicSeed42(t *testing.T) {
 		}
 		return out.Bytes()
 	}
-	if !bytes.Equal(ghostRun(), ghostRun()) {
-		t.Fatal("GHOST determinism diff non-empty for seed=42")
+	if !bytes.Equal(wireRun(), wireRun()) {
+		t.Fatal("VALTIS-Aegis wire determinism diff non-empty for seed=42")
 	}
 
-	// ANCHOR determinism x2
-	anchorRun := func() []byte {
-		r := rand.New(rand.NewSource(42))
-		sStatic := genKey(r)
-		hs, m1, err := anchor.BuildClientMsg1(r, 42, sStatic.PublicKey().Bytes(), 1700000000, false)
+	// 2. VALTIS-Aegis adaptive wave gearbox determinism x2
+	gearboxRun := func() string {
+		cfg := aegis.DefaultConfig()
+		cfg.Server = "198.51.100.10"
+		cfg.ActiveGear = aegis.GearVisionReality
+		cfg.Seed = 42
+		gb, err := aegis.NewGearbox(cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
-		m2, _, err := anchor.RespondServerMsg2(r, sStatic, m1, 1700000000, [8]byte{1, 2, 3, 4, 5, 6, 7, 8})
-		if err != nil {
-			t.Fatal(err)
-		}
-		cs, err := anchor.FinishClientHandshake(hs, m2, 42, 0.06, false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var out bytes.Buffer
-		out.Write(m1)
-		out.Write(m2)
-		for i := 0; i < 20; i++ {
-			w, err := cs.SealFrame(anchor.FrameData, []byte("determinism-payload"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			out.Write(w)
-		}
-		return out.Bytes()
-	}
-	if !bytes.Equal(anchorRun(), anchorRun()) {
-		t.Fatal("ANCHOR determinism diff non-empty for seed=42")
-	}
-
-	// APEX determinism x2
-	apexRun := func() string {
-		ctrl, _ := apex.NewController(apex.Config{Mode: apex.ModeNative, Seed: 42})
-		ctrl.Start(true)
+		gb.Start(true)
 		var buf bytes.Buffer
-		for i := 0; i < 3; i++ {
-			d := ctrl.ObserveTelemetry(apex.DPIProfileSample{UDPSilentDrop: true, TCPRstObserved: true})
-			fmt.Fprintf(&buf, "%s|%s|%v|%x\n", d.State, d.ToTier, d.Dwell, d.ProbeWire)
-		}
-		sw := ctrl.CompleteDwell(true)
-		fmt.Fprintf(&buf, "final:%s->%s:%v\n", sw.FromTier, sw.ToTier, sw.Switched)
+		d1 := gb.Observe(aegis.TelemetrySample{NetworkType: "wifi", StalledBytes: 16384})
+		fmt.Fprintf(&buf, "%s|%s|%s|%v|%x\n", d1.State, d1.Wave, d1.ToGear, d1.Dwell, d1.ProbeNonce)
+		c1 := gb.CommitShift(true, "wifi")
+		fmt.Fprintf(&buf, "commit:%s->%s:%v\n", c1.FromGear, c1.ToGear, c1.Switched)
+		d2 := gb.Observe(aegis.TelemetrySample{NetworkType: "wifi", TLSHandshakeReset: true})
+		fmt.Fprintf(&buf, "%s|%s|%s|%s|%v|%x\n", d2.State, d2.Wave, d2.ToGear, d2.SNIDonor, d2.Dwell, d2.ProbeNonce)
 		return buf.String()
 	}
-	if apexRun() != apexRun() {
-		t.Fatal("APEX determinism diff non-empty for seed=42")
+	if gearboxRun() != gearboxRun() {
+		t.Fatal("VALTIS-Aegis gearbox determinism diff non-empty for seed=42")
 	}
 }

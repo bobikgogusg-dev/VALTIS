@@ -166,11 +166,6 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
   const isConnected = connState === 'CONNECTED'
   const isConnecting = connState === 'CONNECTING' || connState === 'RECONNECTING' || busy
   const activeError = error || serverError || metrics?.lastError || ''
-  const isGhostError = Boolean(activeError && /ghost/i.test(activeError))
-  const anchorFallback = useMemo(
-    () => profiles.find((p) => p.protocol === 'valtis-anchor'),
-    [profiles],
-  )
 
   const handleToggle = async () => {
     if (isConnected) {
@@ -312,15 +307,6 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
                 {activeProfile && (
                   <TactileButton variant="accent" size="xs" onClick={() => void handleToggle()}>
                     Повторить
-                  </TactileButton>
-                )}
-                {isGhostError && anchorFallback && (
-                  <TactileButton
-                    variant="secondary"
-                    size="xs"
-                    onClick={() => void handleConnectSpecific(anchorFallback.id)}
-                  >
-                    Попробовать ANCHOR
                   </TactileButton>
                 )}
               </div>

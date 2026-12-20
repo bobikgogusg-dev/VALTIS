@@ -113,12 +113,12 @@ func TestICMPSkippedNeverZeroInMedianOrLatency(t *testing.T) {
 
 	orch := NewOrchestrator(DefaultSettings())
 	res := orch.RecordFullLayers(
-		TargetSpec{LocationID: "icmp-skip", Name: "Warsaw-1", Protocol: "valtis-ghost", Address: "198.51.100.10", Port: 443},
+		TargetSpec{LocationID: "icmp-skip", Name: "Warsaw-1", Protocol: "valtis-aegis", Address: "198.51.100.10", Port: 443},
 		[]LayerResult{
 			icmpRes,
 			{Layer: LayerTCP, Success: true, LatencyMs: 55},
 			{Layer: LayerTLS, Success: true, LatencyMs: 62},
-			{Layer: LayerProtocol, Success: true, LatencyMs: 68, Detail: "GHOST token OK"},
+			{Layer: LayerProtocol, Success: true, LatencyMs: 68, Detail: "VALTIS-Aegis OK"},
 		},
 	)
 	if res.LatencyMs != 68 || res.LatencyLayer != LayerProtocol {
@@ -127,7 +127,7 @@ func TestICMPSkippedNeverZeroInMedianOrLatency(t *testing.T) {
 
 	// Even if only skipped ICMP is present, LatencyMs must remain -1 (never 0)
 	resOnlyICMP := orch.RecordFullLayers(
-		TargetSpec{LocationID: "icmp-only-skip", Protocol: "valtis-ghost", Address: "198.51.100.10", Port: 443},
+		TargetSpec{LocationID: "icmp-only-skip", Protocol: "valtis-aegis", Address: "198.51.100.10", Port: 443},
 		[]LayerResult{icmpRes},
 	)
 	if resOnlyICMP.LatencyMs != -1 {

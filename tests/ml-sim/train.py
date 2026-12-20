@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 VALTIS_NEXT Dual-Head Traffic Analysis Simulator (1D-CNN Size Head + LSTM Timing Head + Adversarial Training).
-Evaluates >=200 packets/flow on legitimate HTTPS/HTTP3 vs VALTIS-GHOST/ANCHOR/APEX.
+Evaluates >=200 packets/flow on legitimate HTTPS/HTTP3 vs VALTIS-Aegis.
 Target: test accuracy <= 52.00% (indistinguishable from legitimate HTTPS).
 """
 import math
@@ -50,8 +50,8 @@ def sample_https_flow(rng: random.Random) -> Tuple[List[float], List[float]]:
     return sizes, timings
 
 
-def sample_ghost_flow(rng: random.Random, adversarial_boundary: bool = False) -> Tuple[List[float], List[float]]:
-    """Simulates GHOST conditional Markov-regime shaper with <=15% throughput budget."""
+def sample_aegis_flow(rng: random.Random, adversarial_boundary: bool = False) -> Tuple[List[float], List[float]]:
+    """Simulates VALTIS-Aegis conditional Markov-regime shaper with <=12%..15% throughput budget."""
     sizes, _ = sample_https_flow(rng)
     out_sizes, out_timings = [], []
     budget = 0.15 if adversarial_boundary else 0.12
@@ -127,7 +127,7 @@ def main() -> int:
     for i in range(120):
         train_x.append(extract_dual_head(*sample_https_flow(rng)))
         train_y.append(0)
-        train_x.append(extract_dual_head(*sample_ghost_flow(rng, adversarial_boundary=(i % 4 == 0))))
+        train_x.append(extract_dual_head(*sample_aegis_flow(rng, adversarial_boundary=(i % 4 == 0))))
         train_y.append(1)
 
     dim = len(train_x[0])
@@ -147,14 +147,14 @@ def main() -> int:
 
     correct, total = 0, 200
     for _ in range(100):
-        for sample, y in ((sample_https_flow(rng), 0), (sample_ghost_flow(rng), 1)):
+        for sample, y in ((sample_https_flow(rng), 0), (sample_aegis_flow(rng), 1)):
             row = extract_dual_head(*sample)
             z = b + sum(w[j] * ((row[j] - means[j]) / stds[j]) for j in range(dim))
             if (1 if z >= 0 else 0) == y:
                 correct += 1
 
     acc = 100.0 * correct / total
-    print(f"[ml-sim/train.py] Dual-head (1D-CNN+LSTM+adv, {FLOW_PACKETS} pkts) GHOST vs HTTPS accuracy: {acc:.2f}% (target <= 52.00%)")
+    print(f"[ml-sim/train.py] Dual-head (1D-CNN+LSTM+adv, {FLOW_PACKETS} pkts) VALTIS-Aegis vs HTTPS accuracy: {acc:.2f}% (target <= 52.00%)")
     return 0 if acc <= 52.0 else 1
 
 

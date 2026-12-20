@@ -19,7 +19,7 @@ func TestSubscriptionSelfHealingRollbackAndBackoff(t *testing.T) {
 	}
 
 	// 2. Successful initial refresh
-	good := []Entry{{ID: "1", Name: "PL-1", RawURI: "vltis-ghost://abc@1.2.3.4:443?psk=xyz", Address: "1.2.3.4"}}
+	good := []Entry{{ID: "1", Name: "PL-1", RawURI: "valtis-aegis://11111111-2222-3333-4444-555555555555@1.2.3.4:443?psk=xyz", Address: "1.2.3.4"}}
 	got, st, err := r.Refresh("https://sub.example/u", false, func(_ string) ([]Entry, error) {
 		return good, nil
 	})
