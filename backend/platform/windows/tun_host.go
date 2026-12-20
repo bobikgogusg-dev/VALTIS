@@ -3,6 +3,7 @@ package winplatform
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -97,8 +98,28 @@ func (h *SingBoxTUNHost) StartTUN(rawJSON []byte) (string, error) {
 		cancel()
 		return "", fmt.Errorf("tun-host parse config: %w", err)
 	}
-	// Run purely in-memory inside LocalSystem service (zero bbolt cache.db locks or %TEMP% AV blocks).
+	// Hardened LocalSystem sandbox:
+	// 1. Disable Experimental (no bbolt cache.db or Clash API)
+	// 2. Disable file logging (prevents arbitrary file write as NT AUTHORITY\SYSTEM via log.output!)
+	// 3. Reject unauthenticated 0.0.0.0 listeners injected over IPC
 	opts.Experimental = nil
+	opts.Log = &option.LogOptions{Disabled: true}
+	var rawDoc map[string]any
+	if json.Unmarshal(rawJSON, &rawDoc) == nil {
+		if inbs, ok := rawDoc["inbounds"].([]any); ok {
+			for _, item := range inbs {
+				m, _ := item.(map[string]any)
+				listen, _ := m["listen"].(string)
+				if listen == "0.0.0.0" || listen == "::" {
+					users, _ := m["users"].([]any)
+					if len(users) == 0 {
+						cancel()
+						return "", errors.New("tun-host security: rejected unauthenticated 0.0.0.0 inbound")
+					}
+				}
+			}
+		}
+	}
 
 	inst, err := box.New(box.Options{
 		Context: runCtx,

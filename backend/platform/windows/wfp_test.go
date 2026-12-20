@@ -208,26 +208,27 @@ func TestWFPFilterAssemblyAndRollback(t *testing.T) {
 		},
 	}
 
-	// Full install: 4 loopback + 6 local DNS + 1 VPN server V4 + 2 TUN LUID + 2 block V4/V6 = 15 filters
+	// Full install: 4 loopback + 1 VPN server V4 + 2 TUN LUID + 2 block V4/V6 = 9 filters
+	// (RFC1918 local-router DNS permits are intentionally omitted to block plaintext LAN DNS leaks).
 	if err := w.InstallKillSwitch("198.51.100.10", "valtis-tun0"); err != nil {
 		t.Fatalf("InstallKillSwitch failed: %v", err)
 	}
-	if !subAdded || len(added) != 15 || w.ActiveFilterCount() != 15 {
-		t.Fatalf("expected sublayer + 15 WFP filters, got sub=%v count=%d active=%d", subAdded, len(added), w.ActiveFilterCount())
+	if !subAdded || len(added) != 9 || w.ActiveFilterCount() != 9 {
+		t.Fatalf("expected sublayer + 9 WFP filters, got sub=%v count=%d active=%d", subAdded, len(added), w.ActiveFilterCount())
 	}
-	// Re-install with IPv6 endpoint triggers clean replacement (15 filters: V6 endpoint instead of V4)
+	// Re-install with IPv6 endpoint triggers clean replacement (9 filters: V6 endpoint instead of V4)
 	if err := w.InstallKillSwitch("2001:db8::1", "valtis-tun0"); err != nil {
 		t.Fatalf("re-InstallKillSwitch (IPv6) failed: %v", err)
 	}
 	if err := w.RemoveKillSwitch(); err != nil {
 		t.Fatalf("RemoveKillSwitch failed: %v", err)
 	}
-	if !subDeleted || !closed || len(deleted) != 30 {
-		t.Fatalf("expected clean delete of all 30 filters + sublayer + engine close, got del=%d subDel=%v closed=%v", len(deleted), subDeleted, closed)
+	if !subDeleted || !closed || len(deleted) != 18 {
+		t.Fatalf("expected clean delete of all 18 filters + sublayer + engine close, got del=%d subDel=%v closed=%v", len(deleted), subDeleted, closed)
 	}
 
-	// Test every partial filter rollback (1..15)
-	for fIdx := 1; fIdx <= 15; fIdx++ {
+	// Test every partial filter rollback (1..9)
+	for fIdx := 1; fIdx <= 9; fIdx++ {
 		added = nil
 		deleted = nil
 		closed = false
@@ -239,16 +240,16 @@ func TestWFPFilterAssemblyAndRollback(t *testing.T) {
 			t.Fatalf("filter %d rollback mismatch: got del=%d want=%d closed=%v", fIdx, len(deleted), fIdx-1, closed)
 		}
 	}
-	// Also test IPv6 server filter failure rollback (filter #11 on IPv6 endpoint)
+	// Also test IPv6 server filter failure rollback (filter #5 on IPv6 endpoint)
 	added = nil
 	deleted = nil
 	closed = false
-	failOnFilter = 11
+	failOnFilter = 5
 	if err := w.InstallKillSwitch("2001:db8::2", "valtis-tun0"); err == nil {
 		t.Fatal("expected error when IPv6 server filter fails")
 	}
-	if !closed || len(deleted) != 10 {
-		t.Fatalf("IPv6 rollback mismatch: got del=%d want=10 closed=%v", len(deleted), closed)
+	if !closed || len(deleted) != 4 {
+		t.Fatalf("IPv6 rollback mismatch: got del=%d want=4 closed=%v", len(deleted), closed)
 	}
 
 	failOnFilter = 0

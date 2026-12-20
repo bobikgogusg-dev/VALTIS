@@ -59,6 +59,7 @@ type SingBoxEngine struct {
 	lastSampleAt time.Time
 	remoteTUN    RemoteTUNRunner
 	remoteActive bool
+	reloading    bool
 	xraySidecar  *XraySidecar
 	lastCfg      RuntimeConfig
 	startedAt    time.Time
@@ -200,11 +201,14 @@ func (e *SingBoxEngine) Start(cfg RuntimeConfig) error {
 		}
 		launchedXray = sc
 		cfg.XrayBypassHost = cfg.Profile.Address
+		cfg.XrayBinaryPath = sc.BinaryPath()
 		cfg.Profile.Outbound = map[string]any{
 			"type":        "socks",
 			"tag":         "proxy",
 			"server":      "127.0.0.1",
 			"server_port": sc.Port(),
+			"username":    sc.Username(),
+			"password":    sc.Password(),
 		}
 		e.appendLogLocked("INFO", fmt.Sprintf("Xray-core dual-core sidecar active on 127.0.0.1:%d (XHTTP/ML-KEM-768 -> sing-box %s)", sc.Port(), cfg.Mode))
 	}
@@ -355,6 +359,20 @@ func (e *SingBoxEngine) Start(cfg RuntimeConfig) error {
 	return nil
 }
 
+// BeginReload marks an in-flight atomic reload/gear-shift so WFP Kill Switch filters stay armed (zero IP leak window).
+func (e *SingBoxEngine) BeginReload() {
+	e.mu.Lock()
+	e.reloading = true
+	e.mu.Unlock()
+}
+
+// EndReload clears the reload guard after restart completes (caller stops cleanly on failure).
+func (e *SingBoxEngine) EndReload() {
+	e.mu.Lock()
+	e.reloading = false
+	e.mu.Unlock()
+}
+
 // Stop shuts down the active sing-box instance cleanly and notifies platform hooks.
 func (e *SingBoxEngine) Stop() error {
 	e.mu.Lock()
@@ -395,8 +413,11 @@ func (e *SingBoxEngine) stopLocked() {
 	e.lastDnBytes = 0
 	e.appendLogLocked("INFO", "sing-box core stopped")
 
-	for _, h := range e.hooks {
-		_ = h(state.StateIdle, e.lastCfg)
+	// During atomic hot-reload / autopilot gear shift, keep WFP Kill Switch armed (never drop firewall to StateIdle!).
+	if !e.reloading {
+		for _, h := range e.hooks {
+			_ = h(state.StateIdle, e.lastCfg)
+		}
 	}
 }
 

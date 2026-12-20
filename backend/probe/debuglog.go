@@ -14,7 +14,7 @@ var (
 	debugLogMu    sync.Mutex
 	debugLogRing  []string
 	debugLogPath  = filepath.Join(os.TempDir(), "valtis-probe.log")
-	debugLogToDir = true
+	debugLogToDir = false // Hardened: in-memory ring buffer only by default (never dump VPS IPs to %TEMP%)
 )
 
 // DebugLogPath returns the file path where probe diagnostics are appended (%TEMP%/valtis-probe.log).

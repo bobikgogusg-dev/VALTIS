@@ -66,11 +66,12 @@ func SignManifest(priv ed25519.PrivateKey, m *Manifest) error {
 	return nil
 }
 
-// VerifyManifest validates the Ed25519 signature of m against pinnedPubKey (or m.PublicKey if empty).
+// VerifyManifest validates the Ed25519 signature of m strictly against pinnedPubKey
+// (NEVER accepts untrusted self-signed m.PublicKey when pinnedPubKey is empty!).
 func VerifyManifest(m Manifest, pinnedPubKey string) error {
 	pubStr := strings.TrimSpace(pinnedPubKey)
 	if pubStr == "" {
-		pubStr = strings.TrimSpace(m.PublicKey)
+		return ErrInvalidManifestSignature
 	}
 	pubBytes, err := base64.StdEncoding.DecodeString(pubStr)
 	if err != nil || len(pubBytes) != ed25519.PublicKeySize {

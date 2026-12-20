@@ -19,13 +19,15 @@ var (
 	reUUID      = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 	reSecretKV  = regexp.MustCompile(`(?i)("?(?:password|psk|private_key|privateKey|secret|token|uuid|pbk|sid)"?\s*[:=]\s*"?)([^",\s&}]+)`)
 	reURIAuth   = regexp.MustCompile(`(?i)(vless|vmess|trojan|ss|hy2|hysteria2|anytls|valtis-aegis|aegis)://([^@\s]+)@`)
+	reSubURL    = regexp.MustCompile(`(?i)https?://[^\s"'<>]+/(?:sub|key|link|api)/[^\s"'<>]+`)
 )
 
-// ScrubSecrets strips UUIDs, passwords, PSKs, private keys, tokens, and URI credentials from logs/snapshots.
+// ScrubSecrets strips UUIDs, passwords, PSKs, private keys, subscription token URLs, and URI credentials from logs/snapshots.
 func ScrubSecrets(in string) string {
 	s := reUUID.ReplaceAllString(in, "<REDACTED_UUID>")
 	s = reSecretKV.ReplaceAllString(s, `${1}<REDACTED>`)
 	s = reURIAuth.ReplaceAllString(s, `${1}://<REDACTED>@`)
+	s = reSubURL.ReplaceAllString(s, "<REDACTED_SUB_URL>")
 	return s
 }
 

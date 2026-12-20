@@ -59,8 +59,20 @@ func (s *CoreService) PreviewProfileFullSingBoxJSON(profileID string) (string, e
 	}
 	s.ensureDNSManager()
 	dnsCopy := s.dnsMgr.Config()
-	effEng, effProf, chainOb, _ := s.resolveProfileRoutingAndChain(*chosen)
+	effEng, effProf, chainOb, _, chainErr := s.resolveProfileRoutingAndChain(*chosen)
+	if chainErr != nil {
+		return "", chainErr
+	}
 	toggles := s.effectiveServiceToggles()
+	blockWebRTC := settings.BlockWebRTCSTUN == nil || *settings.BlockWebRTCSTUN
+	blockIPv6 := true
+	if s.leakGuard != nil {
+		blockIPv6 = s.leakGuard.Policy().BlockUntunneledIPv6
+	}
+	allowLAN := false
+	if s.tunnelEng != nil {
+		allowLAN = s.tunnelEng.Config().AllowLAN
+	}
 	raw, err := BuildSingBoxJSON(RuntimeConfig{
 		Profile:              *chosen,
 		Mode:                 settings.Mode,
@@ -78,6 +90,9 @@ func (s *CoreService) PreviewProfileFullSingBoxJSON(profileID string) (string, e
 		SRSCacheDir:          s.srsCacheDir(),
 		ServiceToggles:       &toggles,
 		ActiveRoutingProfile: effProf,
+		BlockWebRTCSTUN:      blockWebRTC,
+		BlockIPv6:            blockIPv6,
+		AllowLAN:             allowLAN,
 	})
 	if err != nil {
 		return "", err

@@ -54,8 +54,9 @@ func ExportCompatBundle(rawCfg Config) (CompatExportBundle, error) {
 	xhttpExtra := buildXHTTPExtra(cfg, headers)
 	xhttpURI := buildVLESSXHTTPURI(cfg, cfg.Server, cfg.ServerPort, "reality", cfg.SNI, cfg.XHTTPPath, cfg.XHTTPHost, xhttpExtra, baseName+" · XHTTP Anti-16KB")
 
-	// Gear 2: VLESS + REALITY + XTLS-Vision (universal standard -> works in EVERY popular client)
-	visionURI := buildVLESSVisionURI(cfg, cfg.Server, cfg.ServerPort, cfg.SNI, baseName+" · Vision Direct")
+	// Gear 2: VLESS + REALITY + XTLS-Vision (dedicated Vision SNI for 1:1 Nginx :443 SNI parity)
+	visionSNI := pickVisionSNI(cfg)
+	visionURI := buildVLESSVisionURI(cfg, cfg.Server, cfg.ServerPort, visionSNI, baseName+" · Vision Direct")
 
 	// Gear 3: AnyTLS (standard anytls:// URI -> Hiddify / Nekobox / Mihomo / sing-box)
 	anytlsURI := buildAnyTLSURI(cfg, baseName+" · AnyTLS Stealth")
@@ -67,6 +68,9 @@ func ExportCompatBundle(rawCfg Config) (CompatExportBundle, error) {
 		AnyTLSURI:        anytlsURI,
 		AllCompatURIs:    []string{xhttpURI, visionURI, anytlsURI},
 		CompatMatrix:     BuildCompatMatrix(),
+	}
+	if cfg.BridgeOnly && cfg.BridgeAddress != "" {
+		bundle.AllCompatURIs = nil
 	}
 
 	// Gear 4: CDN XHTTP over TLS 1.3 (universal standard -> hides VPS IP completely)
@@ -87,12 +91,9 @@ func ExportCompatBundle(rawCfg Config) (CompatExportBundle, error) {
 		bundle.AllCompatURIs = append(bundle.AllCompatURIs, bundle.CDNURI)
 	}
 
-	// Gear 5: RU Whitelist Bridge -> transparent relay to EU Exit (standard VLESS URI -> works in ALL clients!)
+	// Gear 5: RU Whitelist Bridge -> transparent relay to EU Exit (standard VLESS URI using RU-whitelisted SNI!)
 	if cfg.BridgeAddress != "" {
-		bridgeSNI := cfg.BridgeSNI
-		if bridgeSNI == "" {
-			bridgeSNI = cfg.SNI
-		}
+		bridgeSNI := cfg.EffectiveBridgeSNI()
 		bundle.BridgeURI = buildVLESSVisionURI(cfg, cfg.BridgeAddress, cfg.BridgePort, bridgeSNI, baseName+" · RU-Bridge")
 		bundle.AllCompatURIs = append(bundle.AllCompatURIs, bundle.BridgeURI)
 	}
@@ -151,19 +152,23 @@ func BuildCompatMatrix() []ClientCompatRow {
 
 func buildXHTTPExtra(cfg Config, headers map[string]string) map[string]any {
 	extra := map[string]any{
-		"xPaddingBytes":    cfg.XPaddingBytes,
-		"xPaddingObfsMode": cfg.XPaddingObfsMode,
-		"noGRPCHeader":     false,
+		"xPaddingBytes":     cfg.XPaddingBytes,
+		"xPaddingObfsMode":  cfg.XPaddingObfsMode,
+		"xPaddingPlacement": "queryInHeader",
+		"xPaddingHeader":    "Referer",
+		"xPaddingKey":       "x_pad",
+		"xPaddingMethod":    "tokenish",
+		"noGRPCHeader":      true,
 	}
 	if len(headers) > 0 {
 		extra["headers"] = headers
 	}
 	if cfg.XMux.Enabled {
 		xmux := map[string]any{}
+		// Xray-core enforces maxConcurrency and maxConnections are mutually exclusive.
 		if cfg.XMux.MaxConcurrency != "" {
 			xmux["maxConcurrency"] = cfg.XMux.MaxConcurrency
-		}
-		if cfg.XMux.MaxConnections > 0 {
+		} else if cfg.XMux.MaxConnections > 0 {
 			xmux["maxConnections"] = cfg.XMux.MaxConnections
 		}
 		if cfg.XMux.CMaxReuseTimes != "" {
@@ -175,7 +180,7 @@ func buildXHTTPExtra(cfg Config, headers map[string]string) map[string]any {
 		if cfg.XMux.HMaxReusableSecs != "" {
 			xmux["hMaxReusableSecs"] = cfg.XMux.HMaxReusableSecs
 		}
-		xmux["hKeepAlivePeriod"] = 0
+		xmux["hKeepAlivePeriod"] = -1 // -1 explicitly disables idle H2/H3 keep-alive pings in Xray-core
 		extra["xmux"] = xmux
 	}
 	if cfg.DownloadSplit.Enabled && cfg.DownloadSplit.Address != "" {
@@ -289,27 +294,38 @@ func buildAnyTLSURI(cfg Config, label string) string {
 		pass = cfg.UUID
 	}
 	q := url.Values{}
-	q.Set("sni", cfg.SNI)
+	q.Set("sni", cfg.EffectiveAnyTLSSNI())
 	q.Set("fp", cfg.Fingerprint)
 	return fmt.Sprintf("anytls://%s@%s:%d?%s#%s", url.QueryEscape(pass), cfg.Server, cfg.AnyTLSPort, q.Encode(), url.PathEscape(label))
 }
 
-// BuildXrayServerConfigJSON generates a ready-to-deploy Xray-core server config hosting Gear 1 (XHTTP+REALITY+ML-KEM)
-// and Gear 2 (VLESS+Vision+REALITY) with active-probing fallback to the legitimate SNI donor.
+func pickVisionSNI(cfg Config) string {
+	for _, s := range cfg.SNIPool {
+		if t := strings.TrimSpace(s); t != "" && t != strings.TrimSpace(cfg.SNI) {
+			return t
+		}
+	}
+	return firstNonEmpty(cfg.SNI, "www.apple.com")
+}
+
+// BuildXrayServerConfigJSON generates a ready-to-deploy Xray-core server config with strict 1:1 SNI==target parity,
+// maxTimeDiff replay protection, xver=1 PROXY protocol, and separated server decryption env placeholder.
 func BuildXrayServerConfigJSON(cfg Config) string {
+	xhttpSNI := firstNonEmpty(cfg.SNI, "www.microsoft.com")
+	visionSNI := pickVisionSNI(cfg)
 	doc := map[string]any{
 		"log": map[string]any{"loglevel": "warning"},
 		"inbounds": []map[string]any{
 			{
 				"tag":      "aegis-xhttp-reality-in",
-				"listen":   "0.0.0.0",
-				"port":     cfg.ServerPort,
+				"listen":   "127.0.0.1",
+				"port":     10443,
 				"protocol": "vless",
 				"settings": map[string]any{
 					"clients": []map[string]any{
 						{"id": cfg.UUID},
 					},
-					"decryption": firstNonEmpty(cfg.PostQuantumKey, "none"),
+					"decryption": "${VALTIS_MLKEM_DECRYPTION}",
 				},
 				"streamSettings": map[string]any{
 					"network":  "xhttp",
@@ -319,12 +335,16 @@ func BuildXrayServerConfigJSON(cfg Config) string {
 						"mode":             cfg.XHTTPMode,
 						"xPaddingBytes":    cfg.XPaddingBytes,
 						"xPaddingObfsMode": cfg.XPaddingObfsMode,
+						"noGRPCHeader":     true,
 					},
 					"realitySettings": map[string]any{
-						"target":      cfg.SNI + ":443",
-						"serverNames": cfg.SNIPool,
-						"privateKey":  "${VALTIS_REALITY_PRIVATE_KEY}",
-						"shortIds":    []string{firstNonEmpty(cfg.ShortID, "${VALTIS_SHORT_ID}")},
+						"target":       xhttpSNI + ":443",
+						"xver":         1,
+						"maxTimeDiff":  60000,
+						"minClientVer": "25.8.0",
+						"serverNames":  []string{xhttpSNI},
+						"privateKey":   "${VALTIS_REALITY_PRIVATE_KEY}",
+						"shortIds":     []string{firstNonEmpty(cfg.ShortID, "${VALTIS_SHORT_ID}")},
 					},
 				},
 			},
@@ -343,10 +363,13 @@ func BuildXrayServerConfigJSON(cfg Config) string {
 					"network":  "tcp",
 					"security": "reality",
 					"realitySettings": map[string]any{
-						"target":      cfg.SNI + ":443",
-						"serverNames": cfg.SNIPool,
-						"privateKey":  "${VALTIS_REALITY_PRIVATE_KEY}",
-						"shortIds":    []string{firstNonEmpty(cfg.ShortID, "${VALTIS_SHORT_ID}")},
+						"target":       visionSNI + ":443",
+						"xver":         1,
+						"maxTimeDiff":  60000,
+						"minClientVer": "25.8.0",
+						"serverNames":  []string{visionSNI},
+						"privateKey":   "${VALTIS_REALITY_PRIVATE_KEY}",
+						"shortIds":     []string{firstNonEmpty(cfg.ShortID, "${VALTIS_SHORT_ID}")},
 					},
 				},
 			},
@@ -360,25 +383,24 @@ func BuildXrayServerConfigJSON(cfg Config) string {
 	return string(raw)
 }
 
-// BuildSingBoxServerConfigJSON generates a ready-to-deploy sing-box 1.14 server config hosting Gear 3 (AnyTLS with padding_scheme)
-// and Gear 2 (VLESS+Vision+REALITY).
+// BuildSingBoxServerConfigJSON generates a hardened sing-box 1.14 server config (loopback-only AnyTLS + 1:1 Vision SNI).
 func BuildSingBoxServerConfigJSON(cfg Config) string {
 	pass := firstNonEmpty(cfg.AnyTLSPassword, cfg.UUID)
+	visionSNI := pickVisionSNI(cfg)
+	anytlsSNI := cfg.EffectiveAnyTLSSNI()
 	doc := map[string]any{
 		"log": map[string]any{"level": "info", "timestamp": true},
 		"inbounds": []map[string]any{
 			{
-				"type":        "anytls",
-				"tag":         "aegis-anytls-in",
-				"listen":      "::",
-				"listen_port": cfg.AnyTLSPort,
-				"users": []map[string]any{
-					{"name": "valtis-aegis", "password": pass},
-				},
+				"type":           "anytls",
+				"tag":            "aegis-anytls-in",
+				"listen":         "127.0.0.1",
+				"listen_port":    8444,
+				"users":          []map[string]any{{"name": "valtis-aegis", "password": pass}},
 				"padding_scheme": cfg.PaddingScheme,
 				"tls": map[string]any{
 					"enabled":          true,
-					"server_name":      cfg.SNI,
+					"server_name":      anytlsSNI,
 					"certificate_path": "/etc/valtis/fullchain.pem",
 					"key_path":         "/etc/valtis/privkey.pem",
 				},
@@ -393,11 +415,11 @@ func BuildSingBoxServerConfigJSON(cfg Config) string {
 				},
 				"tls": map[string]any{
 					"enabled":     true,
-					"server_name": cfg.SNI,
+					"server_name": visionSNI,
 					"reality": map[string]any{
 						"enabled": true,
 						"handshake": map[string]any{
-							"server":      cfg.SNI,
+							"server":      visionSNI,
 							"server_port": 443,
 						},
 						"private_key": "${VALTIS_REALITY_PRIVATE_KEY}",
@@ -414,38 +436,31 @@ func BuildSingBoxServerConfigJSON(cfg Config) string {
 	return string(raw)
 }
 
-// BuildSinglePort443NginxConfig generates a zero-TLS-termination Nginx stream config (ssl_preread)
-// that multiplexes all VALTIS-Aegis gears (XHTTP+REALITY, Vision+REALITY, AnyTLS, XHTTP+TLS)
-// behind ONE public TCP port 443 without touching TLS handshakes or REALITY cryptography.
+// BuildSinglePort443NginxConfig generates a zero-TLS-termination Nginx stream config (ssl_preread + proxy_protocol)
+// with strict 1:1 SNI-to-target parity across all gears on ONE public port 443.
 func BuildSinglePort443NginxConfig(cfg Config) string {
 	primarySNI := firstNonEmpty(cfg.SNI, "www.microsoft.com")
-	visionSNI := "www.apple.com"
-	for _, s := range cfg.SNIPool {
-		if s != "" && s != primarySNI {
-			visionSNI = s
-			break
-		}
-	}
-	anytlsSNI := "anytls.example.com"
-	cdnSNI := firstNonEmpty(cfg.CDNDomain, "cdn.example.com")
-	return fmt.Sprintf(`# VALTIS-Aegis Single-Port 443 L4 SNI Multiplexer (zero TLS termination)
-# Place in /etc/nginx/nginx.conf (stream block) or include from /etc/nginx/stream.d/valtis-aegis.conf
+	visionSNI := pickVisionSNI(cfg)
+	anytlsSNI := firstNonEmpty(cfg.AnyTLSSNI, "${VALTIS_ANYTLS_DOMAIN}")
+	cdnSNI := firstNonEmpty(cfg.CDNDomain, "${VALTIS_CDN_DOMAIN}")
+	return fmt.Sprintf(`# VALTIS-Aegis Single-Port 443 L4 SNI Multiplexer (strict 1:1 SNI parity + PROXY protocol)
 stream {
     map $ssl_preread_server_name $valtis_aegis_upstream {
-        %s     127.0.0.1:10443; # Gear 1: Xray XHTTP + REALITY + ML-KEM-768
-        %s     127.0.0.1:8443;  # Gear 2: sing-box VLESS + REALITY + Vision
-        %s     127.0.0.1:8444;  # Gear 3: sing-box AnyTLS + padding_scheme
+        %s     127.0.0.1:10443; # Gear 1: Xray XHTTP + REALITY (1:1 SNI match, xver=1)
+        %s     127.0.0.1:8443;  # Gear 2: VLESS + REALITY + Vision (1:1 SNI match)
+        %s     127.0.0.1:8444;  # Gear 3: sing-box AnyTLS (loopback only, matches fullchain.pem)
         %s     127.0.0.1:10446; # Gear 4: Xray XHTTP + TLS 1.3 (CDN/Web)
-        default 127.0.0.1:10443; # Active probers transparently spliced to real SNI donor by REALITY
+        default 127.0.0.1:10447; # Local genuine HTTPS decoy site (zero SNI mismatch oracle!)
     }
 
     server {
         listen 443 reuseport;
         listen [::]:443 reuseport;
         ssl_preread on;
+        proxy_protocol on;
         proxy_pass $valtis_aegis_upstream;
         proxy_connect_timeout 5s;
-        proxy_timeout 600s;
+        proxy_timeout 300s;
     }
 }
 `, primarySNI, visionSNI, anytlsSNI, cdnSNI)

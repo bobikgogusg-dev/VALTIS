@@ -450,16 +450,14 @@ func TestOutboundDialContextBuildXrayURIAndAllFeatureCategories(t *testing.T) {
 	if aob.Type() != TypeName || aob.Tag() != "proxy" || len(aob.Network()) != 2 || aob.Dependencies() != nil || aob.Config().Server != "127.0.0.1" || aob.Gearbox() == nil {
 		t.Fatalf("unexpected outbound metadata")
 	}
-	conn, err := aob.DialContext(context.Background(), "tcp", M.ParseSocksaddr("example.com:443"))
-	if err != nil {
-		t.Fatalf("DialContext(TLS 1.3) failed: %v", err)
+	// Self-signed TLS server MUST be rejected (no InsecureSkipVerify MITM!) and raw TCP MUST fail closed (no plaintext downgrade!)
+	if _, err := aob.DialContext(context.Background(), "tcp", M.ParseSocksaddr("example.com:443")); err == nil {
+		t.Fatal("DialContext MUST fail closed on untrusted self-signed cert (zero InsecureSkipVerify)")
 	}
-	_ = conn.Close()
 	if _, err := aob.ListenPacket(context.Background(), M.ParseSocksaddr("example.com:443")); err == nil {
 		t.Fatal("expected ListenPacket to return TCP/H2 routed notice error")
 	}
 
-	// Fallback raw TCP carrier path
 	rawCfg := DefaultConfig()
 	rawCfg.Server = "127.0.0.1"
 	rawCfg.ServerPort = rawLn.Addr().(*net.TCPAddr).Port
@@ -467,11 +465,9 @@ func TestOutboundDialContextBuildXrayURIAndAllFeatureCategories(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c2, err := rawOb.DialContext(context.Background(), "tcp", M.ParseSocksaddr("example.com:443"))
-	if err != nil {
-		t.Fatalf("DialContext(raw fallback) failed: %v", err)
+	if _, err := rawOb.DialContext(context.Background(), "tcp", M.ParseSocksaddr("example.com:443")); err == nil {
+		t.Fatal("DialContext MUST fail closed on raw non-TLS peer (zero plaintext TCP downgrade)")
 	}
-	_ = c2.Close()
 
 	// BuildXrayClientURI for both XHTTP Reality and XHTTP CDN
 	u1, err := BuildXrayClientURI(cfg, GearXHTTPReality)
@@ -581,14 +577,104 @@ func TestStateMachineGearboxPinnedFallbackAndShaperSampling(t *testing.T) {
 		t.Fatalf("battery mode must add 0 padding, got %d", pad)
 	}
 
-	// Feature validation negative branches
+	// Feature validation negative branches (allowlist + CRLF + forbidden headers + replay + two-time-pad check)
 	for _, bad := range []CustomFeature{
 		{ID: "", Name: "Empty", Category: FeatureCategoryHeader},
 		{ID: "ok-id", Name: "", Category: FeatureCategoryHeader},
 		{ID: "ok-id", Name: "BadCat", Category: FeatureCategory("bogus")},
+		{ID: "bad-hdr", Name: "Host Override", Category: FeatureCategoryHeader, Params: map[string]any{"Host": "evil.com"}},
+		{ID: "bad-crlf", Name: "CRLF", Category: FeatureCategoryHeader, Params: map[string]any{"X-Test": "a\r\nX-Inject: 1"}},
+		{ID: "bad-split", Name: "PlainSplit", Category: FeatureCategorySplit, Params: map[string]any{"security": "none"}},
 	} {
 		if err := ValidateFeature(bad); err == nil {
 			t.Fatalf("expected ValidateFeature error for %+v", bad)
 		}
+	}
+
+	// Replay cache MUST reject duplicate ClientHello & tail tampering MUST fail HMAC verification
+	psk := []byte("0123456789abcdef0123456789abcdef")
+	rc := NewReplayCache()
+	_, wHello, err := BuildClientHello(nil, psk, "www.microsoft.com", 1700000000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := VerifyClientHelloWithReplay(wHello, psk, "www.microsoft.com", 1700000005, rc); !ok {
+		t.Fatal("first ClientHello must succeed")
+	}
+	if _, ok := VerifyClientHelloWithReplay(wHello, psk, "www.microsoft.com", 1700000006, rc); ok {
+		t.Fatal("replayed ClientHello MUST be rejected")
+	}
+	tampered := append([]byte(nil), wHello...)
+	tampered[100] ^= 0xFF // flip camouflage tail byte
+	if _, ok := VerifyClientHello(tampered, psk, "www.microsoft.com", 1700000005); ok {
+		t.Fatal("tampered camouflage tail MUST fail authentication")
+	}
+
+	// Directional header keys MUST differ (no two-time pad) + AAD length tamper MUST fail
+	cPriv, sStat, sEph := testKey(1), testKey(2), testKey(3)
+	cs, _ := NewClientSession(cPriv, sStat.PublicKey().Bytes(), sEph.PublicKey().Bytes(), psk, 42, 0.12, 1380, false)
+	ss, _ := NewServerSession(sStat, sEph, cPriv.PublicKey().Bytes(), psk, 42, 0.12, 1380, false)
+	if bytes.Equal(cs.sendHdrKey[:], ss.sendHdrKey[:]) {
+		t.Fatal("two-time pad violation: C2S and S2C header keys must be distinct")
+	}
+	if _, _, _, err := ss.OpenFrame(make([]byte, 40)); err == nil {
+		t.Fatal("expected bogus frame open error")
+	}
+
+	// REALITY keygen + HKDF DecodePSK incorporates PublicKey
+	privK, pubK, sid, err := GenerateREALITYKeyPair()
+	if err != nil || len(privK) < 40 || len(pubK) < 40 || len(sid) != 16 {
+		t.Fatalf("GenerateREALITYKeyPair failed: err=%v", err)
+	}
+	cfgA := DefaultConfig()
+	cfgA.Server = "198.51.100.1"
+	cfgA.UUID = "11111111-2222-3333-4444-555555555555"
+	cfgA.PublicKey = pubK
+	cfgB := cfgA
+	cfgB.PublicKey = privK
+	pA, _ := cfgA.DecodePSK()
+	pB, _ := cfgB.DecodePSK()
+	if bytes.Equal(pA, pB) {
+		t.Fatal("DecodePSK MUST depend on PublicKey (HKDF, no 32-byte UUID truncation)")
+	}
+
+	// EffectiveDialHost, EffectiveBridgeSNI, EffectiveAnyTLSSNI, RandomAnyTLSPaddingScheme, BridgeOnly EU IP hiding
+	if CryptoRandSeed() <= 0 {
+		t.Fatal("CryptoRandSeed must return positive non-zero int64")
+	}
+	ps := RandomAnyTLSPaddingScheme()
+	if len(ps) < 5 || !strings.HasPrefix(ps[0], "stop=") {
+		t.Fatalf("unexpected RandomAnyTLSPaddingScheme: %v", ps)
+	}
+	brCfg := DefaultConfig()
+	brCfg.Server = "198.51.100.77"
+	brCfg.PublicKey = pubK
+	brCfg.ShortID = sid
+	brCfg.BridgeAddress = "203.0.113.88"
+	brCfg.BridgePort = 443
+	brCfg.BridgeSNI = "vk.com"
+	brCfg.BridgeOnly = true
+	brCfg.CDNDomain = "cdn.example.net"
+	brCfg.AnyTLSSNI = "anytls.example.net"
+	if h, p := brCfg.EffectiveDialHost(GearRUBridge); h != "203.0.113.88" || p != 443 {
+		t.Fatalf("EffectiveDialHost(GearRUBridge) = %s:%d", h, p)
+	}
+	if h, p := brCfg.EffectiveDialHost(GearXHTTPCDN); h != "cdn.example.net" || p != 443 {
+		t.Fatalf("EffectiveDialHost(GearXHTTPCDN) = %s:%d", h, p)
+	}
+	if brCfg.EffectiveBridgeSNI() != "vk.com" || brCfg.EffectiveAnyTLSSNI() != "anytls.example.net" {
+		t.Fatalf("unexpected bridge/anytls SNI: %s / %s", brCfg.EffectiveBridgeSNI(), brCfg.EffectiveAnyTLSSNI())
+	}
+	bundle, err := ExportCompatBundle(brCfg)
+	if err != nil {
+		t.Fatalf("ExportCompatBundle(BridgeOnly) failed: %v", err)
+	}
+	for _, u := range bundle.AllCompatURIs {
+		if strings.Contains(u, "198.51.100.77") {
+			t.Fatalf("BridgeOnly MUST NOT leak EU exit IP 198.51.100.77 in exported compat URI: %s", u)
+		}
+	}
+	if !strings.Contains(bundle.BridgeURI, "203.0.113.88") || !strings.Contains(bundle.BridgeURI, "sni=vk.com") {
+		t.Fatalf("expected RU bridge URI with vk.com SNI, got %s", bundle.BridgeURI)
 	}
 }

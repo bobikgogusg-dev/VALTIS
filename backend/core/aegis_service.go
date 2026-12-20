@@ -1,11 +1,54 @@
 package core
 
 import (
+	crand "crypto/rand"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"net/url"
 	"strings"
 
+	"valtis-next/backend/dnsconfig"
+	"valtis-next/backend/leaks"
 	"valtis-next/backend/protocols/aegis"
+	"valtis-next/backend/routing"
+	"valtis-next/backend/tunnel"
 )
+
+func redactURLForLog(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return "[redacted-url]"
+	}
+	return u.Scheme + "://" + u.Host + "/[redacted]"
+}
+
+// AegisKeyPairBundle returns freshly generated X25519 REALITY keys, random ShortID, UUIDv4,
+// non-default AnyTLS padding_scheme, randomized XHTTP path, and Xray ML-KEM-768 generation instructions.
+type AegisKeyPairBundle struct {
+	UUID               string   `json:"uuid"`
+	RealityPrivateKey  string   `json:"realityPrivateKey"`
+	RealityPublicKey   string   `json:"realityPublicKey"`
+	ShortID            string   `json:"shortId"`
+	AnyTLSPassword     string   `json:"anytlsPassword"`
+	RandomXHTTPPath    string   `json:"randomXhttpPath"`
+	RandomPadding      []string `json:"randomPadding"`
+	MLKEMCommand       string   `json:"mlkemCommand"`
+}
+
+// MaxPrivacySummary reports the exact state applied by the 1-click Maximum Anonymity & Protection preset.
+type MaxPrivacySummary struct {
+	Enabled         bool   `json:"enabled"`
+	TunnelMode      string `json:"tunnelMode"`
+	KillSwitch      bool   `json:"killSwitch"`
+	RoutingProfile  string `json:"routingProfile"`
+	DNSMode         string `json:"dnsMode"`
+	SendHWID        bool   `json:"sendHwid"`
+	BlockWebRTCSTUN bool   `json:"blockWebRtcStun"`
+	BlockIPv6       bool   `json:"blockIpv6"`
+	SplitMode       string `json:"splitMode"`
+	Summary         string `json:"summary"`
+}
 
 func (s *CoreService) ensureAegisLocked() {
 	if !s.aegisInit {
@@ -63,11 +106,16 @@ func (s *CoreService) UpdateAegisConfig(next aegis.Config) (aegis.Config, error)
 	return s.GetAegisConfig(), nil
 }
 
-// ResetAegisDefaults restores the battle-tuned out-of-the-box VALTIS-Aegis settings and built-in features.
+// ResetAegisDefaults restores the battle-tuned out-of-the-box VALTIS-Aegis settings and built-in features
+// (respecting LockedByProvider policy).
 func (s *CoreService) ResetAegisDefaults() aegis.Config {
 	def := aegis.DefaultConfig()
 	s.mu.Lock()
 	s.ensureAegisLocked()
+	if s.aegisCfg.LockedByProvider {
+		s.mu.Unlock()
+		return s.GetAegisConfig()
+	}
 	if s.aegisCfg.Server != "" {
 		def.Server = s.aegisCfg.Server
 		def.ServerPort = s.aegisCfg.ServerPort
@@ -77,6 +125,7 @@ func (s *CoreService) ResetAegisDefaults() aegis.Config {
 		def.CDNDomain = s.aegisCfg.CDNDomain
 		def.CDNAddress = s.aegisCfg.CDNAddress
 		def.BridgeAddress = s.aegisCfg.BridgeAddress
+		def.BridgeSNI = s.aegisCfg.BridgeSNI
 	} else {
 		def.Server = "198.51.100.10"
 	}
@@ -187,4 +236,143 @@ func (s *CoreService) CreateAegisProfile(cfg aegis.Config) ([]Profile, error) {
 		return s.GetProfiles(), err
 	}
 	return s.ImportProfiles(uri)
+}
+
+// GenerateAegisKeyPair creates genuine cryptographic REALITY X25519 keys, random ShortID, UUIDv4,
+// non-default AnyTLS padding_scheme, and randomized XHTTP path to eliminate cross-user fleet fingerprints.
+func (s *CoreService) GenerateAegisKeyPair() (AegisKeyPairBundle, error) {
+	priv, pub, sid, err := aegis.GenerateREALITYKeyPair()
+	if err != nil {
+		return AegisKeyPairBundle{}, err
+	}
+	var ub [16]byte
+	_, _ = crand.Read(ub[:])
+	ub[6] = (ub[6] & 0x0f) | 0x40
+	ub[8] = (ub[8] & 0x3f) | 0x80
+	uuid := fmt.Sprintf("%x-%x-%x-%x-%x", ub[0:4], ub[4:6], ub[6:8], ub[8:10], ub[10:16])
+
+	var pb [18]byte
+	_, _ = crand.Read(pb[:])
+	anyPass := hex.EncodeToString(pb[:])
+
+	var pathB [4]byte
+	_, _ = crand.Read(pathB[:])
+	randPath := "/static/chunk-" + hex.EncodeToString(pathB[:])
+
+	return AegisKeyPairBundle{
+		UUID:              uuid,
+		RealityPrivateKey: priv,
+		RealityPublicKey:  pub,
+		ShortID:           sid,
+		AnyTLSPassword:    anyPass,
+		RandomXHTTPPath:   randPath,
+		RandomPadding:     aegis.RandomAnyTLSPaddingScheme(),
+		MLKEMCommand:      "xray vlessenc (вставьте Authentication=Decryption на VPS и Encryption в поле PostQuantumKey клиента)",
+	}, nil
+}
+
+// ApplyMaximumPrivacyPreset switches VALTIS in 1 click to strict zero-leak anonymity mode:
+// TUN (when service is available), WFP Kill Switch, Global routing (no RU Direct bypass),
+// encrypted DoH DNS (RUDirectDNS=false), IPv6 block, WebRTC/STUN UDP block, HWID OFF, and zero SplitProcesses.
+func (s *CoreService) ApplyMaximumPrivacyPreset() (MaxPrivacySummary, error) {
+	s.ensureDNSManager()
+	s.ensureRoutingEngine()
+	s.ensurePatchModules()
+
+	tMode := "proxy"
+	s.mu.Lock()
+	s.ensureTunnelEngineLocked()
+	tEng := s.tunnelEng
+	s.mu.Unlock()
+
+	if tEng != nil {
+		tCfg := tEng.Config()
+		if s.GetTUNServiceStatus().CanUseTUN {
+			tCfg.Mode = tunnel.ModeTUN
+			tMode = "tun"
+		} else {
+			tMode = string(tCfg.Mode)
+		}
+		tCfg.AllowLAN = false
+		_, _ = tEng.UpdateConfig(tCfg)
+	}
+
+	// Enforce Global routing (100% traffic through tunnel, zero RU direct bypass)
+	_, _ = s.SetRoutingProfile(string(routing.ProfileGlobal))
+	toggles := routing.DefaultServiceRoutingToggles()
+	toggles.RUDirect = false
+	toggles.BlockAds = true
+	_, _ = s.SetServiceRoutingToggles(toggles)
+
+	// Clear split tunneling (zero apps bypassing VPN)
+	_, _ = s.UpdateSplitTunnel(SplitTunnelState{Mode: "off", Processes: []string{}})
+
+	// Enforce encrypted DoH DNS with RUDirectDNS disabled
+	dnsCfg := dnsconfig.DefaultConfig()
+	dnsCfg.Mode = dnsconfig.ModeDoH
+	dnsCfg.RUDirectDNS = false
+	dnsCfg.BlockAds = true
+	_, _ = s.UpdateDNSConfig(dnsCfg)
+
+	// Sync LeakGuard strict policy
+	s.leakGuard.UpdatePolicy(leaks.Policy{
+		EnforceDNSFailClosed: true,
+		BlockUntunneledIPv6:  true,
+		TunnelCarriesIPv6:    false,
+		TunnelDNSServer:      dnsCfg.ResolvedEndpoint(),
+	})
+
+	trueVal := true
+	st := s.GetSettings()
+	st.Mode = tMode
+	st.KillSwitch = tMode == "tun"
+	st.SendHWID = false
+	st.BlockWebRTCSTUN = &trueVal
+	st.PrivacyMode = "maximum"
+	st.SplitProcesses = []string{}
+	s.UpdateSettings(st)
+
+	s.hotReloadIfConnected()
+
+	summary := "Максимальная защита активна: Global + DoH + блок IPv6/STUN/WebRTC/mDNS + HWID выкл + Split выкл"
+	if tMode == "tun" {
+		summary += " + TUN + WFP Kill Switch"
+	} else {
+		summary += " (установите службу TUN в Настройках для 100% системного TUN + WFP Kill Switch)"
+	}
+	return MaxPrivacySummary{
+		Enabled:         true,
+		TunnelMode:      tMode,
+		KillSwitch:      st.KillSwitch,
+		RoutingProfile:  string(routing.ProfileGlobal),
+		DNSMode:         string(dnsCfg.Mode),
+		SendHWID:        false,
+		BlockWebRTCSTUN: true,
+		BlockIPv6:       true,
+		SplitMode:       "off",
+		Summary:         summary,
+	}, nil
+}
+
+// ConfigureRUEUBridge configures a hardened RU -> EU cascade (e.g. Moscow -> Italy) on VALTIS-Aegis
+// using a domestic mobile-whitelisted RU SNI (vk.com/ya.ru/ozon.ru) and optional BridgeOnly EU-IP hiding.
+func (s *CoreService) ConfigureRUEUBridge(bridgeAddr, bridgeSNI, exitAddr string, bridgeOnly bool) (aegis.Config, error) {
+	bAddr := strings.TrimSpace(bridgeAddr)
+	if bAddr == "" {
+		return s.GetAegisConfig(), errors.New("aegis bridge: укажите IP российского моста (например, Москва)")
+	}
+	bSNI := strings.TrimSpace(bridgeSNI)
+	if bSNI == "" {
+		bSNI = "vk.com"
+	}
+	cfg := s.GetAegisConfig()
+	if strings.TrimSpace(exitAddr) != "" {
+		cfg.Server = strings.TrimSpace(exitAddr)
+	}
+	cfg.BridgeAddress = bAddr
+	cfg.BridgePort = 443
+	cfg.BridgeSNI = bSNI
+	cfg.BridgeOnly = bridgeOnly
+	cfg.ActiveGear = aegis.GearRUBridge
+	return s.UpdateAegisConfig(cfg)
 }

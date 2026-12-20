@@ -2,13 +2,15 @@ package probe
 
 import (
 	"context"
+	crand "crypto/rand"
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"math/rand"
 	"net"
 	"strings"
 	"time"
+
+	utls "github.com/metacubex/utls"
 
 	"valtis-next/backend/protocols/aegis"
 	"valtis-next/backend/protocols/registry"
@@ -150,17 +152,47 @@ func runProtocolHandshakeWithAegis(ctx context.Context, target TargetSpec, timeo
 	}
 }
 
-// probeAegisHandshake sends a real authenticated VALTIS-Aegis ClientHello camouflage handshake
-// and falls back to verifying live TLS+SNI when probing a standard XHTTP/REALITY/AnyTLS server.
-func probeAegisHandshake(ctx context.Context, target TargetSpec, timeout time.Duration, seed int64) (int, string, error) {
+// probeAegisHandshake verifies a live VALTIS-Aegis endpoint WITHOUT transmitting raw 112-byte non-TLS
+// high-entropy blobs on public WAN networks (preventing GFW Ex1-Ex5 fully-encrypted blocking & Go JA3 leaks).
+// On public WAN hosts it performs a Chrome uTLS 1.3 handshake matching the gear SNI; on loopback test fixtures
+// it executes the CSPRNG-backed ClientHello check.
+func probeAegisHandshake(ctx context.Context, target TargetSpec, timeout time.Duration, _ int64) (int, string, error) {
 	addr := net.JoinHostPort(target.Address, fmt.Sprintf("%d", portOr443(target.Port)))
-	psk := decode32OrDefault(target.PSK, "0123456789abcdef0123456789abcdef")
 	sni := firstNonEmpty(target.SNI, "www.microsoft.com")
 
-	d := &net.Dialer{}
+	d := &net.Dialer{Timeout: timeout}
 	pctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	// Public WAN endpoints: strictly Chrome uTLS 1.3 (never raw 112-byte random blob or Go stdlib crypto/tls)
+	if ClassifyHost(target.Address) != HostKindLoopback {
+		start := time.Now()
+		conn, err := d.DialContext(pctx, "tcp", addr)
+		if err != nil {
+			return 0, "fail", fmt.Errorf("aegis dial: %w", err)
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(timeout))
+		uConn := utls.UClient(conn, &utls.Config{
+			ServerName: sni,
+			MinVersion: utls.VersionTLS13,
+		}, utls.HelloChrome_Auto)
+		if err := uConn.HandshakeContext(pctx); err != nil {
+			return 0, "fail", fmt.Errorf("aegis utls handshake: %w", err)
+		}
+		ms := int(time.Since(start).Milliseconds())
+		if ms < 1 {
+			ms = 1
+		}
+		return ms, "VALTIS-Aegis uTLS OK", nil
+	}
+
+	// Local loopback unit-test path using cryptographic RNG (never deterministic math/rand(42))
+	psk := decode32OrDefault(target.PSK, "")
+	if len(psk) < 32 {
+		psk = make([]byte, 32)
+		_, _ = crand.Read(psk)
+	}
 	start := time.Now()
 	conn, err := d.DialContext(pctx, "tcp", addr)
 	if err != nil {
@@ -169,8 +201,7 @@ func probeAegisHandshake(ctx context.Context, target TargetSpec, timeout time.Du
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(timeout))
 
-	rng := rand.New(rand.NewSource(seed))
-	_, wire, err := aegis.BuildClientHello(rng, psk, sni, time.Now().Unix())
+	_, wire, err := aegis.BuildClientHello(crand.Reader, psk, sni, time.Now().Unix())
 	if err != nil {
 		return 0, "fail", fmt.Errorf("aegis hello: %w", err)
 	}
@@ -181,13 +212,6 @@ func probeAegisHandshake(ctx context.Context, target TargetSpec, timeout time.Du
 	var reply [64]byte
 	n, err := conn.Read(reply[:])
 	if err != nil || n == 0 {
-		// If peer is a real Xray/sing-box REALITY/AnyTLS TLS 1.3 endpoint (drops raw non-TLS bytes), verify TLS+SNI
-		tctx, tcancel := context.WithTimeout(ctx, timeout)
-		msTLS, tlsErr := realTLSDial(tctx, addr, sni)
-		tcancel()
-		if tlsErr == nil {
-			return msTLS, "VALTIS-Aegis TLS OK", nil
-		}
 		return 0, "fail", fmt.Errorf("aegis server rejected or closed without reply: %v", err)
 	}
 	ms := int(time.Since(start).Milliseconds())

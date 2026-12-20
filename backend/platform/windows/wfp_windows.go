@@ -277,24 +277,10 @@ func (w *WFPFirewallBackend) InstallKillSwitch(allowedServerIP string, tunInterf
 		return err
 	}
 
-	// 2. Permit local LAN/private DNS resolvers (UDP/TCP 53 to RFC1918) so VPN endpoint resolution never breaks.
-	localDNSNets := []struct {
-		label string
-		addr  uint32
-		mask  uint32
-	}{
-		{"VALTIS Permit Local DNS 192.168/16", 0xc0a80000, 0xffff0000},
-		{"VALTIS Permit Local DNS 10/8", 0x0a000000, 0xff000000},
-		{"VALTIS Permit Local DNS 172.16/12", 0xac100000, 0xfff00000},
-	}
-	for _, n := range localDNSNets {
-		if err := w.addPermitV4DNSLocked(n.label, n.addr, n.mask, 14); err != nil {
-			w.removeLocked()
-			return err
-		}
-	}
+	// 2. Hardened DNS leak protection: do NOT permit blanket RFC1918 UDP/TCP port 53 to LAN routers!
+	// All DNS queries must travel exclusively inside the encrypted TUN adapter (valtis-tun0) to dns-proxy (DoH/DoT).
 
-	// 3. Permit VPN server endpoint (IPv4 and/or IPv6) so the tunnel handshake and transport succeed.
+	// 3. Permit VPN server endpoint (all resolved IPv4 and/or IPv6 records) so the tunnel handshake and transport succeed.
 	if ip := resolveIPv4Uint32(allowedServerIP); ip != 0 {
 		if err := w.addPermitV4CIDRLocked("VALTIS Permit VPN Endpoint V4", ip, 0xffffffff, 14); err != nil {
 			w.removeLocked()

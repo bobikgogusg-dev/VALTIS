@@ -376,8 +376,7 @@ func (e *Engine) startProxyGuardLocked(addr string) {
 					return
 				}
 				if sp != nil {
-					applied, curAddr := sp.IsApplied()
-					if !applied || curAddr != target {
+					if !sp.VerifyLive(target) {
 						_ = sp.Apply(target)
 					}
 				}
@@ -536,7 +535,7 @@ func BuildSingBoxInbounds(cfg TunnelConfig, killSwitch bool) []map[string]any {
 			"type":           "tun",
 			"tag":            "tun-in",
 			"interface_name": "valtis-tun0",
-			"address":        []string{"172.19.0.1/30"},
+			"address":        []string{"172.19.0.1/30", "fdfe:dcba:9876::1/126"},
 			"mtu":            mtu,
 			"auto_route":     true,
 			"strict_route":   true,

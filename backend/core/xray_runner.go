@@ -3,6 +3,8 @@ package core
 import (
 	"bytes"
 	"context"
+	crand "crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -103,9 +105,15 @@ func FindXrayBinary() string {
 	return ""
 }
 
-// BuildXrayConfigJSON builds a valid Xray-core JSON config for VLESS/XHTTP/ML-KEM-768/Reality/TLS profiles
-// exposing a local SOCKS5 inbound on 127.0.0.1:<socksPort> that sing-box TUN/routing chains into seamlessly.
+// BuildXrayConfigJSON builds a valid Xray-core JSON config (compatible wrapper without auth).
 func BuildXrayConfigJSON(p Profile, socksPort int) ([]byte, error) {
+	return BuildXrayConfigJSONWithAuth(p, socksPort, "", "")
+}
+
+// BuildXrayConfigJSONWithAuth builds a hardened Xray-core JSON config with per-launch SOCKS5 authentication
+// (blocking local spyware hijack of loopback Xray), strict TLS verification (ignoring untrusted allowInsecure=1),
+// and real Xray TLS ClientHello fragmentation when configured on VALTIS-Aegis.
+func BuildXrayConfigJSONWithAuth(p Profile, socksPort int, socksUser, socksPass string) ([]byte, error) {
 	if socksPort <= 0 {
 		return nil, errors.New("xray: invalid socks port")
 	}
@@ -113,12 +121,15 @@ func BuildXrayConfigJSON(p Profile, socksPort int) ([]byte, error) {
 	if raw == "" {
 		return nil, errors.New("xray: profile missing raw URI")
 	}
+	var aegisFrag aegis.TLSFragmentConfig
 	if strings.HasPrefix(strings.ToLower(raw), aegis.URIScheme) || strings.HasPrefix(strings.ToLower(raw), aegis.AliasURIScheme) {
 		cfg, err := aegis.ParseURI(raw)
 		if err != nil {
 			return nil, fmt.Errorf("xray: parse aegis uri: %w", err)
 		}
-		vlessURI, err := aegis.BuildXrayClientURI(cfg, cfg.ActiveGear)
+		effCfg, _ := cfg.EffectiveConfig()
+		aegisFrag = effCfg.TLSFragment
+		vlessURI, err := aegis.BuildXrayClientURI(effCfg, effCfg.ActiveGear)
 		if err != nil {
 			return nil, fmt.Errorf("xray: build aegis xhttp uri: %w", err)
 		}
@@ -178,9 +189,8 @@ func BuildXrayConfigJSON(p Profile, socksPort int) ([]byte, error) {
 		if alpn := splitCSV(q.Get("alpn")); len(alpn) > 0 {
 			tlsCfg["alpn"] = alpn
 		}
-		if q.Get("allowInsecure") == "1" || strings.EqualFold(q.Get("allowInsecure"), "true") {
-			tlsCfg["allowInsecure"] = true
-		}
+		// Hardened: ignore untrusted allowInsecure=1 from imported URIs to prevent MITM downgrade.
+		tlsCfg["allowInsecure"] = false
 		streamSettings["tlsSettings"] = tlsCfg
 	case "reality":
 		streamSettings["realitySettings"] = map[string]any{
@@ -233,6 +243,61 @@ func BuildXrayConfigJSON(p Profile, socksPort int) ([]byte, error) {
 		userObj["flow"] = flow
 	}
 
+	socksSettings := map[string]any{
+		"auth": "noauth",
+		"udp":  true,
+	}
+	if strings.TrimSpace(socksUser) != "" && strings.TrimSpace(socksPass) != "" {
+		socksSettings["auth"] = "password"
+		socksSettings["accounts"] = []map[string]any{
+			{"user": socksUser, "pass": socksPass},
+		}
+	}
+
+	outbounds := []map[string]any{
+		{
+			"tag":      "proxy",
+			"protocol": "vless",
+			"settings": map[string]any{
+				"vnext": []map[string]any{
+					{
+						"address": host,
+						"port":    port,
+						"users":   []map[string]any{userObj},
+					},
+				},
+			},
+			"streamSettings": streamSettings,
+		},
+		{
+			"tag":      "direct",
+			"protocol": "freedom",
+		},
+	}
+	fragMode := strings.ToLower(strings.TrimSpace(aegisFrag.Mode))
+	if fragMode == "disorder" || fragMode == "aggressive" {
+		fragLen := strings.TrimSpace(aegisFrag.LengthRange)
+		if fragLen == "" {
+			fragLen = "40-90"
+		}
+		fragInt := strings.TrimSpace(aegisFrag.IntervalRange)
+		if fragInt == "" {
+			fragInt = "10-35"
+		}
+		streamSettings["sockopt"] = map[string]any{"dialerProxy": "frag"}
+		outbounds = append(outbounds, map[string]any{
+			"tag":      "frag",
+			"protocol": "freedom",
+			"settings": map[string]any{
+				"fragment": map[string]any{
+					"packets":  "tlshello",
+					"length":   fragLen,
+					"interval": fragInt,
+				},
+			},
+		})
+	}
+
 	doc := map[string]any{
 		"log": map[string]any{"loglevel": "warning"},
 		"inbounds": []map[string]any{
@@ -241,43 +306,31 @@ func BuildXrayConfigJSON(p Profile, socksPort int) ([]byte, error) {
 				"listen":   "127.0.0.1",
 				"port":     socksPort,
 				"protocol": "socks",
-				"settings": map[string]any{
-					"auth": "noauth",
-					"udp":  true,
-				},
+				"settings": socksSettings,
 			},
 		},
-		"outbounds": []map[string]any{
-			{
-				"tag":      "proxy",
-				"protocol": "vless",
-				"settings": map[string]any{
-					"vnext": []map[string]any{
-						{
-							"address": host,
-							"port":    port,
-							"users":   []map[string]any{userObj},
-						},
-					},
-				},
-				"streamSettings": streamSettings,
-			},
-			{
-				"tag":      "direct",
-				"protocol": "freedom",
-			},
-		},
+		"outbounds": outbounds,
 	}
 
 	return json.MarshalIndent(doc, "", "  ")
 }
 
-// XraySidecar manages a child xray.exe process feeding a local SOCKS5 port into sing-box.
+// XraySidecar manages a child xray.exe process feeding an authenticated local SOCKS5 port into sing-box.
 type XraySidecar struct {
-	mu     sync.Mutex
-	cmd    *exec.Cmd
-	port   int
-	stderr bytes.Buffer
+	mu       sync.Mutex
+	cmd      *exec.Cmd
+	port     int
+	binPath  string
+	user     string
+	pass     string
+	exitedCh chan error
+	stderr   bytes.Buffer
+}
+
+func randomSidecarCred() string {
+	var b [16]byte
+	_, _ = crand.Read(b[:])
+	return hex.EncodeToString(b[:])
 }
 
 func allocateLocalPort() (int, error) {
@@ -290,17 +343,19 @@ func allocateLocalPort() (int, error) {
 	return port, nil
 }
 
-// StartXraySidecar launches bundled xray.exe for p and waits until its local SOCKS5 port is ready.
+// StartXraySidecar launches bundled xray.exe with per-launch random SOCKS5 auth and waits until ready.
 func StartXraySidecar(p Profile) (*XraySidecar, error) {
 	bin := FindXrayBinary()
 	if bin == "" {
-		return nil, errors.New("xray.exe не найден (переустановите VALTIS-Setup для поддержки XHTTP и ML-KEM-768)")
+		return nil, errors.New("xray.exe не найден (переустановите VALTIS для поддержки XHTTP и ML-KEM-768)")
 	}
 	port, err := allocateLocalPort()
 	if err != nil {
 		return nil, fmt.Errorf("xray: allocate local port: %w", err)
 	}
-	cfgBytes, err := BuildXrayConfigJSON(p, port)
+	user := "v-" + randomSidecarCred()[:12]
+	pass := randomSidecarCred()
+	cfgBytes, err := BuildXrayConfigJSONWithAuth(p, port, user, pass)
 	if err != nil {
 		return nil, err
 	}
@@ -310,26 +365,39 @@ func StartXraySidecar(p Profile) (*XraySidecar, error) {
 	hideChildWindow(cmd)
 	cmd.Stdin = bytes.NewReader(cfgBytes)
 
-	sc := &XraySidecar{cmd: cmd, port: port}
+	exitedCh := make(chan error, 1)
+	sc := &XraySidecar{cmd: cmd, port: port, binPath: bin, user: user, pass: pass, exitedCh: exitedCh}
 	cmd.Stdout = io.Discard
 	cmd.Stderr = &sc.stderr
 
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("xray start failed: %w", err)
 	}
+	go func() {
+		exitedCh <- cmd.Wait()
+	}()
 
 	deadline := time.Now().Add(4 * time.Second)
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
 	for time.Now().Before(deadline) {
+		select {
+		case <-exitedCh:
+			errText := strings.TrimSpace(sc.stderr.String())
+			if len(errText) > 260 {
+				errText = errText[len(errText)-260:]
+			}
+			if errText != "" {
+				return nil, fmt.Errorf("xray exited immediately: %s", errText)
+			}
+			return nil, errors.New("xray exited before opening local socks port")
+		default:
+		}
 		conn, derr := net.DialTimeout("tcp", addr, 150*time.Millisecond)
 		if derr == nil {
 			_ = conn.Close()
 			return sc, nil
 		}
-		if cmd.ProcessState != nil && cmd.ProcessState.Exited() {
-			break
-		}
-		time.Sleep(60 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond)
 	}
 
 	sc.Stop()
@@ -349,6 +417,27 @@ func (s *XraySidecar) Port() int {
 		return 0
 	}
 	return s.port
+}
+
+func (s *XraySidecar) BinaryPath() string {
+	if s == nil {
+		return ""
+	}
+	return s.binPath
+}
+
+func (s *XraySidecar) Username() string {
+	if s == nil {
+		return ""
+	}
+	return s.user
+}
+
+func (s *XraySidecar) Password() string {
+	if s == nil {
+		return ""
+	}
+	return s.pass
 }
 
 // PID returns the OS process ID of the running Xray sidecar (0 when stopped).
@@ -371,11 +460,20 @@ func (s *XraySidecar) Stop() {
 	}
 	s.mu.Lock()
 	cmd := s.cmd
+	doneCh := s.exitedCh
 	s.cmd = nil
+	s.exitedCh = nil
 	s.mu.Unlock()
 	if cmd != nil && cmd.Process != nil {
 		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		if doneCh != nil {
+			select {
+			case <-doneCh:
+			case <-time.After(2 * time.Second):
+			}
+		} else {
+			_ = cmd.Wait()
+		}
 	}
 }
 
@@ -390,7 +488,11 @@ func ProbeXrayProfile(ctx context.Context, p Profile, timeout time.Duration) (in
 	}
 	defer sc.Stop()
 
-	dialer, err := proxy.SOCKS5("tcp", fmt.Sprintf("127.0.0.1:%d", sc.Port()), nil, proxy.Direct)
+	var auth *proxy.Auth
+	if sc.Username() != "" && sc.Password() != "" {
+		auth = &proxy.Auth{User: sc.Username(), Password: sc.Password()}
+	}
+	dialer, err := proxy.SOCKS5("tcp", fmt.Sprintf("127.0.0.1:%d", sc.Port()), auth, proxy.Direct)
 	if err != nil {
 		return -1, "", err
 	}

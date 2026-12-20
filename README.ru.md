@@ -38,8 +38,15 @@ Open-source VPN-клиент для Windows на базе **Wails v3 + Go + Reac
 
 ### Живой автопилот волн и конструктор фич
 
-- **Живой автопилот волн ТСПУ** ([aegis_autopilot.go](backend/core/aegis_autopilot.go)): во время работы туннеля с нефиксированным джиттером 14-31 сек проверяет прохождение >24 КБ через активное соединение. Если фиксирует обрыв на 16 КБ, сброс SNI/TLS, таймаут SYN или троттлинг потока, автоматически ротирует SNI и горячо переводит туннель на следующую рабочую передачу.
-- **Конструктор своих фич** ([features.go](backend/protocols/aegis/features.go)): 6 боевых защит включены сразу по умолчанию, плюс в разделе **Настройки -> VALTIS-Aegis** можно добавлять свои HTTP-заголовки, пулы SNI, диапазоны паддинга, параметры ротации `xmux`, TLS-фрагментацию, пути XHTTP и асимметричный split Upload/Download.
+- **Живой автопилот волн ТСПУ** ([aegis_autopilot.go](backend/core/aegis_autopilot.go)): во время работы туннеля со случайным джиттером 90-240 сек (CSPRNG, ноль фиксированных heartbeat) проверяет 26-44 КБ через активное соединение (нативно через TUN или SOCKS5). При обрыве на 16 КБ, сбросе SNI/TLS, таймауте SYN или троттлинге автоматически меняет передачу без снятия WFP Kill Switch.
+- **Конструктор своих фич** ([features.go](backend/protocols/aegis/features.go)): боевые защиты включены сразу по умолчанию, а строгий белый список параметров (allowlist) защищает от CRLF-инъекций, опасных HTTP-заголовков, `allowInsecure` и фиксированных таймеров прямо в разделе **Настройки -> VALTIS-Aegis**.
+- **Максимум анонимности в 1 клик, генератор ключей и мост РФ -> ЕС** ([aegis_service.go](backend/core/aegis_service.go)): одна кнопка переводит клиент в строгий режим без утечек (`TUN + WFP Kill Switch + Global + DoH + блок IPv6/WebRTC/STUN/mDNS + HWID выкл + Split выкл`), встроенный генератор создает уникальные ключи X25519 REALITY + AnyTLS + случайный паддинг, а мастер моста `Москва -> Италия` (`РФ -> ЕС`) настраивает российские белые SNI (`vk.com`, `ya.ru`, `ozon.ru`, `yandex.ru`, `max.ru`) и режим `BridgeOnly`, скрывающий IP европейского выхода.
+
+### Защита IP, анонимность и противодействие шпионскому ПО
+
+- **Ноль утечек IP / DNS / IPv6 / WebRTC:** TUN перехватывает IPv6 (`fdfe:dcba:9876::1/126`) + блокирует `ip_version: 6` и AAAA (`ipv4_only`); правила `sniff` и `hijack-dns` строго закреплены на позициях `[0..1]`; блокируются WebRTC/STUN UDP (`3478, 5349, 19302-19309`) и локальный mDNS/LLMNR/NetBIOS/SSDP; Telegram MTProto (`91.108.0.0/16`, `149.154.160.0/20`) идет строго через `proxy`; Multi-Hop работает fail-closed; WFP Kill Switch остается включенным во время горячей смены настроек и не пропускает открытый LAN DNS.
+- **Защита от локального шпионского ПО:** хранилище `valtis_next_data.json` шифруется на диске через Windows **DPAPI** (`CryptProtectData`); локальный Xray-сайдкар защищен случайным логином/паролем на каждый запуск; канал службы `\\.\pipe\valtis-next-wfp` проверяет SDDL (`IU` + Medium+ IL), PID/путь бинарника клиента и SID владельца (`LocalSystem`/`Administrators`); служба запрещает запись произвольных логов от SYSTEM и открытый `0.0.0.0` без авторизации; `SendHWID` по умолчанию выключен, список обхода `SplitProcesses` пуст, фоновое сканирование серверов при старте отключено, подписки загружаются только по HTTPS.
+- **Криптография и паритет против ТСПУ/GFW:** строгий верифицированный `uTLS` (`HelloChrome_Auto`) без `InsecureSkipVerify` и без сырого plaintext-фоллбэка (защита от блокировщика GFW Ex1-Ex5); кэш защиты от replay-атак (120 сек); раздельные HKDF-SHA256 ключи заголовков в каждую сторону; AAD-аутентификация длин кадров; паритет 1:1 `SNI == target` на едином порту `:443` с `proxy_protocol`, `maxTimeDiff` и AnyTLS только на `127.0.0.1`.
 
 ### Честная таблица совместимости со сторонними клиентами
 
@@ -55,7 +62,7 @@ Open-source VPN-клиент для Windows на базе **Wails v3 + Go + Reac
 
 ### Реальные замеры и честные границы проверки
 
-- **Тесты Go backend:** 25/25 пакетов PASS (покрытие `backend/protocols/aegis`: `81.6%`, `server/sub-router` PASS на всех 6 User-Agent клиентов + HTML-заглушка для браузеров).
+- **Тесты Go backend:** 25/25 пакетов PASS (покрытие `backend/protocols/aegis`: `81.2%`, `server/sub-router` PASS на всех 6 User-Agent клиентов + строгая HTML-заглушка для браузеров и неизвестных сканеров).
 - **Стенды безопасности и протокола:** 9/9 наборов PASS (`DPI-sim`, `ML-sim`, `Active Probing`, `Determinism`, `Cascade`, `Leak Protection`, `Signed Auto-Update`, `Tunnel Modes`, `Ping Diag`).
 - **ML-стенд анализа трафика (1D-CNN по размерам + LSTM по таймингам + adversarial training, 200 пакетов на поток):**
   - База обычный HTTPS vs HTTPS: `49.40%`
@@ -95,7 +102,7 @@ Open-source VPN-клиент для Windows на базе **Wails v3 + Go + Reac
 powershell -ExecutionPolicy Bypass -File .\scripts\build_all.ps1 -Arch amd64
 
 # Проверка хеша перед запуском
-Get-FileHash .\VALTIS-1.1.5-x64.msi -Algorithm SHA256
+Get-FileHash .\VALTIS-1.1.6-x64.msi -Algorithm SHA256
 ```
 
 ## Лицензия

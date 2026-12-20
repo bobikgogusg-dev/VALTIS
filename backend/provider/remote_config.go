@@ -110,15 +110,13 @@ func SignConfig(priv ed25519.PrivateKey, cfg *RemoteConfig) error {
 	return nil
 }
 
-// VerifySignature validates the Ed25519 signature of a RemoteConfig against expectedPubKey (or cfg.PublicKey if empty).
+// VerifySignature validates the Ed25519 signature of a RemoteConfig strictly against expectedPubKey.
+// NEVER falls back to the untrusted cfg.PublicKey inside the JSON (prevents arbitrary self-signed provider injection).
 func VerifySignature(cfg RemoteConfig, expectedPubKey string) error {
 	if strings.TrimSpace(cfg.Signature) == "" {
 		return ErrMissingSignature
 	}
 	pubStr := strings.TrimSpace(expectedPubKey)
-	if pubStr == "" {
-		pubStr = strings.TrimSpace(cfg.PublicKey)
-	}
 	if pubStr == "" {
 		return ErrMissingPublicKey
 	}
@@ -155,7 +153,7 @@ func LoadEmbedded() (*RemoteConfig, error) {
 	if cfg.Brand.Name == "" && cfg.SubscriptionURL == "" && len(cfg.CustomProtocols) == 0 {
 		return nil, nil
 	}
-	if err := VerifySignature(cfg, ""); err != nil {
+	if err := VerifySignature(cfg, cfg.PublicKey); err != nil {
 		return nil, fmt.Errorf("provider: embedded config signature invalid: %w", err)
 	}
 	return &cfg, nil
@@ -256,6 +254,9 @@ func (m *Manager) ApplyRawJSON(raw []byte, pinnedPubKey, source, configURL strin
 	if cachePath != "" {
 		_ = os.MkdirAll(filepath.Dir(cachePath), 0o700)
 		_ = os.WriteFile(cachePath, raw, 0o600)
+		if strings.TrimSpace(pinnedPubKey) != "" {
+			_ = os.WriteFile(cachePath+".pin", []byte(strings.TrimSpace(pinnedPubKey)), 0o600)
+		}
 	}
 	return m.State(), nil
 }
@@ -264,10 +265,15 @@ func (m *Manager) ApplyRawJSON(raw []byte, pinnedPubKey, source, configURL strin
 func (m *Manager) LoadFromCache() error {
 	m.mu.RLock()
 	p := m.cachePath
-	pinned := m.pinnedPub
+	pinned := strings.TrimSpace(m.pinnedPub)
 	m.mu.RUnlock()
 	if p == "" {
 		return errors.New("provider: cache path not configured")
+	}
+	if pinned == "" {
+		if pinBytes, err := os.ReadFile(p + ".pin"); err == nil {
+			pinned = strings.TrimSpace(string(pinBytes))
+		}
 	}
 	raw, err := os.ReadFile(p)
 	if err != nil {
@@ -287,6 +293,7 @@ func (m *Manager) ResetToVanilla() ActiveState {
 	m.mu.Unlock()
 	if cachePath != "" {
 		_ = os.Remove(cachePath)
+		_ = os.Remove(cachePath + ".pin")
 	}
 	return m.State()
 }

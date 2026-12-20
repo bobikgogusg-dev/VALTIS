@@ -126,6 +126,7 @@ func TestFetchSubscriptionHWIDAndUnwrapAndPersistence(t *testing.T) {
 	storePath := t.TempDir() + "/valtis_next_data.json"
 	_ = svc.AttachStorage(storePath)
 
+	// Privacy-first default: SendHWID=false must NOT leak hardware ID to remote subscription servers.
 	imported, err := svc.ImportProfiles("happ://add/" + srv.URL + "/sub/token123")
 	if err != nil {
 		t.Fatalf("ImportProfiles(https sub) failed: %v", err)
@@ -133,8 +134,19 @@ func TestFetchSubscriptionHWIDAndUnwrapAndPersistence(t *testing.T) {
 	if len(imported) != 2 {
 		t.Fatalf("expected 2 locations from subscription, got %d", len(imported))
 	}
+	if gotHWID != "" || gotUA == "" {
+		t.Fatalf("privacy default must omit x-hwid while sending UA, got hwid=%q ua=%q", gotHWID, gotUA)
+	}
+
+	// Explicit opt-in: enabling SendHWID=true sends x-hwid for HWID-locked provider subscriptions.
+	st := svc.GetSettings()
+	st.SendHWID = true
+	svc.UpdateSettings(st)
+	if _, err := svc.ImportProfiles(srv.URL + "/sub/token123"); err != nil {
+		t.Fatalf("opt-in HWID ImportProfiles failed: %v", err)
+	}
 	if gotHWID == "" || gotUA == "" {
-		t.Fatalf("expected HWID and UA headers sent, got hwid=%q ua=%q", gotHWID, gotUA)
+		t.Fatalf("expected HWID and UA headers when SendHWID=true, got hwid=%q ua=%q", gotHWID, gotUA)
 	}
 	if len(svc.GetSubscriptions()) != 1 || svc.GetSubscriptions()[0].Name != "ValtisDemoSub" {
 		t.Fatalf("expected ValtisDemoSub subscription stored, got %+v", svc.GetSubscriptions())

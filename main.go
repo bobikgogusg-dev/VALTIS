@@ -25,7 +25,7 @@ import (
 
 // Build metadata injected via reproducible -ldflags at release time.
 var (
-	version   = "1.1.5"
+	version   = "1.1.6"
 	commit    = "dev"
 	buildDate = ""
 )
@@ -148,8 +148,8 @@ func main() {
 	platformMgr := winplatform.NewPlatformManager(coreSvc, winplatform.NewFirewallBackend(*dryRunFW))
 	_ = platformMgr.Start()
 	defer platformMgr.Stop()
-	coreSvc.StartHealthMonitor()
-	defer coreSvc.StopHealthMonitor()
+	// Hardened: do NOT start automatic 60s background HealthMonitor scanning every VPS IP over physical Wi-Fi NIC!
+	// Probing runs strictly on explicit user action to protect server IPs from TSPU correlation.
 	defer coreSvc.CleanupTunnelOnExit()
 
 	brandTitle := coreSvc.GetProviderState().Brand.Name

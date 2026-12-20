@@ -107,10 +107,14 @@ type RuntimeConfig struct {
 	SplitProcs           []string                       `json:"splitProcs"`
 	PacketTuning         *packet.TuningConfig           `json:"packetTuning,omitempty"`
 	XrayBypassHost       string                         `json:"xrayBypassHost,omitempty"`
+	XrayBinaryPath       string                         `json:"xrayBinaryPath,omitempty"`
 	ChainEntryOutbound   map[string]any                 `json:"chainEntryOutbound,omitempty"`
 	SRSCacheDir          string                         `json:"srsCacheDir,omitempty"`
 	ServiceToggles       *routing.ServiceRoutingToggles `json:"serviceToggles,omitempty"`
 	ActiveRoutingProfile routing.ProfileID              `json:"activeRoutingProfile,omitempty"`
+	BlockWebRTCSTUN      bool                           `json:"blockWebRtcStun,omitempty"`
+	BlockIPv6            bool                           `json:"blockIpv6,omitempty"`
+	AllowLAN             bool                           `json:"allowLan,omitempty"`
 }
 
 // BuildSingBoxJSON builds a validated sing-box 1.14 configuration JSON from a Profile and RuntimeConfig.
@@ -147,7 +151,7 @@ func BuildSingBoxJSON(cfg RuntimeConfig) ([]byte, error) {
 				"type":           "tun",
 				"tag":            "tun-in",
 				"interface_name": "valtis-tun0",
-				"address":        []string{"172.19.0.1/30"},
+				"address":        []string{"172.19.0.1/30", "fdfe:dcba:9876::1/126"},
 				"mtu":            tunMTU,
 				"auto_route":     true,
 				"strict_route":   true,
@@ -242,12 +246,13 @@ func BuildSingBoxJSON(cfg RuntimeConfig) ([]byte, error) {
 	}
 
 	// Apply real sing-box binary .srs Rule-Sets (or curated domain fallback) for 1-click Service Toggles
+	// Skip SRS rules in SplitMode "on" (whitelist-only apps) or ProfileGlobal (100% VPN tunnel).
 	var srsRuleSets []map[string]any
-	if cfg.ServiceToggles != nil {
-		actProf := cfg.ActiveRoutingProfile
-		if actProf == "" && cfg.RoutingEngine != nil {
-			actProf = cfg.RoutingEngine.ActiveProfileID()
-		}
+	actProf := cfg.ActiveRoutingProfile
+	if actProf == "" && cfg.RoutingEngine != nil {
+		actProf = cfg.RoutingEngine.ActiveProfileID()
+	}
+	if cfg.ServiceToggles != nil && cfg.SplitMode != "on" && actProf != routing.ProfileGlobal {
 		var srsRules []map[string]any
 		srsRuleSets, srsRules = routing.BuildSingBoxSRSSection(cfg.SRSCacheDir, *cfg.ServiceToggles, actProf)
 		if len(srsRules) > 0 {
@@ -255,11 +260,52 @@ func BuildSingBoxJSON(cfg RuntimeConfig) ([]byte, error) {
 		}
 	}
 
-	// Prevent TUN routing loops when sing-box chains into a local Xray-core sidecar process:
-	// exclude the remote Xray server IP from TUN routes and route xray.exe + remote host direct.
+	// Build security guard rules that MUST sit right after sniff + hijack-dns:
+	// 1) Anti-LAN-SSRF when AllowLAN is enabled (prevent Wi-Fi clients hitting localhost/private host services)
+	// 2) Multicast / mDNS / LLMNR / NetBIOS / SSDP leak rejection (before ip_is_private -> direct)
+	// 3) IPv6 untunneled leak rejection in TUN / Strict mode
+	// 4) WebRTC / STUN UDP leak blocking (3478, 5349, 19302-19309) when enabled
+	var guardRules []map[string]any
+	if cfg.AllowLAN {
+		guardRules = append(guardRules, map[string]any{
+			"source_ip_cidr": []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"},
+			"ip_cidr":        []string{"127.0.0.0/8", "::1/128", "169.254.0.0/16"},
+			"action":         "reject",
+		})
+	}
+	if cfg.Mode == "tun" || hasTUNInbound(inbounds) || cfg.BlockIPv6 || cfg.BlockWebRTCSTUN {
+		guardRules = append(guardRules,
+			map[string]any{
+				"ip_cidr": []string{"224.0.0.0/4", "255.255.255.255/32", "ff00::/8"},
+				"action":  "reject",
+			},
+			map[string]any{
+				"network": "udp",
+				"port":    []int{137, 138, 1900, 5353, 5355},
+				"action":  "reject",
+			},
+			map[string]any{
+				"ip_version": 6,
+				"action":     "reject",
+			},
+		)
+	}
+	if cfg.BlockWebRTCSTUN {
+		guardRules = append(guardRules, map[string]any{
+			"network": "udp",
+			"port":    []int{3478, 5349, 19302, 19303, 19304, 19305, 19306, 19307, 19308, 19309},
+			"action":  "reject",
+		})
+	}
+
+	// Prevent TUN routing loops when sing-box chains into our bundled Xray-core sidecar process:
+	// prefer exact canonical process_path (prevents basename spoofing by spyware renamed xray.exe).
+	var xrayDirectRules []map[string]any
 	if bypassHost := strings.TrimSpace(cfg.XrayBypassHost); bypassHost != "" {
-		xrayDirectRules := []map[string]any{
-			{"process_name": []string{"xray.exe", "xray"}, "outbound": "direct"},
+		if xp := strings.TrimSpace(cfg.XrayBinaryPath); xp != "" {
+			xrayDirectRules = append(xrayDirectRules, map[string]any{"process_path": []string{xp}, "outbound": "direct"})
+		} else {
+			xrayDirectRules = append(xrayDirectRules, map[string]any{"process_name": []string{"xray.exe", "xray"}, "outbound": "direct"})
 		}
 		var excludeCIDRs []string
 		if ip := net.ParseIP(bypassHost); ip != nil {
@@ -292,53 +338,56 @@ func BuildSingBoxJSON(cfg RuntimeConfig) ([]byte, error) {
 				}
 			}
 		}
-		cleanRules = append(xrayDirectRules, cleanRules...)
 	}
 
-	// Guarantee protocol sniffing and DNS hijacking rules are at the front whenever TUN is active
-	// so OS DNS queries entering valtis-tun0 are always resolved cleanly by sing-box.
-	if cfg.Mode == "tun" || hasTUNInbound(inbounds) {
-		hasSniff, hasHijack := false, false
-		for _, r := range cleanRules {
-			if a, _ := r["action"].(string); a == "sniff" {
-				hasSniff = true
-			} else if a == "hijack-dns" {
-				hasHijack = true
-			}
+	// ALWAYS strip scattered sniff/hijack-dns entries and place them strictly at indices 0 and 1!
+	// Previously prepending srsRules/xrayDirectRules buried sniff/hijack-dns behind geoip-ru/geosite rules!
+	filteredRules := make([]map[string]any, 0, len(cleanRules))
+	for _, r := range cleanRules {
+		if a, _ := r["action"].(string); a == "sniff" || a == "hijack-dns" {
+			continue
 		}
-		prefix := make([]map[string]any, 0, 2)
-		if !hasSniff {
-			prefix = append(prefix, map[string]any{"action": "sniff"})
-		}
-		if !hasHijack {
-			prefix = append(prefix, map[string]any{"protocol": "dns", "action": "hijack-dns"})
-		}
-		if len(prefix) > 0 {
-			cleanRules = append(prefix, cleanRules...)
-		}
+		filteredRules = append(filteredRules, r)
 	}
+	orderedRules := make([]map[string]any, 0, 2+len(xrayDirectRules)+len(guardRules)+len(filteredRules))
+	orderedRules = append(orderedRules,
+		map[string]any{"action": "sniff"},
+		map[string]any{"protocol": "dns", "action": "hijack-dns"},
+	)
+	orderedRules = append(orderedRules, xrayDirectRules...)
+	orderedRules = append(orderedRules, guardRules...)
+	orderedRules = append(orderedRules, filteredRules...)
+	cleanRules = orderedRules
 
-	dnsBypassProcs := append([]string(nil), cfg.SplitProcs...)
+	var xrayDNSProcs []string
 	if strings.TrimSpace(cfg.XrayBypassHost) != "" {
-		dnsBypassProcs = append(dnsBypassProcs, "xray.exe", "xray")
+		xrayDNSProcs = []string{"xray.exe", "xray"}
+	}
+	effSplitMode := strings.ToLower(strings.TrimSpace(cfg.SplitMode))
+	if effSplitMode == "" && len(cfg.SplitProcs) > 0 {
+		effSplitMode = "bypass"
 	}
 
-	var dnsBlock map[string]any
+	var effDNSCfg dnsconfig.Config
 	if cfg.DNSConfig != nil {
-		dnsBlock = dnsconfig.BuildSingBoxDNS(*cfg.DNSConfig, dnsBypassProcs)
+		effDNSCfg = *cfg.DNSConfig
 	} else {
-		fallbackDNS := dnsconfig.DefaultConfig()
+		effDNSCfg = dnsconfig.DefaultConfig()
 		if cfg.DNSMode != "" {
-			fallbackDNS.Mode = dnsconfig.Mode(cfg.DNSMode)
+			effDNSCfg.Mode = dnsconfig.Mode(cfg.DNSMode)
 		}
 		if cfg.CustomDNS != "" {
-			fallbackDNS.CustomURL = cfg.CustomDNS
+			effDNSCfg.CustomURL = cfg.CustomDNS
 		}
 		if rs.DNS.DirectDNS != "" {
-			fallbackDNS.LocalDirectDNS = rs.DNS.DirectDNS
+			effDNSCfg.LocalDirectDNS = rs.DNS.DirectDNS
 		}
-		dnsBlock = dnsconfig.BuildSingBoxDNS(fallbackDNS, dnsBypassProcs)
 	}
+	// Never leak .ru DNS queries over ISP in ProfileGlobal or Multi-Hop (e.g. Moscow -> Italy)!
+	if actProf == routing.ProfileGlobal || cfg.ChainEntryOutbound != nil {
+		effDNSCfg.RUDirectDNS = false
+	}
+	dnsBlock := dnsconfig.BuildSingBoxDNSWithMode(effDNSCfg, effSplitMode, cfg.SplitProcs, xrayDNSProcs)
 	// If Xray sidecar connects to a domain-based server, resolve that host via dns-direct
 	// to prevent DNS bootstrap deadlock when TUN intercepts system DNS queries.
 	if bypassHost := strings.TrimSpace(cfg.XrayBypassHost); bypassHost != "" && net.ParseIP(bypassHost) == nil {
@@ -405,6 +454,9 @@ func normalizeWireGuardEndpoint(ob map[string]any, tag string) map[string]any {
 	}
 	if mtu, ok := ob["mtu"]; ok {
 		ep["mtu"] = mtu
+	}
+	if detour, ok := ob["detour"]; ok {
+		ep["detour"] = detour
 	}
 	peer := map[string]any{
 		"allowed_ips": []string{"0.0.0.0/0", "::/0"},

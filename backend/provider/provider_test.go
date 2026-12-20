@@ -75,18 +75,21 @@ func TestProviderRemoteConfigSignVerifyFetchCacheAndLocks(t *testing.T) {
 	cfg := sampleAcmeConfig(t, priv)
 	raw, _ := json.Marshal(cfg)
 
-	// 1. Valid Ed25519 signature passes; tampered payload fails
-	if err := VerifySignature(cfg, ""); err != nil {
+	// 1. Valid Ed25519 signature passes against pinned key; empty pinned key, tampered payload, or missing sig fail
+	if err := VerifySignature(cfg, ""); !errors.Is(err, ErrMissingPublicKey) {
+		t.Fatalf("expected ErrMissingPublicKey when expectedPubKey is empty (no self-signed bypass), got %v", err)
+	}
+	if err := VerifySignature(cfg, cfg.PublicKey); err != nil {
 		t.Fatalf("VerifySignature failed on valid config: %v", err)
 	}
 	tampered := cfg
 	tampered.Brand.Name = "EvilVPN"
-	if err := VerifySignature(tampered, ""); !errors.Is(err, ErrInvalidSignature) {
+	if err := VerifySignature(tampered, cfg.PublicKey); !errors.Is(err, ErrInvalidSignature) {
 		t.Fatalf("expected ErrInvalidSignature on tampered config, got %v", err)
 	}
 	unsigned := cfg
 	unsigned.Signature = ""
-	if err := VerifySignature(unsigned, ""); !errors.Is(err, ErrMissingSignature) {
+	if err := VerifySignature(unsigned, cfg.PublicKey); !errors.Is(err, ErrMissingSignature) {
 		t.Fatalf("expected ErrMissingSignature, got %v", err)
 	}
 

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"valtis-next/backend/automation"
@@ -363,5 +365,149 @@ func TestCoreServiceAegisConfigFeaturesWaveAndPersistence(t *testing.T) {
 	reset := svc2.ResetAegisDefaults()
 	if reset.Server != "203.0.113.55" || reset.ActiveGear != aegis.GearXHTTPReality {
 		t.Fatalf("ResetAegisDefaults should keep server endpoint and restore defaults: %+v", reset)
+	}
+}
+
+func TestRedTeamSecurityHardeningRegressions(t *testing.T) {
+	// 1. Privacy-first defaults: SendHWID=false, SplitProcesses empty, BlockWebRTCSTUN=true
+	def := DefaultClientSettings()
+	if def.SendHWID {
+		t.Fatal("SendHWID must default to false (zero hardware tracking)")
+	}
+	if len(def.SplitProcesses) != 0 {
+		t.Fatalf("SplitProcesses must default to empty (zero P2P/Steam IP leaks), got %v", def.SplitProcesses)
+	}
+	if def.BlockWebRTCSTUN == nil || !*def.BlockWebRTCSTUN {
+		t.Fatal("BlockWebRTCSTUN must default to true")
+	}
+
+	// 2. DPAPI disk encryption at rest: secrets MUST NOT appear plaintext on Windows disk
+	storePath := filepath.Join(t.TempDir(), "valtis_dpapi_store.json")
+	eng := NewSingBoxEngine(state.NewStateService())
+	svc := NewCoreService(eng)
+	_ = svc.AttachStorage(storePath)
+
+	secretUUID := "deadbeef-cafe-4123-89ab-0123456789ef"
+	uri := "vless://" + secretUUID + "@198.51.100.42:443?security=tls&sni=example.com#Secret-Node"
+	if _, err := svc.ImportProfiles(uri); err != nil {
+		t.Fatalf("ImportProfiles failed: %v", err)
+	}
+	diskRaw, err := os.ReadFile(storePath)
+	if err != nil {
+		t.Fatalf("read store failed: %v", err)
+	}
+	if runtime.GOOS == "windows" {
+		if !strings.HasPrefix(string(diskRaw), "VALTIS_DPAPI_V1:") {
+			t.Fatalf("expected DPAPI-encrypted store prefix on Windows, got %.32q", string(diskRaw))
+		}
+		if strings.Contains(string(diskRaw), secretUUID) {
+			t.Fatal("secret UUID MUST NOT appear plaintext on disk when DPAPI is active")
+		}
+	}
+	svcReload := NewCoreService(NewSingBoxEngine(state.NewStateService()))
+	if err := svcReload.AttachStorage(storePath); err != nil {
+		t.Fatalf("reload DPAPI store failed: %v", err)
+	}
+	if got := svcReload.GetProfiles(); len(got) != 1 || !strings.Contains(got[0].RawURI, secretUUID) {
+		t.Fatalf("DPAPI decrypt/reload did not restore profile cleanly: %+v", got)
+	}
+
+	// 3. Sing-box TUN JSON: sniff & hijack-dns strictly at rules[0..1], IPv6 ULA + reject, WebRTC/STUN UDP reject, Telegram -> proxy
+	srsDir := t.TempDir()
+	toggles := routing.DefaultServiceRoutingToggles()
+	rawJSON, err := BuildSingBoxJSON(RuntimeConfig{
+		Profile: Profile{
+			ID:       "hardened-tun-1",
+			Name:     "Hardened TUN",
+			Protocol: "vless",
+			Address:  "198.51.100.42",
+			Port:     443,
+			Outbound: map[string]any{
+				"type":        "vless",
+				"tag":         "proxy",
+				"server":      "198.51.100.42",
+				"server_port": 443,
+				"uuid":        secretUUID,
+			},
+		},
+		Mode:                 "tun",
+		RuleSet:              routing.DefaultRuleSet(),
+		SRSCacheDir:          srsDir,
+		ServiceToggles:       &toggles,
+		ActiveRoutingProfile: routing.ProfileSmart,
+		XrayBypassHost:       "198.51.100.42",
+		XrayBinaryPath:       `C:\Program Files\VALTIS\core\xray.exe`,
+		BlockWebRTCSTUN:      true,
+		BlockIPv6:            true,
+	})
+	if err != nil {
+		t.Fatalf("BuildSingBoxJSON(hardened tun) failed: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(rawJSON, &doc); err != nil {
+		t.Fatalf("invalid sing-box JSON: %v", err)
+	}
+	txt := string(rawJSON)
+	if !strings.Contains(txt, "fdfe:dcba:9876::1/126") {
+		t.Fatal("TUN inbound missing IPv6 ULA address to blackhole OS IPv6 leaks")
+	}
+	if !strings.Contains(txt, `"strategy": "ipv4_only"`) {
+		t.Fatal("DNS config missing ipv4_only strategy to prevent AAAA leaks")
+	}
+	if !strings.Contains(txt, "91.108.0.0/16") {
+		t.Fatal("Telegram MTProto CIDR 91.108.0.0/16 missing from proxy rules")
+	}
+	routeObj := doc["route"].(map[string]any)
+	rules := routeObj["rules"].([]any)
+	if len(rules) < 4 {
+		t.Fatalf("expected >=4 route rules, got %d", len(rules))
+	}
+	r0 := rules[0].(map[string]any)
+	r1 := rules[1].(map[string]any)
+	if r0["action"] != "sniff" || r1["action"] != "hijack-dns" {
+		t.Fatalf("sniff and hijack-dns MUST be strictly rules[0] and rules[1], got r0=%v r1=%v", r0, r1)
+	}
+	if !strings.Contains(txt, "19302") || !strings.Contains(txt, "3478") || !strings.Contains(txt, "5353") || !strings.Contains(txt, `"ip_version": 6`) {
+		t.Fatal("missing WebRTC/STUN UDP, mDNS/LLMNR, or IPv6 reject security guard rules")
+	}
+
+	// 4. Reload Kill-Switch continuity: reloadActiveProfile MUST NOT fire StateIdle hook
+	var sawIdleDuringReload bool
+	var reloadingNow bool
+	eng.AddStateHook(func(st state.ConnectionState, _ RuntimeConfig) error {
+		if reloadingNow && st == state.StateIdle {
+			sawIdleDuringReload = true
+		}
+		return nil
+	})
+	tcfg := tunnel.DefaultConfig()
+	tcfg.Mode = tunnel.ModeSOCKS5
+	tcfg.SOCKS5Port = 29731
+	_, _ = svc.UpdateTunnelConfig(tcfg)
+	if _, err := svc.StartProfile("ss://YWVzLTI1Ni1nY206c2VjcmV0@127.0.0.1:8388#KS-Reload"); err != nil {
+		t.Fatalf("StartProfile failed: %v", err)
+	}
+	defer func() { _ = svc.Stop() }()
+	reloadingNow = true
+	if err := svc.reloadActiveProfile(); err != nil {
+		t.Fatalf("reloadActiveProfile failed: %v", err)
+	}
+	reloadingNow = false
+	if sawIdleDuringReload {
+		t.Fatal("WFP Kill Switch leak: reloadActiveProfile fired StateIdle and dropped firewall filters mid-reload!")
+	}
+
+	// 5. Keygen, 1-click Max Privacy preset, and Moscow -> Italy RU-Bridge configurator
+	kp, err := svc.GenerateAegisKeyPair()
+	if err != nil || kp.UUID == "" || kp.RealityPrivateKey == "" || kp.RealityPublicKey == "" || kp.AnyTLSPassword == "" {
+		t.Fatalf("GenerateAegisKeyPair failed: %+v err=%v", kp, err)
+	}
+	privSum, err := svc.ApplyMaximumPrivacyPreset()
+	if err != nil || privSum.RoutingProfile != "global" || !privSum.BlockIPv6 || !privSum.BlockWebRTCSTUN || privSum.SendHWID {
+		t.Fatalf("ApplyMaximumPrivacyPreset failed: %+v err=%v", privSum, err)
+	}
+	brCfg, err := svc.ConfigureRUEUBridge("203.0.113.50", "vk.com", "198.51.100.90", true)
+	if err != nil || brCfg.ActiveGear != aegis.GearRUBridge || !brCfg.BridgeOnly || brCfg.BridgeSNI != "vk.com" {
+		t.Fatalf("ConfigureRUEUBridge failed: %+v err=%v", brCfg, err)
 	}
 }

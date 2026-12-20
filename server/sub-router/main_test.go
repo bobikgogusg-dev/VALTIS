@@ -103,8 +103,8 @@ func TestSmartUserAgentSubscriptionRouting(t *testing.T) {
 			if rr.Code != http.StatusOK {
 				t.Fatalf("status=%d body=%q", rr.Code, rr.Body.String())
 			}
-			if got := rr.Header().Get("X-Valtis-Client-Kind"); got != tc.wantKind {
-				t.Fatalf("X-Valtis-Client-Kind=%q, want %q", got, tc.wantKind)
+			if rr.Header().Get("X-Valtis-Client-Kind") != "" {
+				t.Fatalf("must NOT emit fingerprintable X-Valtis-Client-Kind header")
 			}
 			if !strings.HasPrefix(rr.Header().Get("profile-title"), "base64:") {
 				t.Fatalf("missing base64 profile-title header")
@@ -131,13 +131,22 @@ func TestSmartUserAgentSubscriptionRouting(t *testing.T) {
 		})
 	}
 
-	// Browser request receives decoy HTML (zero leaked keys!)
-	reqBrowser := httptest.NewRequest(http.MethodGet, "/sub/demo-token-42", nil)
-	reqBrowser.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/134.0.0.0")
-	rrB := httptest.NewRecorder()
-	handler.ServeHTTP(rrB, reqBrowser)
-	if rrB.Code != http.StatusOK || strings.Contains(rrB.Body.String(), "vless://") || !strings.Contains(rrB.Body.String(), "CDN Asset Edge") {
-		t.Fatalf("browser decoy failed: code=%d body=%q", rrB.Code, rrB.Body.String())
+	// Browser, curl, and scanner requests MUST receive decoy HTML (zero leaked keys & zero ?client= bypass!)
+	for _, ua := range []string{
+		"Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/142.0.0.0",
+		"curl/8.7.1",
+		"python-requests/2.32",
+		"",
+	} {
+		reqDecoy := httptest.NewRequest(http.MethodGet, "/sub/demo-token-42?client=valtis&format=raw", nil)
+		if ua != "" {
+			reqDecoy.Header.Set("User-Agent", ua)
+		}
+		rrB := httptest.NewRecorder()
+		handler.ServeHTTP(rrB, reqDecoy)
+		if rrB.Code != http.StatusOK || strings.Contains(rrB.Body.String(), "vless://") || !strings.Contains(rrB.Body.String(), "CDN Asset Edge") {
+			t.Fatalf("decoy failed for UA=%q: code=%d body=%q", ua, rrB.Code, rrB.Body.String())
+		}
 	}
 
 	// Invalid token returns 404

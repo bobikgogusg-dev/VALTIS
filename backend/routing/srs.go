@@ -315,6 +315,11 @@ func BuildSingBoxSRSSection(cacheDir string, toggles ServiceRoutingToggles, acti
 				"outbound":      "proxy",
 			})
 		}
+		// Official Telegram AS62041 MTProto DC CIDRs so raw-IP Telegram connections never leak outside VPN
+		rules = append(rules, map[string]any{
+			"ip_cidr":  []string{"91.108.0.0/16", "149.154.160.0/20", "91.105.192.0/23", "185.76.151.0/24"},
+			"outbound": "proxy",
+		})
 	}
 	if toggles.RUDirect && activeProfile != ProfileGlobal {
 		var ruTags []string

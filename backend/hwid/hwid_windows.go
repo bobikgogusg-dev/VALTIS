@@ -3,7 +3,6 @@
 package hwid
 
 import (
-	"fmt"
 	"net"
 	"os"
 	"strconv"
@@ -31,18 +30,13 @@ func detectDeviceInfo() DeviceInfo {
 
 func detectWindowsVersion() string {
 	buildStr := readRegString(registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\Windows NT\CurrentVersion`, "CurrentBuildNumber")
-	displayVer := readRegString(registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\Windows NT\CurrentVersion`, "DisplayVersion")
 	if buildNum, err := strconv.Atoi(buildStr); err == nil && buildNum > 0 {
-		major := "10"
 		if buildNum >= 22000 {
-			major = "11"
+			return "Windows 11"
 		}
-		if displayVer != "" {
-			return fmt.Sprintf("%s %s (%d)", major, displayVer, buildNum)
-		}
-		return fmt.Sprintf("%s (%d)", major, buildNum)
+		return "Windows 10"
 	}
-	return "11"
+	return "Windows 11"
 }
 
 func detectWindowsModel() string {
@@ -70,9 +64,7 @@ func detectWindowsModel() string {
 	if len(parts) > 0 {
 		return strings.Join(parts, " ")
 	}
-	if host, err := os.Hostname(); err == nil && strings.TrimSpace(host) != "" {
-		return strings.TrimSpace(host)
-	}
+	// Never leak the user's real OS hostname in HTTP headers
 	return "Windows PC"
 }
 

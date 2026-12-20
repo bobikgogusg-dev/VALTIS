@@ -64,3 +64,28 @@ curl -fsSL "https://stat.ripe.net/data/prefix-overview/data.json?resource=<RU_VD
   - `ServerAliveInterval=25` and `ServerAliveCountMax=3` (fast dead-peer detection on the internal SSH management channel; never exposed to client-facing DPI as a VPN heartbeat).
   - `Restart=always` and `RestartSec=5s` managed by systemd.
 - Companion check `server/scripts/healthcheck.sh` verifies both SSH control liveness and end-to-end reachability through `RU:443 -> EU` and exits non-zero on failure for external monitoring or systemd `OnFailure` hooks.
+
+---
+
+## 4. Hardened RU-EU Bridge (`Moscow -> Italy` / `RU -> EU`) for Maximum IP Hiding & Whitelist Survival
+
+### Why RU -> EU Bridge Beats Direct Home Wi-Fi -> EU
+1. **Your local ISP / TSPU never sees a cross-border VPN connection from your Wi-Fi:**
+   - Client connects ONLY to a domestic whitelisted RU IP (`Yandex Cloud`, `VK Cloud`, `Selectel`, `Timeweb`) on `TCP 443` using a domestic RU SNI donor (`vk.com`, `ya.ru`, `ozon.ru`, `yandex.ru`, `max.ru`) with strict 1:1 REALITY `serverNames == dest` parity.
+2. **Destination sites never see your home Wi-Fi or RU IP:**
+   - All internet traffic exits through EU-VDS (e.g., Italy, Poland, or France).
+3. **EU exit IP never leaks to clients or ISP scrapers (`BridgeOnly: true`):**
+   - Enable **BridgeOnly** in VALTIS (`Настройки -> Протокол -> Мост РФ -> ЕС`).
+   - Client WFP Kill Switch, `Profile.Address`, exported URIs, and `sub-router` responses emit **ONLY** the RU Bridge IP (`bridge_address`), hiding the EU exit IP completely so leaked client subscriptions cannot burn your EU exit node!
+4. **Forward to Single-Port `:443` SNI Multiplexer (not raw `:8443`):**
+   - Point RU-VDS `:443` forwarding to EU-VDS `:443` (where `nginx-sni-443.conf` or `haproxy-sni-443.cfg` routes by TLS ClientHello SNI):
+     - `vk.com` / `ya.ru` / `ozon.ru` -> `127.0.0.1:10445` (Xray Gear 5 RU-Bridge REALITY with `dest: vk.com:443`)
+     - `www.microsoft.com` -> `127.0.0.1:10443` (Xray Gear 1 XHTTP + REALITY + ML-KEM-768)
+     - `www.apple.com` -> `127.0.0.1:8443` (Xray Gear 2 Vision + REALITY)
+     - `anytls.your-domain.example` -> `127.0.0.1:8444` (sing-box Gear 3 AnyTLS, loopback-only)
+     - Unknown SNI / active probes -> `127.0.0.1:10447` (local static HTTPS decoy, zero amplification)
+5. **Backhaul Hardening (Eliminating TCP-over-TCP & Cross-Border SSH Fingerprint):**
+   - The default `valtis-cascade-tunnel.service` (`ssh -R`) keeps **zero VPN binaries** on RU-VDS.
+   - For high-throughput production under heavy TSPU cross-border inspection, replace or wrap the `RU <-> EU` backhaul with an **obfuscated TLS 1.3 / XHTTP reverse tunnel** or **HAProxy/Nginx L4 `proxy_protocol` stream** over a dedicated peering IP, avoiding long-lived plaintext-header SSH streams across the RU border and eliminating TCP-over-TCP congestion collapse.
+6. **Client-Side Pairing (Zero Local Leaks):**
+   - When using a `Moscow -> Italy` bridge, activate **1-click Maximum Privacy** in VALTIS (`Global` routing, `RUDirectDNS = false`, `DoH`, `Block IPv6`, `Block WebRTC/STUN UDP`, `Block mDNS/LLMNR/NetBIOS`, `SendHWID = false`, `SplitProcesses = []`, `TUN + WFP Kill Switch`). This guarantees your Wi-Fi DNS, IPv6, and WebRTC NEVER bypass the Moscow bridge.

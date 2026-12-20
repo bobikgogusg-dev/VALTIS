@@ -279,7 +279,7 @@ func (s *CoreService) SetSubscriptionRoutingProfile(subID, routingProfile string
 	return s.GetSubscriptions(), nil
 }
 
-func (s *CoreService) resolveProfileRoutingAndChain(chosen Profile) (*routing.Engine, routing.ProfileID, map[string]any, string) {
+func (s *CoreService) resolveProfileRoutingAndChain(chosen Profile) (*routing.Engine, routing.ProfileID, map[string]any, string, error) {
 	s.ensureRoutingEngine()
 	s.mu.RLock()
 	baseEng := s.routingEng
@@ -299,12 +299,21 @@ func (s *CoreService) resolveProfileRoutingAndChain(chosen Profile) (*routing.En
 	}
 	var chainOb map[string]any
 	var chainName string
-	if entryID != "" && entryID != chosen.ID && !RequiresXrayCore(chosen) {
-		for _, p := range s.profiles {
-			if p.ID == entryID && p.Outbound != nil && !RequiresXrayCore(p) {
-				chainOb = cloneMap(p.Outbound)
-				chainName = p.Name
-				break
+	var chainErr error
+	if entryID != "" && entryID != chosen.ID {
+		if RequiresXrayCore(chosen) {
+			// FAIL CLOSED: never silently drop Multi-Hop (e.g. Moscow -> Italy) and dial EU exit directly from Wi-Fi!
+			chainErr = fmt.Errorf("Multi-Hop (мост) не поддерживается напрямую поверх Xray XHTTP; переключите выходной узел на Gear 2 (Vision) / Gear 5 (RU-мост) или отключите цепочку")
+		} else {
+			for _, p := range s.profiles {
+				if p.ID == entryID && p.Outbound != nil && !RequiresXrayCore(p) {
+					chainOb = cloneMap(p.Outbound)
+					chainName = p.Name
+					break
+				}
+			}
+			if chainOb == nil {
+				chainErr = fmt.Errorf("входной узел Multi-Hop (%s) недоступен или использует XHTTP; подключение отменено во избежание утечки реального IP", entryID)
 			}
 		}
 	}
@@ -320,5 +329,5 @@ func (s *CoreService) resolveProfileRoutingAndChain(chosen Profile) (*routing.En
 			effProf = routing.ProfileID(subRP)
 		}
 	}
-	return effEng, effProf, chainOb, chainName
+	return effEng, effProf, chainOb, chainName, chainErr
 }

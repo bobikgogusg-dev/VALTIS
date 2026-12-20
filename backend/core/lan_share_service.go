@@ -1,6 +1,8 @@
 package core
 
 import (
+	crand "crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"net"
 	"strings"
@@ -99,6 +101,13 @@ func (s *CoreService) GetLANShareInfo() LANShareInfo {
 
 	httpURL := fmt.Sprintf("http://%s:%d", primary, httpPort)
 	socksURL := fmt.Sprintf("socks5://%s:%d", primary, socksPort)
+	if tEng != nil {
+		c := tEng.Config()
+		if allowLAN && strings.TrimSpace(c.Username) != "" && strings.TrimSpace(c.Password) != "" {
+			httpURL = fmt.Sprintf("http://%s:%s@%s:%d", c.Username, c.Password, primary, httpPort)
+			socksURL = fmt.Sprintf("socks5://%s:%s@%s:%d", c.Username, c.Password, primary, socksPort)
+		}
+	}
 	qr, _ := GenerateQRDataURL(httpURL)
 
 	return LANShareInfo{
@@ -114,7 +123,8 @@ func (s *CoreService) GetLANShareInfo() LANShareInfo {
 	}
 }
 
-// SetAllowLANSharing toggles LAN sharing (0.0.0.0 bind on local HTTP/SOCKS5 listeners) and reloads if connected.
+// SetAllowLANSharing toggles LAN sharing (0.0.0.0 bind on local HTTP/SOCKS5 listeners) with mandatory
+// auto-generated proxy authentication (never opens an unauthenticated proxy to the Wi-Fi network).
 func (s *CoreService) SetAllowLANSharing(enabled bool) (LANShareInfo, error) {
 	s.mu.Lock()
 	s.ensureTunnelEngineLocked()
@@ -123,6 +133,12 @@ func (s *CoreService) SetAllowLANSharing(enabled bool) (LANShareInfo, error) {
 	if tEng != nil {
 		cfg := tEng.Config()
 		cfg.AllowLAN = enabled
+		if enabled && (strings.TrimSpace(cfg.Username) == "" || strings.TrimSpace(cfg.Password) == "") {
+			var b [12]byte
+			_, _ = crand.Read(b[:])
+			cfg.Username = "valtis"
+			cfg.Password = hex.EncodeToString(b[:])
+		}
 		if _, err := tEng.UpdateConfig(cfg); err != nil {
 			return s.GetLANShareInfo(), err
 		}

@@ -16,9 +16,8 @@ const (
 	// DefaultPipePath is the Windows Named Pipe exposed by the LocalSystem ValtisNext SCM service.
 	DefaultPipePath = `\\.\pipe\valtis-next-wfp`
 	// DefaultPipeSDDL grants Full Access to LocalSystem (SY) and Built-in Administrators (BA),
-	// and Read/Write access to Authenticated Users (AU) so the unprivileged desktop GUI can send
-	// kill-switch commands without Administrator elevation.
-	DefaultPipeSDDL = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)"
+	// and Read/Write strictly to Interactive Users (IU) with Medium+ Mandatory Integrity (blocks Low-IL/AppContainer spyware).
+	DefaultPipeSDDL = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)S:(ML;;NW;;;ME)"
 )
 
 // ErrServiceUnavailable is returned by the unprivileged GUI when the ValtisNext SCM service is not running.
@@ -132,6 +131,12 @@ func (s *WFPServiceServer) acceptLoop(ln net.Listener) {
 func (s *WFPServiceServer) handleConn(conn net.Conn) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+
+	// Verify caller executable path/PID via GetNamedPipeClientProcessId (blocks arbitrary local spyware!)
+	if err := verifyPipeClient(conn); err != nil {
+		writeIPCResponse(conn, IPCResponse{OK: false, Error: "unauthorized ipc peer: " + err.Error()})
+		return
+	}
 
 	scanner := bufio.NewScanner(conn)
 	scanner.Buffer(make([]byte, 0, 16384), 2*1024*1024)

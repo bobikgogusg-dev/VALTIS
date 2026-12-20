@@ -1,6 +1,7 @@
 package ping
 
 import (
+	crand "crypto/rand"
 	"crypto/tls"
 	"encoding/base64"
 	"errors"
@@ -15,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	utls "github.com/metacubex/utls"
 
 	"valtis-next/backend/protocols/aegis"
 )
@@ -340,20 +343,23 @@ func probeTLS(target, sni string, timeout time.Duration) (float64, error) {
 	return float64(time.Since(start).Microseconds()) / 1000.0, nil
 }
 
-// probeCustomProtocol performs a real VALTIS-Aegis protocol handshake probe over TCP for valtis-aegis:// URIs.
-func probeCustomProtocol(uri string, timeout time.Duration, seed int64) (float64, error) {
+// probeCustomProtocol performs a Chrome uTLS probe on public WAN valtis-aegis:// endpoints
+// (never sending raw 112-byte random blobs or predictable math/rand keys over the WAN).
+func probeCustomProtocol(uri string, timeout time.Duration, _ int64) (float64, error) {
 	u, err := url.Parse(strings.TrimSpace(uri))
 	if err != nil || u.Host == "" {
 		return 0, fmt.Errorf("protocol ping: invalid URI %q", uri)
 	}
 	scheme := strings.ToLower(u.Scheme)
 	addr := ensurePort(u.Host, "443")
+	host := u.Hostname()
 	q := u.Query()
-	psk := decodeKeyOrDefault(q.Get("psk"), "0123456789abcdef0123456789abcdef")
+	sni := q.Get("sni")
+	if strings.TrimSpace(sni) == "" {
+		sni = "www.microsoft.com"
+	}
 
 	start := time.Now()
-	nowSec := start.Unix()
-	rng := rand.New(rand.NewSource(seed))
 	switch scheme {
 	case "valtis-aegis", "aegis":
 		conn, err := net.DialTimeout("tcp", addr, timeout)
@@ -362,7 +368,20 @@ func probeCustomProtocol(uri string, timeout time.Duration, seed int64) (float64
 		}
 		defer conn.Close()
 		_ = conn.SetDeadline(time.Now().Add(timeout))
-		_, wire, err := aegis.BuildClientHello(rng, psk, "www.microsoft.com", nowSec)
+		isLoopback := host == "127.0.0.1" || host == "localhost" || host == "::1"
+		if !isLoopback {
+			uConn := utls.UClient(conn, &utls.Config{ServerName: sni, MinVersion: utls.VersionTLS13}, utls.HelloChrome_Auto)
+			if err := uConn.Handshake(); err != nil {
+				return 0, fmt.Errorf("protocol ping (%s) utls: %w", scheme, err)
+			}
+			return float64(time.Since(start).Microseconds()) / 1000.0, nil
+		}
+		psk := decodeKeyOrDefault(q.Get("psk"), "")
+		if len(psk) < 32 {
+			psk = make([]byte, 32)
+			_, _ = crand.Read(psk)
+		}
+		_, wire, err := aegis.BuildClientHello(crand.Reader, psk, sni, start.Unix())
 		if err != nil {
 			return 0, fmt.Errorf("protocol ping (%s) build hello: %w", scheme, err)
 		}

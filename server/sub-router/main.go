@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"html"
 	"log"
 	"net/http"
 	"os"
@@ -74,22 +75,29 @@ func DetectClientKind(userAgent string) ClientKind {
 	case strings.Contains(ua, "mozilla/"):
 		return ClientBrowser
 	default:
-		// CLI fetchers (curl/wget/generic VPN clients) receive universal Xray-compatible VLESS links.
-		return ClientXray
+		// Hardened: unknown User-Agents (curl, scanners, DPI crawlers) receive decoy HTML, never raw VPN keys!
+		return ClientBrowser
 	}
 }
 
 // SelectURIsForClient chooses only 100% natively supported links for the detected client engine.
-func SelectURIsForClient(kind ClientKind, b aegis.CompatExportBundle) []string {
+// When BridgeOnly is active on the user's config, hidden EU exit IPs are omitted completely.
+func SelectURIsForClient(kind ClientKind, b aegis.CompatExportBundle, bridgeOnly bool) []string {
 	out := make([]string, 0, 6)
 	add := func(u string) {
 		if strings.TrimSpace(u) != "" {
 			out = append(out, u)
 		}
 	}
+	if bridgeOnly && strings.TrimSpace(b.BridgeURI) != "" {
+		if kind == ClientValtis {
+			add(b.ValtisURI)
+		}
+		add(b.BridgeURI)
+		return out
+	}
 	switch kind {
 	case ClientValtis:
-		// Full adaptive 5-gear valtis-aegis:// link first, plus standard fallbacks
 		add(b.ValtisURI)
 		add(b.XHTTPRealityURI)
 		add(b.VisionRealityURI)
@@ -97,20 +105,17 @@ func SelectURIsForClient(kind ClientKind, b aegis.CompatExportBundle) []string {
 		add(b.CDNURI)
 		add(b.BridgeURI)
 	case ClientDual:
-		// v2rayN supports all 5 standard gears (Xray XHTTP + Vision + CDN + RU-Bridge + sing-box AnyTLS)
 		add(b.XHTTPRealityURI)
 		add(b.VisionRealityURI)
 		add(b.AnyTLSURI)
 		add(b.CDNURI)
 		add(b.BridgeURI)
 	case ClientSingBox:
-		// Hiddify / Nekobox / Mihomo / sing-box: Vision + AnyTLS + CDN + RU-Bridge
 		add(b.VisionRealityURI)
 		add(b.AnyTLSURI)
 		add(b.CDNURI)
 		add(b.BridgeURI)
 	default:
-		// Happ / V2RayTun / Shadowrocket (Xray-core): 4 native VLESS gears (no unsupported anytls://)
 		add(b.XHTTPRealityURI)
 		add(b.VisionRealityURI)
 		add(b.CDNURI)
@@ -155,18 +160,13 @@ func NewHandler(cfg ServerConfig) http.Handler {
 		}
 
 		kind := DetectClientKind(r.Header.Get("User-Agent"))
-		if force := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("client"))); force != "" {
-			switch ClientKind(force) {
-			case ClientValtis, ClientXray, ClientDual, ClientSingBox:
-				kind = ClientKind(force)
-			}
-		}
 
-		// Protect against passive web crawlers and accidental browser clicks
+		// Protect against browsers, curl, active DPI crawlers, and scanners (zero query-param bypasses!)
 		if kind == ClientBrowser {
+			safeTitle := html.EscapeString(cfg.DecoyTitle)
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusOK)
-			_, _ = fmt.Fprintf(w, "<!doctype html><html><head><title>%s</title></head><body><h1>%s</h1><p>Status: OK</p></body></html>", cfg.DecoyTitle, cfg.DecoyTitle)
+			_, _ = fmt.Fprintf(w, "<!doctype html><html><head><title>%s</title></head><body><h1>%s</h1><p>Status: OK</p></body></html>", safeTitle, safeTitle)
 			return
 		}
 
@@ -175,7 +175,7 @@ func NewHandler(cfg ServerConfig) http.Handler {
 			http.Error(w, "invalid server configuration", http.StatusInternalServerError)
 			return
 		}
-		uris := SelectURIsForClient(kind, bundle)
+		uris := SelectURIsForClient(kind, bundle, matched.Config.BridgeOnly)
 		plain := strings.Join(uris, "\n") + "\n"
 
 		w.Header().Set("profile-title", "base64:"+base64.StdEncoding.EncodeToString([]byte(cfg.ProfileTitle)))
@@ -193,13 +193,8 @@ func NewHandler(cfg ServerConfig) http.Handler {
 			w.Header().Set("subscription-userinfo", fmt.Sprintf("upload=%d; download=%d; total=%d; expire=%d",
 				matched.UploadBytes, matched.DownloadBytes, matched.TotalBytes, matched.ExpireUnix))
 		}
-		w.Header().Set("X-Valtis-Client-Kind", string(kind))
+		// Never leak custom X-Valtis-* fingerprint headers to network observers!
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-
-		if strings.EqualFold(r.URL.Query().Get("format"), "raw") {
-			_, _ = w.Write([]byte(plain))
-			return
-		}
 		_, _ = w.Write([]byte(base64.StdEncoding.EncodeToString([]byte(plain))))
 	})
 	return mux

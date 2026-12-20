@@ -195,7 +195,37 @@ func FetchSubscription(subURL string, opts FetchOptions) (*Subscription, []Profi
 }
 
 func fetchSubOnce(subURL, ua string, opts FetchOptions) (*Subscription, []Profile, error) {
-	client := &http.Client{Timeout: 20 * time.Second}
+	origURL, perr := url.Parse(strings.TrimSpace(subURL))
+	if perr != nil || origURL.Host == "" {
+		return nil, nil, fmt.Errorf("некорректный URL подписки")
+	}
+	// Reject plaintext http:// for non-loopback subscription hosts (prevents ISP HWID/token interception)
+	if strings.EqualFold(origURL.Scheme, "http") {
+		h := strings.ToLower(origURL.Hostname())
+		if h != "127.0.0.1" && h != "localhost" && h != "::1" {
+			return nil, nil, errors.New("незащищенная подписка http:// заблокирована (используйте https://)")
+		}
+	}
+	client := &http.Client{
+		Timeout: 20 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("too many redirects")
+			}
+			// Block HTTPS -> HTTP protocol downgrade on redirects
+			if strings.EqualFold(origURL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+				return errors.New("redirect downgrade from https to http blocked")
+			}
+			// Strip device fingerprint headers on cross-origin redirects
+			if !strings.EqualFold(req.URL.Host, origURL.Host) {
+				req.Header.Del("x-hwid")
+				req.Header.Del("x-device-os")
+				req.Header.Del("x-ver-os")
+				req.Header.Del("x-device-model")
+			}
+			return nil
+		},
+	}
 	req, err := http.NewRequest(http.MethodGet, subURL, nil)
 	if err != nil {
 		return nil, nil, err

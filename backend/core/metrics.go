@@ -60,6 +60,8 @@ type ClientSettings struct {
 	SendHWID        bool     `json:"sendHwid"`
 	CloseToTray     *bool    `json:"closeToTray,omitempty"`
 	ProxyGuard      *bool    `json:"proxyGuard,omitempty"`
+	BlockWebRTCSTUN *bool    `json:"blockWebRtcStun,omitempty"`
+	PrivacyMode     string   `json:"privacyMode,omitempty"` // "standard" | "maximum"
 	Seed            int64    `json:"seed"`
 	SplitProcesses  []string `json:"splitProcesses"`
 	MixedPort       int      `json:"mixedPort"`
@@ -73,20 +75,23 @@ type ClientSettings struct {
 func DefaultClientSettings() ClientSettings {
 	defaultTrue1 := true
 	defaultTrue2 := true
+	defaultTrue3 := true
 	return ClientSettings{
-		ProtocolMode:   "native",
-		PreferredProto: "valtis-aegis",
-		Mode:           "proxy",
-		DNSMode:        "doh",
-		CustomDNS:      "https://1.1.1.1/dns-query",
-		KillSwitch:     false,
-		BatteryMode:    false,
-		SendHWID:       true,
-		CloseToTray:    &defaultTrue1,
-		ProxyGuard:     &defaultTrue2,
-		Seed:           42,
-		SplitProcesses: []string{"steam.exe", "qbittorrent.exe"},
-		MixedPort:      2080,
+		ProtocolMode:    "native",
+		PreferredProto:  "valtis-aegis",
+		Mode:            "proxy",
+		DNSMode:         "doh",
+		CustomDNS:       "https://1.1.1.1/dns-query",
+		KillSwitch:      false,
+		BatteryMode:     false,
+		SendHWID:        false, // Privacy-first default: do not broadcast permanent machine HWID unless user enables it
+		CloseToTray:     &defaultTrue1,
+		ProxyGuard:      &defaultTrue2,
+		BlockWebRTCSTUN: &defaultTrue3,
+		PrivacyMode:     "standard",
+		Seed:            42,
+		SplitProcesses:  []string{}, // Never leak P2P/BitTorrent or apps outside VPN by default!
+		MixedPort:       2080,
 	}
 }
 
@@ -441,7 +446,9 @@ func (s *CoreService) reloadActiveProfile() error {
 	if strings.TrimSpace(activeID) == "" {
 		return nil
 	}
-	// Stop active listeners and TUN adapter first so TunnelEngine.Prepare sees our own ports as free.
+	// Keep WFP Kill Switch ARMED across reload / autopilot gear-shift so zero packets leak in clear!
+	s.engine.BeginReload()
+	defer s.engine.EndReload()
 	if tEng != nil {
 		_ = tEng.Stop()
 	}
@@ -550,8 +557,18 @@ func (s *CoreService) startProfileInternal(uriOrID string, silent bool) (Metrics
 
 	s.ensureDNSManager()
 	dnsCopy := s.dnsMgr.Config()
-	effRoutingEng, effRoutingProf, chainOb, chainName := s.resolveProfileRoutingAndChain(*chosen)
+	effRoutingEng, effRoutingProf, chainOb, chainName, chainErr := s.resolveProfileRoutingAndChain(*chosen)
+	if chainErr != nil {
+		if useTunnelEngine {
+			_ = tEng.Stop()
+		}
+		s.engine.AppendLog("ERR", "[MULTI-HOP FAIL-CLOSED] "+chainErr.Error())
+		s.NotifyUser("error", "Multi-Hop (мост)", chainErr.Error())
+		return s.GetMetrics(), chainErr
+	}
 	togglesCopy := s.effectiveServiceToggles()
+	blockWebRTC := cfgSettings.BlockWebRTCSTUN == nil || *cfgSettings.BlockWebRTCSTUN
+	allowLAN := useTunnelEngine && preparedTunnel.AllowLAN
 	rcfg := RuntimeConfig{
 		Profile:              *chosen,
 		Mode:                 effectiveMode,
@@ -571,6 +588,9 @@ func (s *CoreService) startProfileInternal(uriOrID string, silent bool) (Metrics
 		SRSCacheDir:          s.srsCacheDir(),
 		ServiceToggles:       &togglesCopy,
 		ActiveRoutingProfile: effRoutingProf,
+		BlockWebRTCSTUN:      blockWebRTC,
+		BlockIPv6:            true,
+		AllowLAN:             allowLAN,
 	}
 	if chainName != "" {
 		s.engine.AppendLog("INFO", fmt.Sprintf("[MULTI-HOP] Chaining %s -> via entry hop %s", chosen.Name, chainName))
@@ -582,8 +602,7 @@ func (s *CoreService) startProfileInternal(uriOrID string, silent bool) (Metrics
 			_ = tEng.Stop()
 			s.engine.AppendLog("INFO", "[SHIELD] Fail-safe rollback: Windows System Proxy restored after failed connect")
 		}
-		// Smart default: if connection fails/drops, kick off non-blocking Quick ping and emit notification.
-		_ = s.StartQuickPingAll(false)
+		// Never spray direct physical-NIC probes on connect failure (prevents ISP IP & VPS fleet leaks!)
 		s.NotifyUser("error", "Ошибка подключения", "Не удалось подключиться: "+err.Error())
 		return s.GetMetrics(), err
 	}
@@ -672,7 +691,7 @@ func (s *CoreService) ImportProfiles(raw string) ([]Profile, error) {
 
 	if IsSubscriptionURL(unwrapped) {
 		opts := s.buildFetchOptions()
-		s.engine.AppendLog("INFO", fmt.Sprintf("Загрузка подписки (HWID=%v): %s", opts.SendHWID, unwrapped))
+		s.engine.AppendLog("INFO", fmt.Sprintf("Загрузка подписки (HWID=%v): %s", opts.SendHWID, redactURLForLog(unwrapped)))
 		sub, profs, err := FetchSubscription(unwrapped, opts)
 		if err != nil {
 			s.engine.AppendLog("ERR", "Ошибка подписки: "+err.Error())
@@ -1043,6 +1062,12 @@ func (s *CoreService) UpdateSettings(next ClientSettings) ClientSettings {
 	}
 	if next.ProxyGuard == nil {
 		next.ProxyGuard = s.settings.ProxyGuard
+	}
+	if next.BlockWebRTCSTUN == nil {
+		next.BlockWebRTCSTUN = s.settings.BlockWebRTCSTUN
+	}
+	if next.PrivacyMode == "" && s.settings.PrivacyMode != "" {
+		next.PrivacyMode = s.settings.PrivacyMode
 	}
 	if next.ServiceToggles == nil {
 		next.ServiceToggles = s.settings.ServiceToggles

@@ -72,6 +72,16 @@ func (pm *PlatformManager) onCoreStateChange(st state.ConnectionState, cfg core.
 			if cfg.ChainEntryOutbound != nil {
 				if entrySrv, ok := cfg.ChainEntryOutbound["server"].(string); ok && strings.TrimSpace(entrySrv) != "" {
 					serverAddr = strings.TrimSpace(entrySrv)
+				} else if peers, ok := cfg.ChainEntryOutbound["peers"].([]map[string]any); ok && len(peers) > 0 {
+					if pa, ok := peers[0]["address"].(string); ok && strings.TrimSpace(pa) != "" {
+						serverAddr = strings.TrimSpace(pa)
+					}
+				} else if peersAny, ok := cfg.ChainEntryOutbound["peers"].([]any); ok && len(peersAny) > 0 {
+					if pm, ok := peersAny[0].(map[string]any); ok {
+						if pa, ok := pm["address"].(string); ok && strings.TrimSpace(pa) != "" {
+							serverAddr = strings.TrimSpace(pa)
+						}
+					}
 				}
 			}
 			tunIface := "valtis-tun0"

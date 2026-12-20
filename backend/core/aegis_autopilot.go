@@ -75,10 +75,10 @@ func (s *CoreService) ensureAegisAutopilot() *aegisAutopilotState {
 		s.aegisAP = &aegisAutopilotState{
 			enabled:     true,
 			lastWave:    aegis.WaveNone,
-			minInterval: 14 * time.Second,
-			maxInterval: 31 * time.Second,
+			minInterval: 90 * time.Second,
+			maxInterval: 240 * time.Second,
 			maxDwellCap: 5 * time.Second,
-			probeURL:    "https://speed.cloudflare.com/__down?bytes=32768",
+			probeURL:    "",
 			networkType: "wifi",
 		}
 	}
@@ -158,7 +158,7 @@ func (s *CoreService) SetAegisAutopilotEnabled(enabled bool) AegisAutopilotStatu
 				break
 			}
 		}
-		port := s.settings.MixedPort
+		port := s.resolveActiveLocalProxyPortLocked()
 		s.mu.RUnlock()
 		if prof != nil && isAegisProfile(*prof) {
 			s.startAegisAutopilot(*prof, port)
@@ -205,15 +205,26 @@ func isAegisProfile(p Profile) bool {
 	return strings.EqualFold(p.Protocol, aegis.TypeName) || strings.EqualFold(p.Protocol, aegis.TypeAlias)
 }
 
+// resolveActiveLocalProxyPortLocked returns the live loopback SOCKS5 port if active,
+// or -1 when operating in pure ModeTUN (where traffic routes natively through valtis-tun0 without a SOCKS5 listener).
 func (s *CoreService) resolveActiveLocalProxyPortLocked() int {
 	if s.tunnelEng != nil {
 		st := s.tunnelEng.Status()
+		if p, ok := st.ActivePorts["socks5"]; ok && p > 0 {
+			return p
+		}
+		if st.ActiveMode == "tun" {
+			return -1
+		}
+		if st.Config.Mode == "tun" {
+			return -1
+		}
 		if st.Config.SOCKS5Port > 0 {
 			return st.Config.SOCKS5Port
 		}
-		if st.Config.HTTPPort > 0 {
-			return st.Config.HTTPPort
-		}
+	}
+	if strings.EqualFold(s.settings.Mode, "tun") {
+		return -1
 	}
 	if s.settings.MixedPort > 0 {
 		return s.settings.MixedPort
@@ -274,8 +285,9 @@ func (s *CoreService) startAegisAutopilot(prof Profile, proxyPort int) {
 	ap.proxyPort = proxyPort
 	ap.cfg = parsedCfg
 	seed := parsedCfg.Seed
-	if seed == 0 {
-		seed = 42
+	if seed == 0 || seed == 42 {
+		// Live sessions use CSPRNG seed so clients never share a fleet-wide identical probe schedule!
+		seed = aegis.CryptoRandSeed()
 	}
 	ap.mu.Unlock()
 
@@ -537,28 +549,44 @@ func pickConfiguredAegisGear(cfg aegis.Config, current, desired aegis.GearID) ae
 	return current
 }
 
-// liveAegisTunnelProbe executes a real 32 KB transfer probe through the active local tunnel proxy
-// so TSPU 16KB TCP stalls (10KB..32KB stall), TLS resets, SYN timeouts, and long-flow throttling
-// are detected directly from live wire behavior.
+// liveAegisTunnelProbe executes a variable-size (>24 KB) transfer probe through the active tunnel
+// (either local SOCKS5 proxy when proxyPort > 0, OR native OS TUN when proxyPort == -1).
+// Never treats local 127.0.0.1 connection refusal as remote TSPU WaveASNWhitelist!
 func liveAegisTunnelProbe(ctx context.Context, proxyPort int, probeURL string) aegis.TelemetrySample {
-	if proxyPort <= 0 {
+	if proxyPort == 0 {
 		return aegis.TelemetrySample{}
 	}
+	// Vary payload size (26..44 KB) across rotated HTTPS endpoints to prevent fixed 32 KB ML beacon signature
+	sz := 26624 + int(aegis.CryptoRandSeed()%18432)
 	if strings.TrimSpace(probeURL) == "" {
-		probeURL = "https://speed.cloudflare.com/__down?bytes=32768"
+		endpoints := []string{
+			fmt.Sprintf("https://speed.cloudflare.com/__down?bytes=%d", sz),
+			"https://www.gstatic.com/generate_204",
+			"https://cp.cloudflare.com/generate_204",
+		}
+		probeURL = endpoints[int(aegis.CryptoRandSeed()%int64(len(endpoints)))]
 	}
 	pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	dialer, err := proxy.SOCKS5("tcp", fmt.Sprintf("127.0.0.1:%d", proxyPort), nil, &net.Dialer{Timeout: 3 * time.Second})
-	if err != nil {
-		return aegis.TelemetrySample{}
-	}
-	tr := &http.Transport{
-		DialContext: func(dctx context.Context, network, addr string) (net.Conn, error) {
-			return dialer.Dial(network, addr)
-		},
-		DisableKeepAlives: true,
+	var tr *http.Transport
+	if proxyPort > 0 {
+		dialer, err := proxy.SOCKS5("tcp", fmt.Sprintf("127.0.0.1:%d", proxyPort), nil, &net.Dialer{Timeout: 3 * time.Second})
+		if err != nil {
+			return aegis.TelemetrySample{}
+		}
+		tr = &http.Transport{
+			DialContext: func(dctx context.Context, network, addr string) (net.Conn, error) {
+				return dialer.Dial(network, addr)
+			},
+			DisableKeepAlives: true,
+		}
+	} else {
+		// Pure TUN mode: dial cleanly through active OS TUN adapter
+		tr = &http.Transport{
+			DialContext:       (&net.Dialer{Timeout: 3 * time.Second}).DialContext,
+			DisableKeepAlives: true,
+		}
 	}
 	defer tr.CloseIdleConnections()
 
@@ -567,16 +595,20 @@ func liveAegisTunnelProbe(ctx context.Context, proxyPort int, probeURL string) a
 	if err != nil {
 		return aegis.TelemetrySample{}
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36")
 
 	start := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
 		msg := strings.ToLower(err.Error())
+		// Never treat a local loopback proxy misconfiguration as a remote TSPU whitelist block!
+		if proxyPort > 0 && strings.Contains(msg, "127.0.0.1") && strings.Contains(msg, "refused") {
+			return aegis.TelemetrySample{}
+		}
 		switch {
 		case strings.Contains(msg, "tls") || strings.Contains(msg, "reset") || strings.Contains(msg, "eof"):
 			return aegis.TelemetrySample{TLSHandshakeReset: true}
-		case strings.Contains(msg, "timeout") || strings.Contains(msg, "deadline") || strings.Contains(msg, "refused"):
+		case strings.Contains(msg, "timeout") || strings.Contains(msg, "deadline"):
 			return aegis.TelemetrySample{SYNTimeout: true}
 		default:
 			return aegis.TelemetrySample{LossRatio: 0.5}
@@ -584,8 +616,8 @@ func liveAegisTunnelProbe(ctx context.Context, proxyPort int, probeURL string) a
 	}
 	defer resp.Body.Close()
 
-	// Read up to 32 KB and measure exact byte count where stream stalls (TSPU 16KB signature!)
-	n, rerr := io.Copy(io.Discard, io.LimitReader(resp.Body, 32*1024))
+	limit := int64(sz + 4096)
+	n, rerr := io.Copy(io.Discard, io.LimitReader(resp.Body, limit))
 	elapsed := time.Since(start)
 	rttMs := int(elapsed.Milliseconds())
 	if rttMs < 1 {
@@ -598,7 +630,7 @@ func liveAegisTunnelProbe(ctx context.Context, proxyPort int, probeURL string) a
 		}
 		return aegis.TelemetrySample{TLSHandshakeReset: true, RTTMs: rttMs}
 	}
-	if n >= 10*1024 && n < 24*1024 && resp.ContentLength >= 28*1024 {
+	if n >= 10*1024 && n < 24*1024 && resp.ContentLength >= 26*1024 {
 		return aegis.TelemetrySample{StalledBytes: n, RTTMs: rttMs}
 	}
 	if elapsed > 4*time.Second && n >= 16*1024 {

@@ -148,13 +148,19 @@ func TestPickConfiguredAegisGearSkipsBlankCDNAndBridge(t *testing.T) {
 		t.Fatalf("configured RU-Bridge should be selected, got %s", got)
 	}
 
-	// Verify liveAegisTunnelProbe classifies clean unreachable local port cleanly
+	// Verify liveAegisTunnelProbe does NOT falsely trigger WaveASNWhitelist when local 127.0.0.1 proxy port is closed
+	// (e.g. during ModeTUN or local sidecar reload), while an unreachable remote target in direct/TUN mode DOES classify cleanly.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
-	s := liveAegisTunnelProbe(context.Background(), 1, srv.URL)
-	if !s.SYNTimeout && !s.TLSHandshakeReset && s.LossRatio == 0 {
-		t.Fatalf("expected failure classification on closed proxy port, got %+v", s)
+	localClosed := liveAegisTunnelProbe(context.Background(), 1, srv.URL)
+	if localClosed.SYNTimeout || localClosed.TLSHandshakeReset {
+		t.Fatalf("closed local 127.0.0.1 proxy port must NOT falsely classify as TSPU wave, got %+v", localClosed)
+	}
+	// Direct/TUN probe (proxyPort=-1) hitting a valid server succeeds with RTT > 0
+	directOK := liveAegisTunnelProbe(context.Background(), -1, srv.URL)
+	if directOK.SYNTimeout || directOK.TLSHandshakeReset || directOK.RTTMs <= 0 {
+		t.Fatalf("expected clean TUN direct probe against local httptest server, got %+v", directOK)
 	}
 }

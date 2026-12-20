@@ -5,6 +5,7 @@ import (
 	"crypto/cipher"
 	"crypto/ecdh"
 	"crypto/hmac"
+	crand "crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -25,9 +26,45 @@ const (
 	FrameRekey byte = 0x02
 	FrameClose byte = 0x03
 
-	authWindowSec = 30
-	helloSize     = 112
+	authWindowSec    = 30
+	helloSize        = 112
+	maxSessionFrames = uint64(1) << 32
+	replayTTLSec     = 120
 )
+
+// ReplayCache tracks seen handshake (nonce||tag) digests over the auth window to block replay attacks.
+type ReplayCache struct {
+	mu      sync.Mutex
+	entries map[[48]byte]int64
+}
+
+func NewReplayCache() *ReplayCache {
+	return &ReplayCache{entries: make(map[[48]byte]int64)}
+}
+
+// CheckAndMark returns false if key was already seen within replayTTLSec, otherwise records it and returns true.
+func (rc *ReplayCache) CheckAndMark(key [48]byte, nowUnix int64) bool {
+	if rc == nil {
+		return true
+	}
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	if len(rc.entries) > 4096 {
+		cutoff := nowUnix - replayTTLSec
+		for k, ts := range rc.entries {
+			if ts < cutoff {
+				delete(rc.entries, k)
+			}
+		}
+	}
+	if prev, exists := rc.entries[key]; exists && nowUnix-prev <= replayTTLSec {
+		return false
+	}
+	rc.entries[key] = nowUnix
+	return true
+}
+
+var defaultReplayCache = NewReplayCache()
 
 // ClientHello holds the ephemeral X25519 keypair and zero-signature camouflage handshake frame.
 type ClientHello struct {
@@ -45,6 +82,9 @@ func BuildClientHello(rng io.Reader, psk []byte, sni string, unixSec int64) (*Cl
 	if len(psk) < 16 {
 		return nil, nil, errors.New("aegis: psk must be >= 16 bytes")
 	}
+	if rng == nil {
+		rng = crand.Reader
+	}
 	var privBytes [32]byte
 	if _, err := io.ReadFull(rng, privBytes[:]); err != nil {
 		return nil, nil, err
@@ -57,15 +97,19 @@ func BuildClientHello(rng io.Reader, psk []byte, sni string, unixSec int64) (*Cl
 	if _, err := io.ReadFull(rng, nonce[:]); err != nil {
 		return nil, nil, err
 	}
+	var tail [32]byte
+	if _, err := io.ReadFull(rng, tail[:]); err != nil {
+		return nil, nil, err
+	}
 	pub := priv.PublicKey().Bytes()
 	slot := unixSec / authWindowSec
-	tag := computeAuthTag(psk, pub, nonce[:], sni, slot)
+	tag := computeAuthTag(psk, pub, nonce[:], tail[:], sni, slot)
 
 	// Wire layout (112 bytes, 100% high-entropy, ZERO static header or magic bytes):
 	// [0:16]   random nonce
 	// [16:48]  client ephemeral X25519 pubkey XOR stream(psk, nonce)
-	// [48:80]  HMAC-SHA256 auth tag
-	// [80:112] deterministic random camouflage tail
+	// [48:80]  HMAC-SHA256 auth tag (covers pub, nonce, tail, sni, slot)
+	// [80:112] authenticated random camouflage tail
 	wire := make([]byte, helloSize)
 	copy(wire[0:16], nonce[:])
 	mask := deriveMask(psk, nonce[:], 32)
@@ -73,9 +117,7 @@ func BuildClientHello(rng io.Reader, psk []byte, sni string, unixSec int64) (*Cl
 		wire[16+i] = pub[i] ^ mask[i]
 	}
 	copy(wire[48:80], tag[:])
-	if _, err := io.ReadFull(rng, wire[80:112]); err != nil {
-		return nil, nil, err
-	}
+	copy(wire[80:112], tail[:])
 
 	return &ClientHello{
 		ClientPriv: priv,
@@ -89,6 +131,11 @@ func BuildClientHello(rng io.Reader, psk []byte, sni string, unixSec int64) (*Cl
 
 // VerifyClientHello validates an incoming wire handshake within +/-1 30s time window.
 func VerifyClientHello(wire, psk []byte, sni string, nowUnix int64) ([]byte, bool) {
+	return VerifyClientHelloWithReplay(wire, psk, sni, nowUnix, nil)
+}
+
+// VerifyClientHelloWithReplay validates an incoming wire handshake and rejects replays via rc.
+func VerifyClientHelloWithReplay(wire, psk []byte, sni string, nowUnix int64, rc *ReplayCache) ([]byte, bool) {
 	if len(wire) < helloSize || len(psk) < 16 {
 		return nil, false
 	}
@@ -99,10 +146,19 @@ func VerifyClientHello(wire, psk []byte, sni string, nowUnix int64) ([]byte, boo
 		pub[i] = wire[16+i] ^ mask[i]
 	}
 	gotTag := wire[48:80]
+	tail := wire[80:112]
 	curSlot := nowUnix / authWindowSec
 	for delta := int64(-1); delta <= 1; delta++ {
-		want := computeAuthTag(psk, pub, nonce, sni, curSlot+delta)
+		want := computeAuthTag(psk, pub, nonce, tail, sni, curSlot+delta)
 		if hmac.Equal(gotTag, want[:]) {
+			if rc != nil {
+				var rk [48]byte
+				copy(rk[0:16], nonce)
+				copy(rk[16:48], gotTag)
+				if !rc.CheckAndMark(rk, nowUnix) {
+					return nil, false
+				}
+			}
 			return pub, true
 		}
 	}
@@ -110,17 +166,24 @@ func VerifyClientHello(wire, psk []byte, sni string, nowUnix int64) ([]byte, boo
 }
 
 // HandleProbingConnection authenticates incoming TCP connections on port 443.
-// Any unauthorized active prober (DPI scanner, GFW/TSPU prober, curl) is transparently spliced
-// to the real SNI donor website so the port behaves identically to a legitimate HTTPS server.
+// Any unauthorized active prober (or replayed ClientHello) is spliced IMMEDIATELY (zero 2.5s stall oracle)
+// to the real SNI donor website with full TCP half-close parity.
 func HandleProbingConnection(conn net.Conn, psk []byte, sni, donorAddr string, nowUnix int64, onAuth func(net.Conn, []byte) error) error {
 	defer conn.Close()
 	_ = conn.SetReadDeadline(time.Now().Add(2500 * time.Millisecond))
 	buf := make([]byte, helloSize)
-	n, err := io.ReadFull(conn, buf)
+	n, err := conn.Read(buf)
+	// Only attempt to read the remainder if first packet looks non-HTTP/non-TLS and partial
+	if err == nil && n > 0 && n < helloSize && !looksLikePlaintextProbe(buf[:n]) {
+		_ = conn.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
+		more, err2 := io.ReadFull(conn, buf[n:])
+		n += more
+		err = err2
+	}
 	_ = conn.SetReadDeadline(time.Time{})
 
 	if err == nil && n == helloSize {
-		if clientPub, ok := VerifyClientHello(buf, psk, sni, nowUnix); ok {
+		if clientPub, ok := VerifyClientHelloWithReplay(buf, psk, sni, nowUnix, defaultReplayCache); ok {
 			if onAuth != nil {
 				return onAuth(conn, clientPub)
 			}
@@ -128,7 +191,7 @@ func HandleProbingConnection(conn net.Conn, psk []byte, sni, donorAddr string, n
 		}
 	}
 
-	// Unauthorized active probe: splice exact initial bytes to the genuine SNI donor!
+	// Unauthorized active probe or replay: splice exact initial bytes to the genuine SNI donor immediately!
 	if donorAddr == "" {
 		return nil
 	}
@@ -140,17 +203,40 @@ func HandleProbingConnection(conn net.Conn, psk []byte, sni, donorAddr string, n
 	if n > 0 {
 		_, _ = donor.Write(buf[:n])
 	}
-	done := make(chan struct{}, 2)
+	var wg sync.WaitGroup
+	wg.Add(2)
 	go func() {
+		defer wg.Done()
 		_, _ = io.Copy(donor, conn)
-		done <- struct{}{}
+		if tc, ok := donor.(*net.TCPConn); ok {
+			_ = tc.CloseWrite()
+		}
 	}()
 	go func() {
+		defer wg.Done()
 		_, _ = io.Copy(conn, donor)
-		done <- struct{}{}
+		if tc, ok := conn.(*net.TCPConn); ok {
+			_ = tc.CloseWrite()
+		}
 	}()
-	<-done
+	wg.Wait()
 	return nil
+}
+
+func looksLikePlaintextProbe(b []byte) bool {
+	if len(b) == 0 {
+		return true
+	}
+	// TLS record (0x16 0x03) or common HTTP verbs immediately splice with 0ms delay
+	if len(b) >= 2 && b[0] == 0x16 && b[1] == 0x03 {
+		return true
+	}
+	for _, pref := range []string{"GET ", "POST ", "HEAD ", "PUT ", "OPT", "SSH-"} {
+		if bytes.HasPrefix(b, []byte(pref)) {
+			return true
+		}
+	}
+	return false
 }
 
 // TrafficShaper shapes packet sizes and inter-arrival timings deterministically from Seed
@@ -306,16 +392,18 @@ func (s *TrafficShaper) SampleHTTPSAlignedPacket() (sizeBytes int, iatMs float64
 	return int(math.Round(sz)), iat
 }
 
-// Session implements authenticated AEAD transport framing (ChaCha20-Poly1305) with encrypted length headers
-// (zero plaintext magic bytes or static offsets) and deterministic traffic shaping.
+// Session implements authenticated AEAD transport framing (ChaCha20-Poly1305) with separate directional
+// encrypted length-header keys (no two-time pad), AAD-authenticated headers, transcript-bound HKDF,
+// and deterministic traffic shaping.
 type Session struct {
-	mu      sync.Mutex
-	sendAE  cipher.AEAD
-	recvAE  cipher.AEAD
-	hdrKey  [32]byte
-	sendSeq uint64
-	recvSeq uint64
-	shaper  *TrafficShaper
+	mu         sync.Mutex
+	sendAE     cipher.AEAD
+	recvAE     cipher.AEAD
+	sendHdrKey [32]byte
+	recvHdrKey [32]byte
+	sendSeq    uint64
+	recvSeq    uint64
+	shaper     *TrafficShaper
 }
 
 func NewClientSession(clientPriv *ecdh.PrivateKey, srvStaticPub, srvEphPub, psk []byte, seed int64, budget float64, mtu int, batteryMode bool) (*Session, error) {
@@ -328,6 +416,8 @@ func NewServerSession(srvStaticPriv, srvEphPriv *ecdh.PrivateKey, clientPub, psk
 
 func newSession(isClient bool, privA, privB *ecdh.PrivateKey, pubA, pubB, peerPub, psk []byte, seed int64, budget float64, mtu int, batteryMode bool) (*Session, error) {
 	var secret []byte
+	th := sha256.New()
+	th.Write([]byte("valtis-aegis-session-v2"))
 	if isClient {
 		p1, err := ecdh.X25519().NewPublicKey(pubA)
 		if err != nil {
@@ -346,6 +436,9 @@ func newSession(isClient bool, privA, privB *ecdh.PrivateKey, pubA, pubB, peerPu
 			return nil, err
 		}
 		secret = append(s1, s2...)
+		th.Write(privA.PublicKey().Bytes())
+		th.Write(p1.Bytes())
+		th.Write(p2.Bytes())
 	} else {
 		cp, err := ecdh.X25519().NewPublicKey(peerPub)
 		if err != nil {
@@ -360,18 +453,18 @@ func newSession(isClient bool, privA, privB *ecdh.PrivateKey, pubA, pubB, peerPu
 			return nil, err
 		}
 		secret = append(s1, s2...)
+		th.Write(cp.Bytes())
+		th.Write(privA.PublicKey().Bytes())
+		th.Write(privB.PublicKey().Bytes())
 	}
 
-	r := hkdf.New(sha256.New, secret, psk, []byte("valtis-aegis-session-v1"))
-	var kC2S, kS2C, kHdr [32]byte
-	if _, err := io.ReadFull(r, kC2S[:]); err != nil {
-		return nil, err
-	}
-	if _, err := io.ReadFull(r, kS2C[:]); err != nil {
-		return nil, err
-	}
-	if _, err := io.ReadFull(r, kHdr[:]); err != nil {
-		return nil, err
+	// Bind full handshake public key transcript into HKDF info & derive separate directional header keys (no two-time pad!)
+	r := hkdf.New(sha256.New, secret, psk, th.Sum(nil))
+	var kC2S, kS2C, kHdrC2S, kHdrS2C [32]byte
+	for _, dst := range []*([32]byte){&kC2S, &kS2C, &kHdrC2S, &kHdrS2C} {
+		if _, err := io.ReadFull(r, dst[:]); err != nil {
+			return nil, err
+		}
 	}
 	c2sAE, err := chacha20poly1305.New(kC2S[:])
 	if err != nil {
@@ -382,29 +475,38 @@ func newSession(isClient bool, privA, privB *ecdh.PrivateKey, pubA, pubB, peerPu
 		return nil, err
 	}
 	sess := &Session{
-		hdrKey: kHdr,
 		shaper: NewTrafficShaper(seed, budget, mtu, batteryMode),
 	}
 	if isClient {
 		sess.sendAE = c2sAE
 		sess.recvAE = s2cAE
+		sess.sendHdrKey = kHdrC2S
+		sess.recvHdrKey = kHdrS2C
 	} else {
 		sess.sendAE = s2cAE
 		sess.recvAE = c2sAE
+		sess.sendHdrKey = kHdrS2C
+		sess.recvHdrKey = kHdrC2S
 	}
 	return sess, nil
 }
 
 func (s *Session) Shaper() *TrafficShaper { return s.shaper }
 
-// SealFrame encrypts a payload with conditional browser-aligned padding and an obfuscated 2-byte length header
-// so zero plaintext bytes or static header offsets ever appear on the wire.
+// SealFrame encrypts a payload with conditional browser-aligned padding and an AAD-authenticated obfuscated 2-byte length header.
 func (s *Session) SealFrame(frameType byte, streamID uint16, payload []byte) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.sendSeq >= maxSessionFrames {
+		return nil, errors.New("aegis: session frame limit reached, rekey required")
+	}
 	padLen := s.shaper.NextPadding(len(payload))
-	inner := make([]byte, 5+len(payload)+padLen)
+	innerLen := 5 + len(payload) + padLen
+	if len(payload) > 65500 || innerLen+chacha20poly1305.Overhead > 65535 {
+		return nil, errors.New("aegis: frame exceeds maximum uint16 wire length")
+	}
+	inner := make([]byte, innerLen)
 	inner[0] = frameType
 	binary.BigEndian.PutUint16(inner[1:3], streamID)
 	binary.BigEndian.PutUint16(inner[3:5], uint16(len(payload)))
@@ -415,15 +517,16 @@ func (s *Session) SealFrame(frameType byte, streamID uint16, payload []byte) ([]
 
 	seq := s.sendSeq
 	s.sendSeq++
-	var nonce [12]byte
-	binary.BigEndian.PutUint64(nonce[4:], seq)
-	sealed := s.sendAE.Seal(nil, nonce[:], inner, nil)
-
-	hdrMask := deriveSeqMask(s.hdrKey[:], seq)
+	hdrMask := deriveSeqMask(s.sendHdrKey[:], seq)
 	var encLen [2]byte
-	binary.BigEndian.PutUint16(encLen[:], uint16(len(sealed)))
+	binary.BigEndian.PutUint16(encLen[:], uint16(innerLen+chacha20poly1305.Overhead))
 	encLen[0] ^= hdrMask[0]
 	encLen[1] ^= hdrMask[1]
+
+	var nonce [12]byte
+	binary.BigEndian.PutUint64(nonce[4:], seq)
+	// Authenticate obfuscated length header via AEAD AAD
+	sealed := s.sendAE.Seal(nil, nonce[:], inner, encLen[:])
 
 	out := make([]byte, 2+len(sealed))
 	copy(out[:2], encLen[:])
@@ -431,16 +534,19 @@ func (s *Session) SealFrame(frameType byte, streamID uint16, payload []byte) ([]
 	return out, nil
 }
 
-// OpenFrame decrypts an Aegis wire frame and strips shaping padding cleanly.
+// OpenFrame decrypts an Aegis wire frame, verifies AAD over the length header, and strips shaping padding cleanly.
 func (s *Session) OpenFrame(wire []byte) (byte, uint16, []byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.recvSeq >= maxSessionFrames {
+		return 0, 0, nil, errors.New("aegis: receive frame limit reached, rekey required")
+	}
 	if len(wire) < 2+chacha20poly1305.Overhead+5 {
 		return 0, 0, nil, errors.New("aegis: truncated frame")
 	}
 	seq := s.recvSeq
-	hdrMask := deriveSeqMask(s.hdrKey[:], seq)
+	hdrMask := deriveSeqMask(s.recvHdrKey[:], seq)
 	var decLen [2]byte
 	decLen[0] = wire[0] ^ hdrMask[0]
 	decLen[1] = wire[1] ^ hdrMask[1]
@@ -451,7 +557,7 @@ func (s *Session) OpenFrame(wire []byte) (byte, uint16, []byte, error) {
 
 	var nonce [12]byte
 	binary.BigEndian.PutUint64(nonce[4:], seq)
-	plain, err := s.recvAE.Open(nil, nonce[:], wire[2:], nil)
+	plain, err := s.recvAE.Open(nil, nonce[:], wire[2:], wire[:2])
 	if err != nil {
 		return 0, 0, nil, err
 	}
@@ -470,11 +576,12 @@ func (s *Session) OpenFrame(wire []byte) (byte, uint16, []byte, error) {
 	return ft, sid, payload, nil
 }
 
-func computeAuthTag(psk, pub, nonce []byte, sni string, slot int64) [32]byte {
+func computeAuthTag(psk, pub, nonce, tail []byte, sni string, slot int64) [32]byte {
 	mac := hmac.New(sha256.New, psk)
-	mac.Write([]byte("valtis-aegis-auth-v1"))
+	mac.Write([]byte("valtis-aegis-auth-v2"))
 	mac.Write(pub)
 	mac.Write(nonce)
+	mac.Write(tail)
 	mac.Write([]byte(sni))
 	var sb [8]byte
 	binary.BigEndian.PutUint64(sb[:], uint64(slot))

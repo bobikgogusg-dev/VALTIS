@@ -4,6 +4,7 @@ package tunnel
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"unsafe"
 
@@ -215,6 +216,22 @@ func (m *SystemProxyManager) IsApplied() (bool, string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.applied, m.appliedAddr
+}
+
+// VerifyLive inspects the real Windows WinINET registry store (not cached memory) to detect external tampering.
+func (m *SystemProxyManager) VerifyLive(expectedAddr string) bool {
+	m.mu.Lock()
+	store := m.store
+	applied := m.applied
+	m.mu.Unlock()
+	if !applied || store == nil {
+		return false
+	}
+	snap, err := store.Read()
+	if err != nil {
+		return false
+	}
+	return snap.Enable != 0 && strings.EqualFold(strings.TrimSpace(snap.Server), strings.TrimSpace(expectedAddr))
 }
 
 // ReadSystemProxyState reads the live Windows WinINET ProxyEnable and ProxyServer values (read-only).

@@ -247,6 +247,11 @@ export class Config {
      * AnyTLS fallback parameters (Gear 3, native sing-box 1.14)
      */
     "anytls_port"?: number;
+
+    /**
+     * Must match TLS certificate CN/SAN on VPS
+     */
+    "anytls_sni"?: string;
     "anytls_password"?: string;
     "padding_scheme"?: string[];
 
@@ -259,11 +264,17 @@ export class Config {
     "cdn_path"?: string;
 
     /**
-     * RU Whitelist Bridge cascade parameters (Gear 5)
+     * RU Whitelist Bridge cascade parameters (Gear 5: e.g. Moscow -> Italy)
      */
     "bridge_address"?: string;
     "bridge_port"?: number;
     "bridge_sni"?: string;
+    "bridge_sni_pool"?: string[];
+
+    /**
+     * Omit hidden EU exit IP from exported bridge bundles
+     */
+    "bridge_only"?: boolean;
 
     /**
      * TLS Fragment / Disorder & Shaping
@@ -331,9 +342,10 @@ export class Config {
         const $$createField10_0 = $$createType1;
         const $$createField21_0 = $$createType4;
         const $$createField22_0 = $$createType5;
-        const $$createField25_0 = $$createType1;
-        const $$createField33_0 = $$createType6;
-        const $$createField38_0 = $$createType8;
+        const $$createField26_0 = $$createType1;
+        const $$createField34_0 = $$createType1;
+        const $$createField36_0 = $$createType6;
+        const $$createField41_0 = $$createType8;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("gear_order" in $$parsedSource) {
             $$parsedSource["gear_order"] = $$createField6_0($$parsedSource["gear_order"]);
@@ -348,13 +360,16 @@ export class Config {
             $$parsedSource["download_split"] = $$createField22_0($$parsedSource["download_split"]);
         }
         if ("padding_scheme" in $$parsedSource) {
-            $$parsedSource["padding_scheme"] = $$createField25_0($$parsedSource["padding_scheme"]);
+            $$parsedSource["padding_scheme"] = $$createField26_0($$parsedSource["padding_scheme"]);
+        }
+        if ("bridge_sni_pool" in $$parsedSource) {
+            $$parsedSource["bridge_sni_pool"] = $$createField34_0($$parsedSource["bridge_sni_pool"]);
         }
         if ("tls_fragment" in $$parsedSource) {
-            $$parsedSource["tls_fragment"] = $$createField33_0($$parsedSource["tls_fragment"]);
+            $$parsedSource["tls_fragment"] = $$createField36_0($$parsedSource["tls_fragment"]);
         }
         if ("custom_features" in $$parsedSource) {
-            $$parsedSource["custom_features"] = $$createField38_0($$parsedSource["custom_features"]);
+            $$parsedSource["custom_features"] = $$createField41_0($$parsedSource["custom_features"]);
         }
         return new Config($$parsedSource as Partial<Config>);
     }

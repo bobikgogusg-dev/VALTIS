@@ -112,9 +112,14 @@ var ruDirectDomains = []string{
 	"gosuslugi.ru", "ozon.ru", "wildberries.ru", "wb.ru", "yandex.ru", "vk.com",
 }
 
-// BuildSingBoxDNS creates a sing-box 1.14 typed DNS configuration object.
-// In FakeDNS mode, RU direct and split-tunnel domains remain on dns-direct so split tunneling is never broken.
+// BuildSingBoxDNS creates a sing-box 1.14 typed DNS configuration object (defaults to bypass split mode).
 func BuildSingBoxDNS(cfg Config, splitProcesses []string) map[string]any {
+	return BuildSingBoxDNSWithMode(cfg, "bypass", splitProcesses, nil)
+}
+
+// BuildSingBoxDNSWithMode creates a sing-box 1.14 DNS config honoring SplitMode ("off"|"bypass"|"on"),
+// IPv4-only strategy (blocks AAAA IPv6 leaks), and separate Xray sidecar bootstrap resolution.
+func BuildSingBoxDNSWithMode(cfg Config, splitMode string, splitProcesses, xrayProcs []string) map[string]any {
 	cfg.Normalize()
 
 	directSrv := map[string]any{"tag": "dns-direct", "type": "udp", "server": cfg.LocalDirectDNS}
@@ -128,39 +133,55 @@ func BuildSingBoxDNS(cfg Config, splitProcesses []string) map[string]any {
 
 	if cfg.Mode == ModeFakeDNS {
 		servers = append(servers, map[string]any{
-			"tag":        "dns-fakeip",
-			"type":       "fakeip",
+			"tag":         "dns-fakeip",
+			"type":        "fakeip",
 			"inet4_range": cfg.FakeIPv4Range,
 			"inet6_range": cfg.FakeIPv6Range,
 		})
 		finalServer = "dns-fakeip"
 	}
 
-	rules := make([]map[string]any, 0, 4)
+	rules := make([]map[string]any, 0, 5)
 	if cfg.BlockAds {
 		rules = append(rules, map[string]any{
 			"domain_suffix": adBlockDomains,
 			"action":        "reject",
 		})
 	}
-	if cfg.RUDirectDNS {
+	if len(xrayProcs) > 0 {
 		rules = append(rules, map[string]any{
-			"domain_suffix": ruDirectDomains,
-			"server":        "dns-direct",
-		})
-	}
-	// Preserve split-tunneling process DNS resolution on dns-direct (prevents FakeDNS breaking bypassed apps)
-	if len(splitProcesses) > 0 {
-		rules = append(rules, map[string]any{
-			"process_name": splitProcesses,
+			"process_name": xrayProcs,
 			"server":       "dns-direct",
 		})
+	}
+	modeLow := strings.ToLower(strings.TrimSpace(splitMode))
+	if modeLow == "on" && len(splitProcesses) > 0 {
+		// SplitMode "on": ONLY listed apps use VPN DNS; all other apps stay on direct DNS (fixes inverted DNS leak!)
+		rules = append(rules, map[string]any{
+			"process_name": splitProcesses,
+			"server":       finalServer,
+		})
+		finalServer = "dns-direct"
+	} else {
+		if cfg.RUDirectDNS {
+			rules = append(rules, map[string]any{
+				"domain_suffix": ruDirectDomains,
+				"server":        "dns-direct",
+			})
+		}
+		if modeLow == "bypass" && len(splitProcesses) > 0 {
+			rules = append(rules, map[string]any{
+				"process_name": splitProcesses,
+				"server":       "dns-direct",
+			})
+		}
 	}
 
 	return map[string]any{
 		"servers":           servers,
 		"rules":             rules,
 		"final":             finalServer,
+		"strategy":          "ipv4_only",
 		"independent_cache": true,
 	}
 }

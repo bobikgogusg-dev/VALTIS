@@ -202,12 +202,13 @@ func parseAegisURI(raw string) (Profile, error) {
 		}
 		ob["type"] = aegis.TypeName
 	}
+	effHost, effPort := cfg.EffectiveDialHost(cfg.ActiveGear)
 	return Profile{
 		ID:       shortID(raw),
 		Name:     name,
 		Protocol: aegis.TypeName,
-		Address:  cfg.Server,
-		Port:     cfg.ServerPort,
+		Address:  effHost,
+		Port:     effPort,
 		Country:  DetectCountry(name),
 		RawURI:   raw,
 		Outbound: ob,
@@ -245,7 +246,7 @@ func parseAnyTLSURI(raw string) (Profile, error) {
 			"tls": map[string]any{
 				"enabled":     true,
 				"server_name": sni,
-				"insecure":    q.Get("insecure") == "1",
+				"insecure":    false,
 				"utls": map[string]any{
 					"enabled":     true,
 					"fingerprint": fp,

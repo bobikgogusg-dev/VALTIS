@@ -196,6 +196,63 @@ export class AegisAutopilotStatus {
 }
 
 /**
+ * AegisKeyPairBundle returns freshly generated X25519 REALITY keys, random ShortID, UUIDv4,
+ * non-default AnyTLS padding_scheme, randomized XHTTP path, and Xray ML-KEM-768 generation instructions.
+ */
+export class AegisKeyPairBundle {
+    "uuid": string;
+    "realityPrivateKey": string;
+    "realityPublicKey": string;
+    "shortId": string;
+    "anytlsPassword": string;
+    "randomXhttpPath": string;
+    "randomPadding": string[];
+    "mlkemCommand": string;
+
+    /** Creates a new AegisKeyPairBundle instance. */
+    constructor($$source: Partial<AegisKeyPairBundle> = {}) {
+        if (!("uuid" in $$source)) {
+            this["uuid"] = "";
+        }
+        if (!("realityPrivateKey" in $$source)) {
+            this["realityPrivateKey"] = "";
+        }
+        if (!("realityPublicKey" in $$source)) {
+            this["realityPublicKey"] = "";
+        }
+        if (!("shortId" in $$source)) {
+            this["shortId"] = "";
+        }
+        if (!("anytlsPassword" in $$source)) {
+            this["anytlsPassword"] = "";
+        }
+        if (!("randomXhttpPath" in $$source)) {
+            this["randomXhttpPath"] = "";
+        }
+        if (!("randomPadding" in $$source)) {
+            this["randomPadding"] = [];
+        }
+        if (!("mlkemCommand" in $$source)) {
+            this["mlkemCommand"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new AegisKeyPairBundle instance from a string or object.
+     */
+    static createFrom($$source: any = {}): AegisKeyPairBundle {
+        const $$createField6_0 = $$createType2;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("randomPadding" in $$parsedSource) {
+            $$parsedSource["randomPadding"] = $$createField6_0($$parsedSource["randomPadding"]);
+        }
+        return new AegisKeyPairBundle($$parsedSource as Partial<AegisKeyPairBundle>);
+    }
+}
+
+/**
  * BackupImportSummary reports what was restored from a `.valtis-backup` or WebDAV cloud sync.
  */
 export class BackupImportSummary {
@@ -318,6 +375,12 @@ export class ClientSettings {
     "sendHwid": boolean;
     "closeToTray"?: boolean | null;
     "proxyGuard"?: boolean | null;
+    "blockWebRtcStun"?: boolean | null;
+
+    /**
+     * "standard" | "maximum"
+     */
+    "privacyMode"?: string;
     "seed": number;
     "splitProcesses": string[];
     "mixedPort": number;
@@ -369,14 +432,14 @@ export class ClientSettings {
      * Creates a new ClientSettings instance from a string or object.
      */
     static createFrom($$source: any = {}): ClientSettings {
-        const $$createField11_0 = $$createType2;
-        const $$createField16_0 = $$createType4;
+        const $$createField13_0 = $$createType2;
+        const $$createField18_0 = $$createType4;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("splitProcesses" in $$parsedSource) {
-            $$parsedSource["splitProcesses"] = $$createField11_0($$parsedSource["splitProcesses"]);
+            $$parsedSource["splitProcesses"] = $$createField13_0($$parsedSource["splitProcesses"]);
         }
         if ("serviceToggles" in $$parsedSource) {
-            $$parsedSource["serviceToggles"] = $$createField16_0($$parsedSource["serviceToggles"]);
+            $$parsedSource["serviceToggles"] = $$createField18_0($$parsedSource["serviceToggles"]);
         }
         return new ClientSettings($$parsedSource as Partial<ClientSettings>);
     }
@@ -850,6 +913,66 @@ export class LocationHealthRow {
             $$parsedSource["tags"] = $$createField9_0($$parsedSource["tags"]);
         }
         return new LocationHealthRow($$parsedSource as Partial<LocationHealthRow>);
+    }
+}
+
+/**
+ * MaxPrivacySummary reports the exact state applied by the 1-click Maximum Anonymity & Protection preset.
+ */
+export class MaxPrivacySummary {
+    "enabled": boolean;
+    "tunnelMode": string;
+    "killSwitch": boolean;
+    "routingProfile": string;
+    "dnsMode": string;
+    "sendHwid": boolean;
+    "blockWebRtcStun": boolean;
+    "blockIpv6": boolean;
+    "splitMode": string;
+    "summary": string;
+
+    /** Creates a new MaxPrivacySummary instance. */
+    constructor($$source: Partial<MaxPrivacySummary> = {}) {
+        if (!("enabled" in $$source)) {
+            this["enabled"] = false;
+        }
+        if (!("tunnelMode" in $$source)) {
+            this["tunnelMode"] = "";
+        }
+        if (!("killSwitch" in $$source)) {
+            this["killSwitch"] = false;
+        }
+        if (!("routingProfile" in $$source)) {
+            this["routingProfile"] = "";
+        }
+        if (!("dnsMode" in $$source)) {
+            this["dnsMode"] = "";
+        }
+        if (!("sendHwid" in $$source)) {
+            this["sendHwid"] = false;
+        }
+        if (!("blockWebRtcStun" in $$source)) {
+            this["blockWebRtcStun"] = false;
+        }
+        if (!("blockIpv6" in $$source)) {
+            this["blockIpv6"] = false;
+        }
+        if (!("splitMode" in $$source)) {
+            this["splitMode"] = "";
+        }
+        if (!("summary" in $$source)) {
+            this["summary"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new MaxPrivacySummary instance from a string or object.
+     */
+    static createFrom($$source: any = {}): MaxPrivacySummary {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new MaxPrivacySummary($$parsedSource as Partial<MaxPrivacySummary>);
     }
 }
 

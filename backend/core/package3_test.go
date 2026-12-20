@@ -74,7 +74,10 @@ func TestPackage3SRSRuleSetsMultiHopAndPerSubRouting(t *testing.T) {
 		t.Fatalf("SetProfileChainHop failed: %v", err)
 	}
 	// Resolve for exitP: should receive Global routing profile & entryP outbound without mutating global routingEng!
-	_, effProf, chainOb, chainName := svc.resolveProfileRoutingAndChain(svc.GetProfiles()[0])
+	_, effProf, chainOb, chainName, chainErr := svc.resolveProfileRoutingAndChain(svc.GetProfiles()[0])
+	if chainErr != nil {
+		t.Fatalf("unexpected chain error: %v", chainErr)
+	}
 	if effProf != routing.ProfileGlobal {
 		t.Fatalf("expected per-subscription override ProfileGlobal, got %s", effProf)
 	}

@@ -1,15 +1,21 @@
 package aegis
 
 import (
+	"crypto/ecdh"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"strconv"
 	"strings"
+
+	"golang.org/x/crypto/hkdf"
 )
 
 const (
@@ -128,9 +134,10 @@ type Config struct {
 	DownloadSplit    DownloadSplitConfig `json:"download_split"`
 
 	// AnyTLS fallback parameters (Gear 3, native sing-box 1.14)
-	AnyTLSPort    int      `json:"anytls_port,omitempty"`
-	AnyTLSPassword string  `json:"anytls_password,omitempty"`
-	PaddingScheme []string `json:"padding_scheme,omitempty"`
+	AnyTLSPort     int      `json:"anytls_port,omitempty"`
+	AnyTLSSNI      string   `json:"anytls_sni,omitempty"` // Must match TLS certificate CN/SAN on VPS
+	AnyTLSPassword string   `json:"anytls_password,omitempty"`
+	PaddingScheme  []string `json:"padding_scheme,omitempty"`
 
 	// CDN camouflage parameters (Gear 4)
 	CDNAddress string `json:"cdn_address,omitempty"`
@@ -138,10 +145,12 @@ type Config struct {
 	CDNDomain  string `json:"cdn_domain,omitempty"`
 	CDNPath    string `json:"cdn_path,omitempty"`
 
-	// RU Whitelist Bridge cascade parameters (Gear 5)
-	BridgeAddress string `json:"bridge_address,omitempty"`
-	BridgePort    int    `json:"bridge_port,omitempty"`
-	BridgeSNI     string `json:"bridge_sni,omitempty"`
+	// RU Whitelist Bridge cascade parameters (Gear 5: e.g. Moscow -> Italy)
+	BridgeAddress string   `json:"bridge_address,omitempty"`
+	BridgePort    int      `json:"bridge_port,omitempty"`
+	BridgeSNI     string   `json:"bridge_sni,omitempty"`
+	BridgeSNIPool []string `json:"bridge_sni_pool,omitempty"`
+	BridgeOnly    bool     `json:"bridge_only,omitempty"` // Omit hidden EU exit IP from exported bridge bundles
 
 	// TLS Fragment / Disorder & Shaping
 	TLSFragment   TLSFragmentConfig `json:"tls_fragment"`
@@ -153,33 +162,87 @@ type Config struct {
 	PSK                string `json:"psk,omitempty"` // optional base64url 32-byte key for native Aegis probe/splice auth
 
 	// Modular user/provider extensions (Custom Features)
-	CustomFeatures []CustomFeature `json:"custom_features,omitempty"`
-	LockedByProvider bool          `json:"locked_by_provider,omitempty"`
+	CustomFeatures   []CustomFeature `json:"custom_features,omitempty"`
+	LockedByProvider bool            `json:"locked_by_provider,omitempty"`
+}
+
+// CryptoRandSeed returns a non-zero cryptographically random int64 seed for live sessions (prevents fleet-wide Seed=42 fingerprint).
+func CryptoRandSeed() int64 {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return 1337
+	}
+	v := int64(binary.BigEndian.Uint64(b[:]) & 0x7fffffffffffffff)
+	if v == 0 {
+		v = 1337
+	}
+	return v
+}
+
+// DefaultBridgeSNIPool lists domestic RU TLS 1.3 + H2 SNIs for mobile ASN whitelists (Moscow -> Italy bridge).
+func DefaultBridgeSNIPool() []string {
+	return []string{"vk.com", "ya.ru", "ozon.ru", "yandex.ru", "max.ru"}
+}
+
+// RandomAnyTLSPaddingScheme generates a per-deployment non-default AnyTLS padding scheme (avoids static 30-30 / 9-9 fingerprint).
+func RandomAnyTLSPaddingScheme() []string {
+	var b [6]byte
+	_, _ = rand.Read(b[:])
+	stop := 6 + int(b[0]%4)
+	p0Lo := 16 + int(b[1]%24)
+	p0Hi := p0Lo + 28 + int(b[2]%40)
+	p3Lo := 32 + int(b[3]%64)
+	p3Hi := p3Lo + 120 + int(b[4]%240)
+	return []string{
+		fmt.Sprintf("stop=%d", stop),
+		fmt.Sprintf("0=%d-%d", p0Lo, p0Hi),
+		"1=120-480",
+		"2=380-560,c,480-960,c,480-960,c,480-960",
+		fmt.Sprintf("3=%d-%d,480-980", p3Lo, p3Hi),
+		"4=480-980",
+		"5=480-980",
+		"6=480-980",
+	}
+}
+
+// GenerateREALITYKeyPair creates a genuine X25519 REALITY private/public keypair (base64url raw) and 8-byte hex shortId.
+func GenerateREALITYKeyPair() (privateKey, publicKey, shortID string, err error) {
+	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		return "", "", "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(priv.Bytes()),
+		base64.RawURLEncoding.EncodeToString(priv.PublicKey().Bytes()),
+		GenerateRandomShortID(),
+		nil
 }
 
 // DefaultConfig returns the battle-tuned zero-config VALTIS-Aegis defaults ready for RF TSPU + China GFW + ML defense.
 func DefaultConfig() Config {
 	return Config{
-		Name:               "VALTIS-Aegis",
-		ServerPort:         443,
-		Mode:               "auto",
-		ActiveGear:         GearXHTTPReality,
-		GearOrder:          append([]GearID(nil), DefaultGearOrder...),
-		Seed:               42,
-		SNI:                "www.microsoft.com",
-		SNIPool:            []string{"www.microsoft.com", "www.apple.com", "dl.google.com", "cdn.jsdelivr.net"},
-		Fingerprint:        "chrome",
-		XHTTPMode:          "auto",
-		XHTTPPath:          "/api/v2/assets",
-		XPaddingBytes:      "100-900",
-		XPaddingObfsMode:   true,
+		Name:             "VALTIS-Aegis",
+		ServerPort:       443,
+		Mode:             "auto",
+		ActiveGear:       GearXHTTPReality,
+		GearOrder:        append([]GearID(nil), DefaultGearOrder...),
+		Seed:             42,
+		SNI:              "www.microsoft.com",
+		SNIPool:          []string{"www.microsoft.com", "www.apple.com", "dl.google.com", "cdn.jsdelivr.net"},
+		BridgeSNI:        "vk.com",
+		BridgeSNIPool:    DefaultBridgeSNIPool(),
+		Fingerprint:      "chrome",
+		XHTTPMode:        "auto",
+		XHTTPPath:        "/static/js/app",
+		XPaddingBytes:    "100-960",
+		XPaddingObfsMode: true,
 		XMux: XMuxConfig{
 			Enabled:          true,
-			MaxConcurrency:   "1-4",
+			MaxConcurrency:   "8-16",
+			MaxConnections:   0, // Xray-core forbids specifying maxConnections together with maxConcurrency
 			CMaxReuseTimes:   "16-64",
-			HMaxRequestTimes: "32-128",
-			HMaxReusableSecs: "45-180",
-			HKeepAlivePeriod: 0, // Zero fixed-interval heartbeat (Invariant #4)
+			HMaxRequestTimes: "64-256",
+			HMaxReusableSecs: "60-240",
+			HKeepAlivePeriod: -1, // -1 explicitly disables idle H2/H3 keep-alive pings in Xray-core (Invariant #4)
 		},
 		TLSFragment: TLSFragmentConfig{
 			Mode:          "stealth",
@@ -187,21 +250,85 @@ func DefaultConfig() Config {
 			IntervalRange: "10-35",
 		},
 		PaddingScheme: []string{
-			"stop=8",
-			"0=30-30",
-			"1=100-400",
-			"2=400-500,c,500-1000,c,500-1000,c,500-1000,c,500-1000",
-			"3=9-9,500-1000",
-			"4=500-1000",
-			"5=500-1000",
-			"6=500-1000",
-			"7=500-1000",
+			"stop=7",
+			"0=24-72",
+			"1=120-480",
+			"2=380-560,c,480-960,c,480-960,c,480-960",
+			"3=48-160,480-980",
+			"4=480-980",
+			"5=480-980",
+			"6=480-980",
 		},
 		PaddingBudget:      DefaultPaddingBudget,
 		MTU:                1380,
 		HandshakeTimeoutMs: 4000,
 		CustomFeatures:     DefaultBuiltinFeatures(),
 	}
+}
+
+// EffectiveDialHost returns the actual TCP endpoint contacted for gear (preventing EU exit IP leaks during RU-Bridge / CDN).
+func (c Config) EffectiveDialHost(gear GearID) (string, int) {
+	if !IsValidGear(gear) {
+		gear = c.ActiveGear
+	}
+	switch gear {
+	case GearRUBridge:
+		if strings.TrimSpace(c.BridgeAddress) != "" {
+			p := c.BridgePort
+			if p <= 0 {
+				p = 443
+			}
+			return strings.TrimSpace(c.BridgeAddress), p
+		}
+	case GearXHTTPCDN:
+		if strings.TrimSpace(c.CDNAddress) != "" || strings.TrimSpace(c.CDNDomain) != "" {
+			h := strings.TrimSpace(c.CDNAddress)
+			if h == "" {
+				h = strings.TrimSpace(c.CDNDomain)
+			}
+			p := c.CDNPort
+			if p <= 0 {
+				p = 443
+			}
+			return h, p
+		}
+	case GearAnyTLSPad:
+		p := c.AnyTLSPort
+		if p <= 0 {
+			p = c.ServerPort
+		}
+		if p <= 0 {
+			p = 443
+		}
+		return strings.TrimSpace(c.Server), p
+	}
+	p := c.ServerPort
+	if p <= 0 {
+		p = 443
+	}
+	return strings.TrimSpace(c.Server), p
+}
+
+// EffectiveAnyTLSSNI returns the dedicated AnyTLS certificate domain (avoiding SNI mismatch with REALITY donor).
+func (c Config) EffectiveAnyTLSSNI() string {
+	if s := strings.TrimSpace(c.AnyTLSSNI); s != "" {
+		return s
+	}
+	if s := strings.TrimSpace(c.CDNDomain); s != "" {
+		return s
+	}
+	return strings.TrimSpace(c.Server)
+}
+
+// EffectiveBridgeSNI returns a domestic RU mobile-whitelisted SNI for Moscow -> EU bridge resilience.
+func (c Config) EffectiveBridgeSNI() string {
+	if s := strings.TrimSpace(c.BridgeSNI); s != "" {
+		return s
+	}
+	if len(c.BridgeSNIPool) > 0 && strings.TrimSpace(c.BridgeSNIPool[0]) != "" {
+		return strings.TrimSpace(c.BridgeSNIPool[0])
+	}
+	return "vk.com"
 }
 
 // NormalizeAndValidate populates safe defaults and rejects unsafe or malformed protocol configurations.
@@ -278,8 +405,31 @@ func (c *Config) NormalizeAndValidate() error {
 	if strings.TrimSpace(c.XPaddingBytes) == "" {
 		c.XPaddingBytes = "100-900"
 	}
-	if c.XMux.HKeepAlivePeriod < 0 {
-		c.XMux.HKeepAlivePeriod = 0
+	if c.XMux.HKeepAlivePeriod >= 0 {
+		c.XMux.HKeepAlivePeriod = -1
+	}
+	if pq := strings.TrimSpace(c.PostQuantumKey); pq != "" {
+		if strings.EqualFold(pq, "none") {
+			c.PostQuantumKey = ""
+		} else if !strings.HasPrefix(strings.ToLower(pq), "mlkem768x25519plus.") {
+			return fmt.Errorf("aegis: invalid post_quantum_key %q (expected Xray mlkem768x25519plus.<mode>.<rtt>.<key>)", pq)
+		}
+	}
+	if c.DownloadSplit.Enabled {
+		sec := strings.ToLower(strings.TrimSpace(c.DownloadSplit.Security))
+		if sec == "" {
+			c.DownloadSplit.Security = "tls"
+		} else if sec != "tls" && sec != "reality" {
+			return fmt.Errorf("aegis: unsafe download_split.security %q (must be tls or reality)", c.DownloadSplit.Security)
+		} else {
+			c.DownloadSplit.Security = sec
+		}
+	}
+	if len(c.BridgeSNIPool) == 0 {
+		c.BridgeSNIPool = DefaultBridgeSNIPool()
+	}
+	if strings.TrimSpace(c.BridgeSNI) == "" {
+		c.BridgeSNI = c.BridgeSNIPool[0]
 	}
 	switch strings.ToLower(strings.TrimSpace(c.TLSFragment.Mode)) {
 	case "off", "stealth", "disorder", "aggressive":
@@ -338,31 +488,25 @@ func IsValidGear(g GearID) bool {
 	}
 }
 
-// DecodePSK decodes the optional 32-byte PSK or deterministically derives a 32-byte key from UUID+PublicKey.
+// DecodePSK decodes the optional 32-byte PSK or derives a cryptographically strong 32-byte key via HKDF-SHA256
+// over the full UUID + PublicKey material (zero truncation or weak XOR).
 func (c Config) DecodePSK() ([]byte, error) {
 	if s := strings.TrimSpace(c.PSK); s != "" {
 		for _, enc := range []*base64.Encoding{base64.RawURLEncoding, base64.URLEncoding, base64.StdEncoding, base64.RawStdEncoding} {
-			if b, err := enc.DecodeString(s); err == nil && len(b) >= 16 {
-				if len(b) >= 32 {
-					return b[:32], nil
-				}
-				out := make([]byte, 32)
-				copy(out, b)
-				return out, nil
+			if b, err := enc.DecodeString(s); err == nil && len(b) >= 32 {
+				return b[:32], nil
 			}
 		}
-		if b, err := hex.DecodeString(s); err == nil && len(b) >= 16 {
-			out := make([]byte, 32)
-			copy(out, b)
-			return out, nil
+		if b, err := hex.DecodeString(s); err == nil && len(b) >= 32 {
+			return b[:32], nil
 		}
-		return nil, errors.New("aegis: malformed psk (expected base64url or hex)")
+		return nil, errors.New("aegis: malformed psk (expected >=32-byte base64url or hex)")
 	}
-	// Derive deterministic 32-byte key from UUID + PublicKey so any valid Aegis profile works cleanly.
-	seedMat := c.UUID + "|" + c.PublicKey + "|valtis-aegis-v1"
+	ikm := []byte(c.UUID + "|" + c.PublicKey + "|" + c.Server)
+	r := hkdf.New(sha256.New, ikm, []byte("valtis-aegis-psk-salt-v2"), []byte("valtis-aegis-psk-v2"))
 	out := make([]byte, 32)
-	for i := 0; i < 32; i++ {
-		out[i] = seedMat[i%len(seedMat)] ^ byte((i*31+17)&0xff)
+	if _, err := io.ReadFull(r, out); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

@@ -51,7 +51,11 @@ func (s *CoreService) loadFromDisk() error {
 	if path == "" {
 		return nil
 	}
-	b, err := os.ReadFile(path)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	b, err := unprotectStorageBytes(raw)
 	if err != nil {
 		return err
 	}
@@ -222,9 +226,14 @@ func (s *CoreService) saveToDiskLocked() {
 	if err != nil {
 		return
 	}
+	// Encrypt VPN credentials, UUIDs, PSKs, and subscription tokens at rest via Windows DPAPI
+	toWrite := b
+	if enc, eerr := protectStorageBytes(b); eerr == nil && len(enc) > 0 {
+		toWrite = enc
+	}
 	_ = os.MkdirAll(filepath.Dir(s.storagePath), 0o700)
 	tmp := s.storagePath + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err == nil {
+	if err := os.WriteFile(tmp, toWrite, 0o600); err == nil {
 		_ = os.Rename(tmp, s.storagePath)
 	}
 }

@@ -38,8 +38,15 @@ Instead of inventing an unproven closed cipher that no other client can open, **
 
 ### Live Wave Detector Autopilot & Custom Features
 
-- **Live Wave Autopilot** ([aegis_autopilot.go](backend/core/aegis_autopilot.go)): runs on a deterministic jittered schedule (14-31s, zero fixed heartbeat intervals) while connected, probes >24 KB through the active tunnel, detects 16 KB stalls, TLS/SNI resets, SYN timeouts, and flow throttling, then hot-reloads the tunnel onto the next configured gear automatically.
-- **Custom Feature Constructor** ([features.go](backend/protocols/aegis/features.go)): ships with 6 battle-tuned protections enabled by default and lets users or providers add custom HTTP headers, SNI pools, padding ranges, `xmux` rotation bounds, TLS fragmentation windows, XHTTP paths, and asymmetric Upload/Download splits right inside **Settings -> VALTIS-Aegis**.
+- **Live Wave Autopilot** ([aegis_autopilot.go](backend/core/aegis_autopilot.go)): runs on a CSPRNG-seeded jittered schedule (90-240s, zero fixed heartbeat intervals) while connected, probes 26-44 KB across rotated HTTPS endpoints through the active tunnel (native over TUN or via SOCKS5), detects 16 KB stalls, TLS/SNI resets, SYN timeouts, and flow throttling, then hot-reloads the tunnel onto the next configured gear while keeping the WFP Kill Switch armed.
+- **Custom Feature Constructor** ([features.go](backend/protocols/aegis/features.go)): ships with battle-tuned protections enabled by default and uses a strict per-category allowlist (blocking CRLF injection, forbidden HTTP headers, `allowInsecure`, and fixed heartbeats) right inside **Settings -> VALTIS-Aegis**.
+- **1-Click Maximum Privacy, Keygen & RU -> EU Bridge** ([aegis_service.go](backend/core/aegis_service.go)): switch the entire client in one click to zero-leak anonymity mode (`TUN + WFP Kill Switch + Global + DoH + Block IPv6/WebRTC/STUN/mDNS + HWID OFF + Split OFF`), generate unique X25519 REALITY + AnyTLS + randomized padding keys, or configure a hardened `Moscow -> Italy` (`RU -> EU`) bridge with domestic whitelisted SNIs (`vk.com`, `ya.ru`, `ozon.ru`, `yandex.ru`, `max.ru`) and `BridgeOnly` mode that never exposes your EU exit IP.
+
+### Red-Team Anonymity, IP-Leak & Anti-Spyware Hardening
+
+- **Zero-Leak Tunnel & Routing:** IPv6 ULA capture (`fdfe:dcba:9876::1/126`) + `ip_version: 6` reject + `ipv4_only` DNS strategy; `sniff` and `hijack-dns` strictly pinned at rules `[0..1]`; WebRTC/STUN UDP (`3478, 5349, 19302-19309`) and LAN broadcast/mDNS/LLMNR/NetBIOS/SSDP rejected; Telegram MTProto CIDRs (`91.108.0.0/16`, `149.154.160.0/20`) routed through `proxy` instead of RU Direct; Multi-Hop fails closed; WFP Kill Switch stays armed across hot-reloads and omits blanket RFC1918 LAN DNS permits.
+- **Anti-Spyware & Local Host Defense:** `valtis_next_data.json` encrypted at rest via Windows **DPAPI** (`CryptProtectData`); loopback Xray sidecar enforces per-launch random SOCKS5 credentials; Named Pipe `\\.\pipe\valtis-next-wfp` enforces `IU` + Medium+ Mandatory Integrity SDDL plus bidirectional PID/binary and owner-SID (`LocalSystem`/`Administrators`) verification against pipe squatting; SYSTEM TUN host disables arbitrary log file paths and unauthenticated `0.0.0.0` listeners; `SendHWID` defaults to `false`, `SplitProcesses` defaults to empty, background fleet pinging at startup is disabled, and subscription fetch enforces HTTPS-only with cross-origin header stripping.
+- **Cryptography & Anti-DPI Parity:** Strict verified `uTLS` (`HelloChrome_Auto`) with zero `InsecureSkipVerify` or raw plaintext fallback (prevents China GFW Ex1-Ex5 fully-encrypted blocking); 120s ClientHello replay cache; distinct HKDF-SHA256 directional length-header keys (eliminates two-time pad); AAD-authenticated frame lengths; 1:1 REALITY `SNI == target` parity on single-port `:443` SNI mux with `proxy_protocol` + `maxTimeDiff` + loopback-only AnyTLS.
 
 ### Honest Cross-Client Compatibility
 
@@ -55,7 +62,7 @@ Instead of inventing an unproven closed cipher that no other client can open, **
 
 ### Verified Benchmarks & Honest Validation Scope
 
-- **Go backend tests:** 25/25 backend packages PASS (`backend/protocols/aegis` statement coverage: `81.6%`, `server/sub-router` PASS across all 6 client User-Agents + browser decoy).
+- **Go backend tests:** 25/25 backend packages PASS (`backend/protocols/aegis` statement coverage: `81.2%`, `server/sub-router` PASS across all 6 client User-Agents + strict browser/unknown decoy).
 - **Security & protocol harnesses:** 9/9 test suites PASS (`DPI-sim`, `ML-sim`, `Active Probing`, `Determinism`, `Cascade`, `Leak Protection`, `Signed Auto-Update`, `Tunnel Modes`, `Ping Diag`).
 - **ML traffic analysis harness (1D-CNN size head + LSTM timing head + adversarial training, 200 packets/flow):**
   - Baseline legitimate HTTPS vs HTTPS: `49.40%`
@@ -115,7 +122,7 @@ Official Windows installers (`VALTIS-*-x64.msi`, `arm64.msi`, `x86.msi`) are nat
 
 ```powershell
 # Always verify SHA-256 against SHA256SUMS.txt
-Get-FileHash .\VALTIS-1.1.5-x64.msi -Algorithm SHA256
+Get-FileHash .\VALTIS-1.1.6-x64.msi -Algorithm SHA256
 
 # For SignPath-signed releases, verify Authenticode status is Valid
 Get-AuthenticodeSignature .\ValtisNext.exe

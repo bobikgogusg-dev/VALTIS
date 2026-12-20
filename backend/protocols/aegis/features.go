@@ -72,10 +72,10 @@ func DefaultBuiltinFeatures() []CustomFeature {
 			BuiltIn:     true,
 			Description: "Ограничивает срок жизни и объем каждой TCP/H2-сессии (45-180с, 16-64 переиспользований), имитируя живой Chrome.",
 			Params: map[string]any{
-				"maxConcurrency":   "1-4",
+				"maxConcurrency":   "8-16",
 				"cMaxReuseTimes":   "16-64",
-				"hMaxRequestTimes": "32-128",
-				"hMaxReusableSecs": "45-180",
+				"hMaxRequestTimes": "64-256",
+				"hMaxReusableSecs": "60-240",
 			},
 		},
 		{
@@ -104,14 +104,13 @@ func DefaultBuiltinFeatures() []CustomFeature {
 		},
 		{
 			ID:          "browser-header-camouflage",
-			Name:        "Маскировка HTTP-заголовков под Chrome",
+			Name:        "Нейтральная маскировка HTTP-заголовков",
 			Category:    FeatureCategoryHeader,
-			Enabled:     true,
+			Enabled:     false,
 			BuiltIn:     true,
-			Description: "Добавляет реалистичные заголовки браузера и путь REST API для XHTTP.",
+			Description: "Опциональные пользовательские HTTP-заголовки для XHTTP (отключено по умолчанию во избежание устаревшего отпечатка User-Agent).",
 			Params: map[string]any{
-				"User-Agent":      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
-				"Accept-Language": "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7",
+				"Accept": "application/json, text/plain, */*",
 			},
 		},
 		{
@@ -128,8 +127,8 @@ func DefaultBuiltinFeatures() []CustomFeature {
 	}
 }
 
-// ValidateFeature guarantees that user- and provider-created features never weaken cryptography,
-// inject forbidden keys, or create fixed-interval heartbeats (Invariant #4).
+// ValidateFeature enforces a strict per-category parameter allowlist so user- and provider-created features
+// can NEVER weaken TLS/REALITY cryptography, inject CRLF/forbidden headers, hijack endpoints, or add fixed heartbeats.
 func ValidateFeature(f CustomFeature) error {
 	id := strings.TrimSpace(f.ID)
 	if id == "" || len(id) > 64 || strings.ContainsAny(id, " \t\r\n/\\") {
@@ -141,15 +140,52 @@ func ValidateFeature(f CustomFeature) error {
 	if !slices.Contains(validFeatureCategories, f.Category) {
 		return fmt.Errorf("aegis: feature %q has unsupported category %q", id, f.Category)
 	}
+	allowByCategory := map[FeatureCategory][]string{
+		FeatureCategoryPadding:   {"xPaddingBytes", "xPaddingObfsMode", "xhttpMode", "paddingBudget", "paddingScheme"},
+		FeatureCategoryObfs:      {"xPaddingBytes", "xPaddingObfsMode", "xhttpMode", "paddingBudget", "paddingScheme"},
+		FeatureCategoryXMux:      {"maxConcurrency", "cMaxReuseTimes", "hMaxRequestTimes", "hMaxReusableSecs"},
+		FeatureCategoryFragment:  {"mode", "lengthRange", "intervalRange"},
+		FeatureCategorySNI:       {"pool", "sni", "fingerprint"},
+		FeatureCategoryTransport: {"xhttpMode", "xhttpPath", "xhttpHost"},
+		FeatureCategorySplit:     {"address", "path", "host", "sni", "security"},
+		FeatureCategoryWave:      {"mode"},
+	}
+	forbiddenHeaders := map[string]bool{
+		"host": true, "authorization": true, "proxy-authorization": true, "cookie": true, "transfer-encoding": true, "content-length": true,
+	}
 	for k, v := range f.Params {
 		kl := strings.ToLower(strings.TrimSpace(k))
+		if strings.ContainsAny(k, "\r\n") {
+			return fmt.Errorf("aegis: feature %q contains invalid CRLF in key", id)
+		}
 		// Security guardrails: features can NEVER disable TLS verification, weaken encryption, or inject fixed heartbeats.
 		switch kl {
-		case "allowinsecure", "insecure", "disable_tls", "plaintext", "cipher_none", "skip_verify":
+		case "allowinsecure", "allow_insecure", "insecure", "disable_tls", "plaintext", "cipher_none", "skip_verify", "encryption", "decryption":
 			return fmt.Errorf("aegis: feature %q attempts forbidden security override %q", id, k)
 		case "hkeepaliveperiod", "keepalive_interval", "heartbeat_interval":
 			if num, ok := toInt64(v); ok && num > 0 {
 				return fmt.Errorf("aegis: feature %q sets fixed heartbeat interval %d (forbidden by Invariant #4)", id, num)
+			}
+			return fmt.Errorf("aegis: feature %q cannot override heartbeat parameter %q", id, k)
+		}
+		if sv, ok := v.(string); ok && strings.ContainsAny(sv, "\r\n") {
+			return fmt.Errorf("aegis: feature %q contains forbidden CRLF in value for %q", id, k)
+		}
+		if f.Category == FeatureCategoryHeader {
+			if forbiddenHeaders[kl] {
+				return fmt.Errorf("aegis: feature %q forbids sensitive HTTP header %q", id, k)
+			}
+			continue
+		}
+		if allowed, ok := allowByCategory[f.Category]; ok {
+			if !slices.Contains(allowed, k) {
+				return fmt.Errorf("aegis: feature %q parameter %q is not allowed in category %q", id, k, f.Category)
+			}
+		}
+		if f.Category == FeatureCategorySplit && kl == "security" {
+			sec := strings.ToLower(strings.TrimSpace(fmt.Sprint(v)))
+			if sec != "tls" && sec != "reality" {
+				return fmt.Errorf("aegis: feature %q sets unsafe split security %q", id, sec)
 			}
 		}
 	}
@@ -200,7 +236,7 @@ func (c Config) EffectiveConfig() (Config, map[string]string) {
 			if v, ok := f.Params["hMaxReusableSecs"].(string); ok && strings.TrimSpace(v) != "" {
 				out.XMux.HMaxReusableSecs = strings.TrimSpace(v)
 			}
-			out.XMux.HKeepAlivePeriod = 0
+			out.XMux.HKeepAlivePeriod = -1
 		case FeatureCategoryFragment:
 			if v, ok := f.Params["mode"].(string); ok && strings.TrimSpace(v) != "" {
 				out.TLSFragment.Mode = strings.ToLower(strings.TrimSpace(v))
@@ -251,8 +287,12 @@ func (c Config) EffectiveConfig() (Config, map[string]string) {
 			if v, ok := f.Params["sni"].(string); ok && strings.TrimSpace(v) != "" {
 				out.DownloadSplit.SNI = strings.TrimSpace(v)
 			}
+			if v, ok := f.Params["security"].(string); ok && (strings.EqualFold(v, "tls") || strings.EqualFold(v, "reality")) {
+				out.DownloadSplit.Security = strings.ToLower(strings.TrimSpace(v))
+			}
 		}
 	}
+	_ = out.NormalizeAndValidate()
 	return out, headers
 }
 

@@ -2,8 +2,6 @@ package aegis
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/tls"
 	"fmt"
 	"net"
 	"strconv"
@@ -11,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	utls "github.com/metacubex/utls"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/outbound"
 	"github.com/sagernet/sing-box/log"
@@ -62,27 +61,24 @@ func (o *Outbound) Dependencies() []string {
 func (o *Outbound) Config() Config    { return o.cfg }
 func (o *Outbound) Gearbox() *Gearbox { return o.gearbox }
 
-// DialContext opens a connection through the active gear with automatic wave fallback.
+// DialContext opens a strict uTLS 1.3 connection (Chrome fingerprint, strict certificate verification,
+// ZERO plaintext TCP fallback and ZERO raw 112-byte GFW-triggering blobs on port 443).
 func (o *Outbound) DialContext(ctx context.Context, _ string, _ M.Socksaddr) (net.Conn, error) {
 	o.mu.Lock()
 	o.attempt++
 	o.mu.Unlock()
 
 	eff, _ := o.cfg.EffectiveConfig()
-	targetHost := eff.Server
-	targetPort := eff.ServerPort
-	if o.gearbox.ActiveGear() == GearRUBridge && eff.BridgeAddress != "" {
-		targetHost = eff.BridgeAddress
-		targetPort = eff.BridgePort
-	} else if o.gearbox.ActiveGear() == GearXHTTPCDN && eff.CDNAddress != "" {
-		targetHost = eff.CDNAddress
-		targetPort = eff.CDNPort
-	}
-
+	targetHost, targetPort := eff.EffectiveDialHost(o.gearbox.ActiveGear())
 	target := net.JoinHostPort(targetHost, strconv.Itoa(targetPort))
 	timeout := time.Duration(eff.HandshakeTimeoutMs) * time.Millisecond
 	dialer := &net.Dialer{Timeout: timeout}
 	donor := o.gearbox.CurrentSNIDonor()
+	if o.gearbox.ActiveGear() == GearRUBridge {
+		donor = eff.EffectiveBridgeSNI()
+	} else if o.gearbox.ActiveGear() == GearAnyTLSPad {
+		donor = eff.EffectiveAnyTLSSNI()
+	}
 
 	rawConn, err := dialer.DialContext(ctx, "tcp", target)
 	if err != nil {
@@ -90,39 +86,20 @@ func (o *Outbound) DialContext(ctx context.Context, _ string, _ M.Socksaddr) (ne
 		return nil, fmt.Errorf("aegis dial %s: %w", target, err)
 	}
 
-	// Authenticate via zero-signature TLS-wrapped handshake on direct custom mode
-	tlsConn := tls.Client(rawConn, &tls.Config{
-		ServerName:         donor,
-		InsecureSkipVerify: true, // Outer carrier; peer identity verified via AEAD/PSK or REALITY pbk.
-		MinVersion:         tls.VersionTLS13,
-	})
-	_ = tlsConn.SetDeadline(time.Now().Add(timeout))
-	if herr := tlsConn.HandshakeContext(ctx); herr != nil {
+	// Use uTLS HelloChrome_Auto (never Go stdlib crypto/tls!) and NEVER fall back to unencrypted raw TCP.
+	uConn := utls.UClient(rawConn, &utls.Config{
+		ServerName: donor,
+		MinVersion: utls.VersionTLS13,
+	}, utls.HelloChrome_Auto)
+	_ = uConn.SetDeadline(time.Now().Add(timeout))
+	if herr := uConn.HandshakeContext(ctx); herr != nil {
 		_ = rawConn.Close()
 		o.gearbox.Observe(TelemetrySample{TLSHandshakeReset: true})
-		// Fallback to raw TCP carrier with authenticated Aegis zero-magic ClientHello when outer TLS is local/mock
-		raw2, err2 := dialer.DialContext(ctx, "tcp", target)
-		if err2 != nil {
-			return nil, fmt.Errorf("aegis tls %s: %w", target, herr)
-		}
-		psk, _ := eff.DecodePSK()
-		_, wire, werr := BuildClientHello(rand.Reader, psk, donor, time.Now().UTC().Unix())
-		if werr != nil {
-			_ = raw2.Close()
-			return nil, werr
-		}
-		_ = raw2.SetWriteDeadline(time.Now().Add(timeout))
-		if _, werr := raw2.Write(wire); werr != nil {
-			_ = raw2.Close()
-			return nil, werr
-		}
-		_ = raw2.SetWriteDeadline(time.Time{})
-		o.gearbox.Start(true)
-		return raw2, nil
+		return nil, fmt.Errorf("aegis utls handshake %s (sni=%s): %w", target, donor, herr)
 	}
-	_ = tlsConn.SetDeadline(time.Time{})
+	_ = uConn.SetDeadline(time.Time{})
 	o.gearbox.Start(true)
-	return tlsConn, nil
+	return uConn, nil
 }
 
 func (o *Outbound) ListenPacket(_ context.Context, _ M.Socksaddr) (net.PacketConn, error) {
@@ -137,33 +114,28 @@ func BuildSingBoxOutboundMap(rawCfg Config, gear GearID) map[string]any {
 		gear = cfg.ActiveGear
 	}
 
-	host := cfg.Server
-	port := cfg.ServerPort
+	host, port := cfg.EffectiveDialHost(gear)
 	sni := cfg.SNI
-	if gear == GearRUBridge && cfg.BridgeAddress != "" {
-		host = cfg.BridgeAddress
-		port = cfg.BridgePort
-		if cfg.BridgeSNI != "" {
-			sni = cfg.BridgeSNI
-		}
+	if gear == GearRUBridge {
+		sni = cfg.EffectiveBridgeSNI()
 	}
 
 	if gear == GearAnyTLSPad {
 		pass := firstNonEmpty(cfg.AnyTLSPassword, cfg.UUID)
 		tlsObj := map[string]any{
 			"enabled":     true,
-			"server_name": sni,
+			"server_name": cfg.EffectiveAnyTLSSNI(),
 			"utls": map[string]any{
 				"enabled":     true,
 				"fingerprint": cfg.Fingerprint,
 			},
 		}
-		applyTLSFragment(tlsObj, cfg.TLSFragment)
+		applyTLSFragment(tlsObj, cfg.TLSFragment, false)
 		return map[string]any{
 			"type":        "anytls",
 			"tag":         "proxy",
 			"server":      host,
-			"server_port": cfg.AnyTLSPort,
+			"server_port": port,
 			"password":    pass,
 			"tls":         tlsObj,
 		}
@@ -178,14 +150,15 @@ func BuildSingBoxOutboundMap(rawCfg Config, gear GearID) map[string]any {
 			"fingerprint": cfg.Fingerprint,
 		},
 	}
-	if cfg.PublicKey != "" {
+	hasReality := cfg.PublicKey != ""
+	if hasReality {
 		tlsObj["reality"] = map[string]any{
 			"enabled":    true,
 			"public_key": cfg.PublicKey,
 			"short_id":   cfg.ShortID,
 		}
 	}
-	applyTLSFragment(tlsObj, cfg.TLSFragment)
+	applyTLSFragment(tlsObj, cfg.TLSFragment, hasReality)
 
 	return map[string]any{
 		"type":        "vless",
@@ -229,10 +202,16 @@ func BuildXrayClientURI(rawCfg Config, gear GearID) (string, error) {
 	return buildVLESSXHTTPURI(cfg, cfg.Server, cfg.ServerPort, "reality", cfg.SNI, cfg.XHTTPPath, cfg.XHTTPHost, extra, cfg.Name), nil
 }
 
-func applyTLSFragment(tlsObj map[string]any, frag TLSFragmentConfig) {
+func applyTLSFragment(tlsObj map[string]any, frag TLSFragmentConfig, isReality bool) {
 	switch strings.ToLower(strings.TrimSpace(frag.Mode)) {
-	case "stealth", "disorder", "aggressive":
+	case "stealth":
+		// Record-level TLS splitting avoids TCP segmentation handshake anomalies on REALITY and eliminates 500ms stalls.
+		if !isReality {
+			tlsObj["record_fragment"] = true
+		}
+	case "disorder", "aggressive":
+		tlsObj["record_fragment"] = true
 		tlsObj["fragment"] = true
-		tlsObj["fragment_fallback_delay"] = "500ms"
+		tlsObj["fragment_fallback_delay"] = "250ms"
 	}
 }

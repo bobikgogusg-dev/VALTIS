@@ -3,7 +3,10 @@ import {
   Activity,
   Check,
   Copy,
+  KeyRound,
   Layers,
+  Lock,
+  Network,
   Plus,
   RefreshCw,
   Save,
@@ -13,9 +16,12 @@ import {
   Waves,
 } from 'lucide-react'
 import {
+  ApplyMaximumPrivacyPreset,
+  ConfigureRUEUBridge,
   CreateAegisProfile,
   DeleteAegisFeature,
   ExportAegisCompatBundle,
+  GenerateAegisKeyPair,
   GetAegisAutopilotStatus,
   GetAegisConfig,
   ObserveAegisWave,
@@ -26,7 +32,11 @@ import {
   UpdateAegisConfig,
   UpsertAegisFeature,
 } from '../../wailsjs/valtis-next/backend/core/coreservice'
-import type { AegisAutopilotStatus } from '../../wailsjs/valtis-next/backend/core/models'
+import type {
+  AegisAutopilotStatus,
+  AegisKeyPairBundle,
+  MaxPrivacySummary,
+} from '../../wailsjs/valtis-next/backend/core/models'
 import type {
   CompatExportBundle,
   Config as AegisConfig,
@@ -100,6 +110,10 @@ export const AegisProtocolTab: React.FC = () => {
   const [waveDec, setWaveDec] = useState<ShiftDecision | null>(null)
   const [saving, setSaving] = useState(false)
   const [probingLive, setProbingLive] = useState(false)
+  const [applyingPrivacy, setApplyingPrivacy] = useState(false)
+  const [privacySummary, setPrivacySummary] = useState<MaxPrivacySummary | null>(null)
+  const [generatedKeys, setGeneratedKeys] = useState<AegisKeyPairBundle | null>(null)
+  const [configuringBridge, setConfiguringBridge] = useState(false)
   const [statusMsg, setStatusMsg] = useState('')
   const [showServerJson, setShowServerJson] = useState<'none' | 'xray' | 'singbox' | 'nginx443'>('none')
 
@@ -288,6 +302,70 @@ export const AegisProtocolTab: React.FC = () => {
     }
   }
 
+  const handleApplyMaxPrivacy = async () => {
+    setApplyingPrivacy(true)
+    try {
+      const res = await ApplyMaximumPrivacyPreset()
+      setPrivacySummary(res)
+      setStatusMsg(res.summary)
+      pushToast({ kind: 'success', message: 'Режим максимальной защиты и анонимности активирован' })
+    } catch (e: unknown) {
+      pushToast({ kind: 'error', message: e instanceof Error ? e.message : String(e) })
+    } finally {
+      setApplyingPrivacy(false)
+    }
+  }
+
+  const handleGenerateKeys = async () => {
+    if (!cfg) return
+    try {
+      const kp = await GenerateAegisKeyPair()
+      setGeneratedKeys(kp)
+      const nextCfg = {
+        ...cfg,
+        uuid: kp.uuid,
+        public_key: kp.realityPublicKey,
+        short_id: kp.shortId,
+        anytls_password: kp.anytlsPassword,
+        xhttp_path: kp.randomXhttpPath,
+        padding_scheme: kp.randomPadding,
+      } as AegisConfig
+      setCfg(nextCfg)
+      const exp = await ExportAegisCompatBundle(nextCfg)
+      setBundle(exp)
+      pushToast({ kind: 'success', message: 'Сгенерированы уникальные ключи REALITY X25519 + AnyTLS + паддинг' })
+    } catch (e: unknown) {
+      pushToast({ kind: 'error', message: e instanceof Error ? e.message : String(e) })
+    }
+  }
+
+  const handleApplyRUEUBridge = async () => {
+    if (!cfg) return
+    const bAddr = (cfg.bridge_address || '').trim()
+    if (!bAddr) {
+      pushToast({ kind: 'warn', message: 'Укажите IP российского моста (например, Москва VDS)' })
+      return
+    }
+    setConfiguringBridge(true)
+    try {
+      const updated = await ConfigureRUEUBridge(
+        bAddr,
+        (cfg.bridge_sni || 'vk.com').trim(),
+        (cfg.server || '').trim(),
+        Boolean(cfg.bridge_only),
+      )
+      setCfg(updated)
+      const exp = await ExportAegisCompatBundle(updated)
+      setBundle(exp)
+      setStatusMsg('Мост РФ -> ЕС применен: трафик идет через российский SNI, выход через ЕС.')
+      pushToast({ kind: 'success', message: 'Мост РФ -> ЕС настроен и сохранен' })
+    } catch (e: unknown) {
+      pushToast({ kind: 'error', message: e instanceof Error ? e.message : String(e) })
+    } finally {
+      setConfiguringBridge(false)
+    }
+  }
+
   if (!cfg) {
     return <div className="text-xs text-[#8A8A8A]">Загрузка конфигурации VALTIS-Aegis...</div>
   }
@@ -329,6 +407,37 @@ export const AegisProtocolTab: React.FC = () => {
             <span>Сохранить</span>
           </TactileButton>
         </div>
+      </div>
+
+      {/* 0. 1-Click Maximum Privacy & Anonymity Hardening */}
+      <div className="rounded-lg border border-[#00FFFF]/30 bg-[#141414] p-4 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <Lock className="w-4 h-4 text-[#00FFAA]" strokeWidth={1.75} />
+              <span className="font-semibold text-[#EDEDED]">Максимальная защита и анонимность (1 клик)</span>
+            </div>
+            <p className="text-[11px] text-[#8A8A8A] mt-0.5">
+              Включает Global-маршрут (0% трафика мимо туннеля), шифрованный DoH DNS, блок IPv6 / WebRTC / STUN / mDNS, отключает передачу HWID и Split Tunneling, активирует TUN + WFP Kill Switch при доступной службе.
+            </p>
+          </div>
+          <Tooltip content="Перевести весь клиент в строгий режим без утечек IP, DNS, IPv6 и WebRTC">
+            <TactileButton
+              variant="accent"
+              size="sm"
+              loading={applyingPrivacy}
+              onClick={() => void handleApplyMaxPrivacy()}
+              icon={<ShieldCheck className="w-3.5 h-3.5" strokeWidth={1.75} />}
+            >
+              <span>Максимум анонимности</span>
+            </TactileButton>
+          </Tooltip>
+        </div>
+        {privacySummary && (
+          <div className="px-3 py-2 rounded bg-[#0A0A0A] border border-[#00FFAA]/30 font-mono text-[11px] text-[#00FFAA]">
+            {privacySummary.summary}
+          </div>
+        )}
       </div>
 
       {/* 1. Adaptive 5-Gear Selector & Wave Detector */}
@@ -414,7 +523,7 @@ export const AegisProtocolTab: React.FC = () => {
                   </span>
                 </div>
                 <div className="text-[10px] text-[#8A8A8A] mt-0.5">
-                  С джиттером 14-31с проверяет активный туннель на 16 КБ обрыв / сброс TLS и сам меняет передачу.
+                  С случайным джиттером 90-240с проверяет активный туннель на 16 КБ обрыв / сброс TLS и сам меняет передачу.
                 </div>
               </div>
             </div>
@@ -598,6 +707,88 @@ export const AegisProtocolTab: React.FC = () => {
         </div>
       </div>
 
+      {/* 2.5 RU -> EU Bridge Quick Configurator (Moscow -> Italy) */}
+      <div className="rounded-lg border border-[#262626] bg-[#141414] p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Network className="w-4 h-4 text-[#00FFFF]" />
+            <span className="font-semibold text-[#EDEDED]">Мост РФ -&gt; ЕС (например, Москва -&gt; Италия)</span>
+          </div>
+          <Tooltip content="Настроить Gear 5 на российский IP из белого списка и скрыть EU-выход">
+            <TactileButton
+              variant="secondary"
+              size="xs"
+              loading={configuringBridge}
+              onClick={() => void handleApplyRUEUBridge()}
+            >
+              <span>Применить мост РФ -&gt; ЕС</span>
+            </TactileButton>
+          </Tooltip>
+        </div>
+        <p className="text-[11px] text-[#8A8A8A]">
+          Провайдер и ТСПУ видят только обычный TLS 1.3 к российскому IP (Яндекс / VK / Selectel) с доменом из белого списка, а сайты видят только IP выхода в ЕС. При включенном BridgeOnly IP европейского сервера не попадает в ссылки экспорта.
+        </p>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <label className="space-y-1">
+            <span className="text-[11px] text-[#8A8A8A]">IP моста в РФ (Москва / СПб)</span>
+            <input
+              type="text"
+              value={cfg.bridge_address || ''}
+              onChange={(e) => setCfg({ ...cfg, bridge_address: e.target.value })}
+              placeholder="IP российского VDS"
+              className="w-full px-2.5 py-1.5 rounded bg-[#0A0A0A] border border-[#262626] font-mono text-[#EDEDED]"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-[11px] text-[#8A8A8A]">SNI-донор моста (РФ)</span>
+            <input
+              type="text"
+              value={cfg.bridge_sni || 'vk.com'}
+              onChange={(e) => setCfg({ ...cfg, bridge_sni: e.target.value })}
+              placeholder="vk.com"
+              className="w-full px-2.5 py-1.5 rounded bg-[#0A0A0A] border border-[#262626] font-mono text-[#EDEDED]"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-[11px] text-[#8A8A8A]">IP выхода в ЕС (Италия / Польша)</span>
+            <input
+              type="text"
+              value={cfg.server || ''}
+              onChange={(e) => setCfg({ ...cfg, server: e.target.value })}
+              placeholder="198.51.100.10"
+              className="w-full px-2.5 py-1.5 rounded bg-[#0A0A0A] border border-[#262626] font-mono text-[#EDEDED]"
+            />
+          </label>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[10px] text-[#8A8A8A]">Белые SNI:</span>
+            {['vk.com', 'ya.ru', 'ozon.ru', 'yandex.ru', 'max.ru'].map((sni) => (
+              <button
+                key={sni}
+                type="button"
+                onClick={() => setCfg({ ...cfg, bridge_sni: sni })}
+                className={`px-2 py-0.5 rounded font-mono text-[10px] border ${
+                  (cfg.bridge_sni || 'vk.com') === sni
+                    ? 'bg-[#00FFFF]/15 border-[#00FFFF]/50 text-[#00FFFF]'
+                    : 'bg-[#0A0A0A] border-[#262626] text-[#94A3B8]'
+                }`}
+              >
+                {sni}
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] text-[#EDEDED]">Скрывать EU IP в экспорте (BridgeOnly)</span>
+            <ToggleSwitch
+              checked={Boolean(cfg.bridge_only)}
+              onChange={(v) => setCfg({ ...cfg, bridge_only: v })}
+              ariaLabel="Скрывать EU IP в экспорте"
+            />
+          </div>
+        </div>
+      </div>
+
       {/* 3. Server Endpoint & Cross-Client Export (Happ, v2rayN, Hiddify, V2RayTun, Shadowrocket) */}
       <div className="rounded-lg border border-[#262626] bg-[#141414] p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -605,15 +796,49 @@ export const AegisProtocolTab: React.FC = () => {
             <Server className="w-4 h-4 text-[#00FFAA]" />
             <span className="font-semibold text-[#EDEDED]">Параметры сервера и экспорт в Happ / v2rayN / Hiddify</span>
           </div>
-          <TactileButton
-            variant="secondary"
-            size="xs"
-            onClick={() => void handleAddToServerList()}
-            icon={<Plus className="w-3 h-3 text-[#00FFFF]" />}
-          >
-            <span>Добавить в список серверов</span>
-          </TactileButton>
+          <div className="flex items-center gap-2">
+            <Tooltip content="Создать свежую пару X25519 REALITY, UUIDv4, пароль AnyTLS и случайный паддинг">
+              <TactileButton
+                variant="secondary"
+                size="xs"
+                onClick={() => void handleGenerateKeys()}
+                icon={<KeyRound className="w-3 h-3 text-[#00FFAA]" />}
+              >
+                <span>Генератор ключей</span>
+              </TactileButton>
+            </Tooltip>
+            <TactileButton
+              variant="secondary"
+              size="xs"
+              onClick={() => void handleAddToServerList()}
+              icon={<Plus className="w-3 h-3 text-[#00FFFF]" />}
+            >
+              <span>Добавить в список серверов</span>
+            </TactileButton>
+          </div>
         </div>
+
+        {generatedKeys && (
+          <div className="p-3 rounded bg-[#0A0A0A] border border-[#00FFAA]/35 space-y-1.5 font-mono text-[10px]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[#00FFAA] font-semibold">
+                Приватный ключ REALITY (только для VPS, клиенту не отправляется):
+              </span>
+              <button
+                type="button"
+                onClick={() => void copyTextWithToast(generatedKeys.realityPrivateKey, 'REALITY Private Key')}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#00FFAA]/15 text-[#00FFAA]"
+              >
+                <Copy className="w-3 h-3" /> Копировать Private Key
+              </button>
+            </div>
+            <div className="text-[#EDEDED] break-all select-text">{generatedKeys.realityPrivateKey}</div>
+            <div className="text-[#94A3B8]">
+              AnyTLS password: <span className="text-[#EDEDED] select-text">{generatedKeys.anytlsPassword}</span>
+            </div>
+            <div className="text-[#8A8A8A]">Постквантовый ML-KEM-768: {generatedKeys.mlkemCommand}</div>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
           <label className="space-y-1">
