@@ -8,6 +8,8 @@ export {
 
 export {
     ActiveConnection,
+    AegisAutopilotEvent,
+    AegisAutopilotStatus,
     BackupImportSummary,
     CardStyle,
     ClientSettings,

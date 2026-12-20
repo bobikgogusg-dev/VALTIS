@@ -1,0 +1,46 @@
+# VALTIS-Aegis Complete EU Exit Stack (Single Port 443 + Smart User-Agent Subscription Router)
+# Usage:
+#   cp .env.example .env
+#   docker compose -f server/eu-exit/docker-compose.aegis.yml up -d
+
+services:
+  nginx-443-mux:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./nginx-sni-443.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - xray-aegis
+      - sing-box-aegis
+
+  xray-aegis:
+    image: ghcr.io/xtls/xray-core:latest
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./xray-aegis.json:/etc/xray/config.json:ro
+      - /etc/valtis:/etc/valtis:ro
+    command: ["run", "-c", "/etc/xray/config.json"]
+
+  sing-box-aegis:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./sing-box.json:/etc/valtis/sing-box.json:ro
+      - /etc/valtis:/etc/valtis:ro
+
+  sub-router:
+    build:
+      context: ../..
+      dockerfile: server/sub-router/Dockerfile
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      - VALTIS_SUB_LISTEN=127.0.0.1:8080
+      - VALTIS_SUB_CONFIG=/etc/valtis/aegis-sub.json
+    volumes:
+      - /etc/valtis:/etc/valtis:ro

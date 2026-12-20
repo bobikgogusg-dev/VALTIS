@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import {
+  Activity,
   Check,
   Copy,
   Layers,
@@ -15,13 +16,17 @@ import {
   CreateAegisProfile,
   DeleteAegisFeature,
   ExportAegisCompatBundle,
+  GetAegisAutopilotStatus,
   GetAegisConfig,
   ObserveAegisWave,
   ResetAegisDefaults,
+  SetAegisAutopilotEnabled,
   ToggleAegisFeature,
+  TriggerAegisAutopilotProbeNow,
   UpdateAegisConfig,
   UpsertAegisFeature,
 } from '../../wailsjs/valtis-next/backend/core/coreservice'
+import type { AegisAutopilotStatus } from '../../wailsjs/valtis-next/backend/core/models'
 import type {
   CompatExportBundle,
   Config as AegisConfig,
@@ -91,10 +96,12 @@ export const AegisProtocolTab: React.FC = () => {
   const syncServers = useServersStore((s) => s.sync)
   const [cfg, setCfg] = useState<AegisConfig | null>(null)
   const [bundle, setBundle] = useState<CompatExportBundle | null>(null)
+  const [apStatus, setApStatus] = useState<AegisAutopilotStatus | null>(null)
   const [waveDec, setWaveDec] = useState<ShiftDecision | null>(null)
   const [saving, setSaving] = useState(false)
+  const [probingLive, setProbingLive] = useState(false)
   const [statusMsg, setStatusMsg] = useState('')
-  const [showServerJson, setShowServerJson] = useState<'none' | 'xray' | 'singbox'>('none')
+  const [showServerJson, setShowServerJson] = useState<'none' | 'xray' | 'singbox' | 'nginx443'>('none')
 
   // Custom feature creator state
   const [newFeatName, setNewFeatName] = useState('')
@@ -111,6 +118,8 @@ export const AegisProtocolTab: React.FC = () => {
         const exp = await ExportAegisCompatBundle(c)
         if (exp) setBundle(exp)
       }
+      const ap = await GetAegisAutopilotStatus()
+      if (ap) setApStatus(ap)
     } catch {
       // Ignore outside Wails runtime
     }
@@ -239,6 +248,35 @@ export const AegisProtocolTab: React.FC = () => {
     }
   }
 
+  const handleToggleAutopilot = async (enabled: boolean) => {
+    try {
+      const next = await SetAegisAutopilotEnabled(enabled)
+      setApStatus(next)
+      pushToast({ kind: 'info', message: enabled ? 'Автопилот волн ТСПУ включен' : 'Автопилот волн ТСПУ отключен' })
+    } catch (e: unknown) {
+      pushToast({ kind: 'error', message: e instanceof Error ? e.message : String(e) })
+    }
+  }
+
+  const handleLiveAutopilotProbe = async () => {
+    setProbingLive(true)
+    try {
+      const dec = await TriggerAegisAutopilotProbeNow()
+      setWaveDec(dec)
+      const [ap, latest] = await Promise.all([GetAegisAutopilotStatus(), GetAegisConfig()])
+      if (ap) setApStatus(ap)
+      if (latest) {
+        setCfg(latest)
+        setBundle(await ExportAegisCompatBundle(latest))
+      }
+      pushToast({ kind: 'info', message: dec.reason })
+    } catch (e: unknown) {
+      pushToast({ kind: 'warn', message: e instanceof Error ? e.message : String(e) })
+    } finally {
+      setProbingLive(false)
+    }
+  }
+
   const handleAddToServerList = async () => {
     if (!cfg) return
     try {
@@ -351,6 +389,54 @@ export const AegisProtocolTab: React.FC = () => {
             )
           })}
         </div>
+
+        {/* Live Wave Detector Autopilot Bar */}
+        {apStatus && (
+          <div className="px-3 py-2.5 rounded-md bg-[#0A0A0A] border border-[#262626] flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Activity className={`w-3.5 h-3.5 shrink-0 ${apStatus.running ? 'text-[#00FFAA]' : 'text-[#64748B]'}`} />
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-medium text-[#EDEDED]">Живой автопилот волн ТСПУ</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded font-mono text-[10px] ${
+                      apStatus.running
+                        ? 'bg-[#00FFAA]/15 text-[#00FFAA]'
+                        : apStatus.enabled
+                          ? 'bg-[#00FFFF]/10 text-[#00FFFF]'
+                          : 'bg-white/5 text-[#8A8A8A]'
+                    }`}
+                  >
+                    {apStatus.running ? 'АКТИВЕН В ТУННЕЛЕ' : apStatus.enabled ? 'ОЖИДАЕТ ПОДКЛЮЧЕНИЯ' : 'ВЫКЛ'}
+                  </span>
+                  <span className="text-[10px] font-mono text-[#64748B]">
+                    переключений: {apStatus.autoShiftCount} · волна: {apStatus.lastWave || 'none'}
+                  </span>
+                </div>
+                <div className="text-[10px] text-[#8A8A8A] mt-0.5">
+                  С джиттером 14-31с проверяет активный туннель на 16 КБ обрыв / сброс TLS и сам меняет передачу.
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <Tooltip content="Проверить активное подключение на волну 16 КБ / сброс TLS прямо сейчас">
+                <TactileButton
+                  variant="secondary"
+                  size="xs"
+                  loading={probingLive}
+                  onClick={() => void handleLiveAutopilotProbe()}
+                >
+                  <span>Проверить туннель</span>
+                </TactileButton>
+              </Tooltip>
+              <ToggleSwitch
+                checked={apStatus.enabled}
+                onChange={(v) => void handleToggleAutopilot(v)}
+                ariaLabel="Живой автопилот волн ТСПУ"
+              />
+            </div>
+          </div>
+        )}
 
         {/* Live Wave Detector Check */}
         <div className="pt-2 border-t border-[#262626] space-y-2">
@@ -657,6 +743,13 @@ export const AegisProtocolTab: React.FC = () => {
               >
                 {showServerJson === 'singbox' ? 'Скрыть sing-box сервер JSON' : 'Показать sing-box сервер JSON'}
               </button>
+              <button
+                type="button"
+                onClick={() => setShowServerJson(showServerJson === 'nginx443' ? 'none' : 'nginx443')}
+                className="px-2.5 py-1 rounded bg-[#1E1E1E] border border-[#262626] text-[11px] text-[#00FFAA]"
+              >
+                {showServerJson === 'nginx443' ? 'Скрыть Nginx :443 SNI-мультиплексор' : 'Один порт 443 (Nginx SNI-мультиплексор)'}
+              </button>
             </div>
             {showServerJson !== 'none' && (
               <div className="space-y-1.5">
@@ -665,17 +758,29 @@ export const AegisProtocolTab: React.FC = () => {
                     type="button"
                     onClick={() =>
                       void copyTextWithToast(
-                        showServerJson === 'xray' ? bundle.xrayServerJson : bundle.singBoxServerJson,
-                        showServerJson === 'xray' ? 'Xray server JSON' : 'sing-box server JSON',
+                        showServerJson === 'xray'
+                          ? bundle.xrayServerJson
+                          : showServerJson === 'singbox'
+                            ? bundle.singBoxServerJson
+                            : bundle.nginx443MuxConf,
+                        showServerJson === 'xray'
+                          ? 'Xray server JSON'
+                          : showServerJson === 'singbox'
+                            ? 'sing-box server JSON'
+                            : 'Nginx 443 SNI mux config',
                       )
                     }
                     className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#00FFFF]/15 text-[#00FFFF] text-[11px]"
                   >
-                    <Copy className="w-3 h-3" /> Копировать JSON
+                    <Copy className="w-3 h-3" /> Копировать конфиг
                   </button>
                 </div>
                 <pre className="p-3 rounded bg-[#0A0A0A] border border-[#262626] font-mono text-[10px] text-[#EDEDED] max-h-56 overflow-y-auto whitespace-pre select-text">
-                  {showServerJson === 'xray' ? bundle.xrayServerJson : bundle.singBoxServerJson}
+                  {showServerJson === 'xray'
+                    ? bundle.xrayServerJson
+                    : showServerJson === 'singbox'
+                      ? bundle.singBoxServerJson
+                      : bundle.nginx443MuxConf}
                 </pre>
               </div>
             )}

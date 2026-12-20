@@ -87,6 +87,115 @@ export class ActiveConnection {
 }
 
 /**
+ * AegisAutopilotEvent records one live wave detection or automatic gear shift event.
+ */
+export class AegisAutopilotEvent {
+    "timestamp": string;
+    "wave": string;
+    "fromGear": string;
+    "toGear": string;
+    "sniDonor": string;
+    "switched": boolean;
+    "reason": string;
+
+    /** Creates a new AegisAutopilotEvent instance. */
+    constructor($$source: Partial<AegisAutopilotEvent> = {}) {
+        if (!("timestamp" in $$source)) {
+            this["timestamp"] = "";
+        }
+        if (!("wave" in $$source)) {
+            this["wave"] = "";
+        }
+        if (!("fromGear" in $$source)) {
+            this["fromGear"] = "";
+        }
+        if (!("toGear" in $$source)) {
+            this["toGear"] = "";
+        }
+        if (!("sniDonor" in $$source)) {
+            this["sniDonor"] = "";
+        }
+        if (!("switched" in $$source)) {
+            this["switched"] = false;
+        }
+        if (!("reason" in $$source)) {
+            this["reason"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new AegisAutopilotEvent instance from a string or object.
+     */
+    static createFrom($$source: any = {}): AegisAutopilotEvent {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new AegisAutopilotEvent($$parsedSource as Partial<AegisAutopilotEvent>);
+    }
+}
+
+/**
+ * AegisAutopilotStatus is the UI-bound live snapshot of the background VALTIS-Aegis Wave Autopilot.
+ */
+export class AegisAutopilotStatus {
+    "enabled": boolean;
+    "running": boolean;
+    "mode": string;
+    "activeGear": string;
+    "sniDonor": string;
+    "lastWave": string;
+    "lastProbeAt"?: string;
+    "lastRttMs": number;
+    "autoShiftCount": number;
+    "recentEvents": AegisAutopilotEvent[];
+
+    /** Creates a new AegisAutopilotStatus instance. */
+    constructor($$source: Partial<AegisAutopilotStatus> = {}) {
+        if (!("enabled" in $$source)) {
+            this["enabled"] = false;
+        }
+        if (!("running" in $$source)) {
+            this["running"] = false;
+        }
+        if (!("mode" in $$source)) {
+            this["mode"] = "";
+        }
+        if (!("activeGear" in $$source)) {
+            this["activeGear"] = "";
+        }
+        if (!("sniDonor" in $$source)) {
+            this["sniDonor"] = "";
+        }
+        if (!("lastWave" in $$source)) {
+            this["lastWave"] = "";
+        }
+        if (!("lastRttMs" in $$source)) {
+            this["lastRttMs"] = 0;
+        }
+        if (!("autoShiftCount" in $$source)) {
+            this["autoShiftCount"] = 0;
+        }
+        if (!("recentEvents" in $$source)) {
+            this["recentEvents"] = [];
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new AegisAutopilotStatus instance from a string or object.
+     */
+    static createFrom($$source: any = {}): AegisAutopilotStatus {
+        const $$createField9_0 = $$createType1;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("recentEvents" in $$parsedSource) {
+            $$parsedSource["recentEvents"] = $$createField9_0($$parsedSource["recentEvents"]);
+        }
+        return new AegisAutopilotStatus($$parsedSource as Partial<AegisAutopilotStatus>);
+    }
+}
+
+/**
  * BackupImportSummary reports what was restored from a `.valtis-backup` or WebDAV cloud sync.
  */
 export class BackupImportSummary {
@@ -260,8 +369,8 @@ export class ClientSettings {
      * Creates a new ClientSettings instance from a string or object.
      */
     static createFrom($$source: any = {}): ClientSettings {
-        const $$createField11_0 = $$createType0;
-        const $$createField16_0 = $$createType2;
+        const $$createField11_0 = $$createType2;
+        const $$createField16_0 = $$createType4;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("splitProcesses" in $$parsedSource) {
             $$parsedSource["splitProcesses"] = $$createField11_0($$parsedSource["splitProcesses"]);
@@ -335,8 +444,8 @@ export class ExternalVPNWarning {
      * Creates a new ExternalVPNWarning instance from a string or object.
      */
     static createFrom($$source: any = {}): ExternalVPNWarning {
-        const $$createField1_0 = $$createType0;
-        const $$createField2_0 = $$createType0;
+        const $$createField1_0 = $$createType2;
+        const $$createField2_0 = $$createType2;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("processes" in $$parsedSource) {
             $$parsedSource["processes"] = $$createField1_0($$parsedSource["processes"]);
@@ -403,9 +512,9 @@ export class KeyAndLocationSummary {
      * Creates a new KeyAndLocationSummary instance from a string or object.
      */
     static createFrom($$source: any = {}): KeyAndLocationSummary {
-        const $$createField0_0 = $$createType4;
-        const $$createField6_0 = $$createType6;
-        const $$createField7_0 = $$createType8;
+        const $$createField0_0 = $$createType6;
+        const $$createField6_0 = $$createType8;
+        const $$createField7_0 = $$createType10;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("keys" in $$parsedSource) {
             $$parsedSource["keys"] = $$createField0_0($$parsedSource["keys"]);
@@ -606,7 +715,7 @@ export class LANShareInfo {
      * Creates a new LANShareInfo instance from a string or object.
      */
     static createFrom($$source: any = {}): LANShareInfo {
-        const $$createField1_0 = $$createType0;
+        const $$createField1_0 = $$createType2;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("allLanIps" in $$parsedSource) {
             $$parsedSource["allLanIps"] = $$createField1_0($$parsedSource["allLanIps"]);
@@ -646,10 +755,10 @@ export class LocationCustomizationSnapshot {
      * Creates a new LocationCustomizationSnapshot instance from a string or object.
      */
     static createFrom($$source: any = {}): LocationCustomizationSnapshot {
-        const $$createField0_0 = $$createType10;
-        const $$createField1_0 = $$createType0;
-        const $$createField2_0 = $$createType0;
-        const $$createField3_0 = $$createType8;
+        const $$createField0_0 = $$createType12;
+        const $$createField1_0 = $$createType2;
+        const $$createField2_0 = $$createType2;
+        const $$createField3_0 = $$createType10;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("overrides" in $$parsedSource) {
             $$parsedSource["overrides"] = $$createField0_0($$parsedSource["overrides"]);
@@ -735,7 +844,7 @@ export class LocationHealthRow {
      * Creates a new LocationHealthRow instance from a string or object.
      */
     static createFrom($$source: any = {}): LocationHealthRow {
-        const $$createField9_0 = $$createType0;
+        const $$createField9_0 = $$createType2;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("tags" in $$parsedSource) {
             $$parsedSource["tags"] = $$createField9_0($$parsedSource["tags"]);
@@ -895,9 +1004,9 @@ export class PacketTuningSnapshot {
      * Creates a new PacketTuningSnapshot instance from a string or object.
      */
     static createFrom($$source: any = {}): PacketTuningSnapshot {
-        const $$createField0_0 = $$createType11;
-        const $$createField1_0 = $$createType12;
-        const $$createField2_0 = $$createType0;
+        const $$createField0_0 = $$createType13;
+        const $$createField1_0 = $$createType14;
+        const $$createField2_0 = $$createType2;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("tuning" in $$parsedSource) {
             $$parsedSource["tuning"] = $$createField0_0($$parsedSource["tuning"]);
@@ -945,7 +1054,7 @@ export class ProbeProgress {
      * Creates a new ProbeProgress instance from a string or object.
      */
     static createFrom($$source: any = {}): ProbeProgress {
-        const $$createField5_0 = $$createType0;
+        const $$createField5_0 = $$createType2;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("tunAdapters" in $$parsedSource) {
             $$parsedSource["tunAdapters"] = $$createField5_0($$parsedSource["tunAdapters"]);
@@ -1009,8 +1118,8 @@ export class Profile {
      * Creates a new Profile instance from a string or object.
      */
     static createFrom($$source: any = {}): Profile {
-        const $$createField8_0 = $$createType14;
-        const $$createField12_0 = $$createType15;
+        const $$createField8_0 = $$createType16;
+        const $$createField12_0 = $$createType17;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("style" in $$parsedSource) {
             $$parsedSource["style"] = $$createField8_0($$parsedSource["style"]);
@@ -1134,8 +1243,8 @@ export class RoutingSnapshot {
      * Creates a new RoutingSnapshot instance from a string or object.
      */
     static createFrom($$source: any = {}): RoutingSnapshot {
-        const $$createField2_0 = $$createType17;
-        const $$createField3_0 = $$createType19;
+        const $$createField2_0 = $$createType19;
+        const $$createField3_0 = $$createType21;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("profiles" in $$parsedSource) {
             $$parsedSource["profiles"] = $$createField2_0($$parsedSource["profiles"]);
@@ -1202,8 +1311,8 @@ export class SRSSyncSnapshot {
      * Creates a new SRSSyncSnapshot instance from a string or object.
      */
     static createFrom($$source: any = {}): SRSSyncSnapshot {
-        const $$createField1_0 = $$createType21;
-        const $$createField2_0 = $$createType1;
+        const $$createField1_0 = $$createType23;
+        const $$createField2_0 = $$createType3;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("entries" in $$parsedSource) {
             $$parsedSource["entries"] = $$createField1_0($$parsedSource["entries"]);
@@ -1262,7 +1371,7 @@ export class ServiceCheckReport {
      * Creates a new ServiceCheckReport instance from a string or object.
      */
     static createFrom($$source: any = {}): ServiceCheckReport {
-        const $$createField7_0 = $$createType23;
+        const $$createField7_0 = $$createType25;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("services" in $$parsedSource) {
             $$parsedSource["services"] = $$createField7_0($$parsedSource["services"]);
@@ -1445,7 +1554,7 @@ export class SplitTunnelState {
      * Creates a new SplitTunnelState instance from a string or object.
      */
     static createFrom($$source: any = {}): SplitTunnelState {
-        const $$createField1_0 = $$createType0;
+        const $$createField1_0 = $$createType2;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("processes" in $$parsedSource) {
             $$parsedSource["processes"] = $$createField1_0($$parsedSource["processes"]);
@@ -1513,7 +1622,7 @@ export class Subscription {
      * Creates a new Subscription instance from a string or object.
      */
     static createFrom($$source: any = {}): Subscription {
-        const $$createField7_0 = $$createType25;
+        const $$createField7_0 = $$createType27;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("quickLinks" in $$parsedSource) {
             $$parsedSource["quickLinks"] = $$createField7_0($$parsedSource["quickLinks"]);
@@ -1605,7 +1714,7 @@ export class TrafficSnapshot {
      * Creates a new TrafficSnapshot instance from a string or object.
      */
     static createFrom($$source: any = {}): TrafficSnapshot {
-        const $$createField5_0 = $$createType27;
+        const $$createField5_0 = $$createType29;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("connections" in $$parsedSource) {
             $$parsedSource["connections"] = $$createField5_0($$parsedSource["connections"]);
@@ -1657,8 +1766,8 @@ export class VPN9StepReport {
      * Creates a new VPN9StepReport instance from a string or object.
      */
     static createFrom($$source: any = {}): VPN9StepReport {
-        const $$createField8_0 = $$createType29;
-        const $$createField9_0 = $$createType0;
+        const $$createField8_0 = $$createType31;
+        const $$createField9_0 = $$createType2;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("steps" in $$parsedSource) {
             $$parsedSource["steps"] = $$createField8_0($$parsedSource["steps"]);
@@ -1707,33 +1816,35 @@ export class WebDAVConfig {
 }
 
 // Private type creation functions
-const $$createType0 = $Create.Array($Create.Any);
-const $$createType1 = routing$0.ServiceRoutingToggles.createFrom;
-const $$createType2 = $Create.Nullable($$createType1);
-const $$createType3 = KeySummary.createFrom;
-const $$createType4 = $Create.Array($$createType3);
-const $$createType5 = LocationHealthRow.createFrom;
+const $$createType0 = AegisAutopilotEvent.createFrom;
+const $$createType1 = $Create.Array($$createType0);
+const $$createType2 = $Create.Array($Create.Any);
+const $$createType3 = routing$0.ServiceRoutingToggles.createFrom;
+const $$createType4 = $Create.Nullable($$createType3);
+const $$createType5 = KeySummary.createFrom;
 const $$createType6 = $Create.Array($$createType5);
-const $$createType7 = custom$0.DeletedLocation.createFrom;
+const $$createType7 = LocationHealthRow.createFrom;
 const $$createType8 = $Create.Array($$createType7);
-const $$createType9 = custom$0.LocationOverride.createFrom;
-const $$createType10 = $Create.Map($Create.Any, $$createType9);
-const $$createType11 = packet$0.TuningConfig.createFrom;
-const $$createType12 = packet$0.Constraints.createFrom;
-const $$createType13 = CardStyle.createFrom;
-const $$createType14 = $Create.Nullable($$createType13);
-const $$createType15 = $Create.Map($Create.Any, $Create.Any);
-const $$createType16 = routing$0.RoutingProfile.createFrom;
-const $$createType17 = $Create.Array($$createType16);
-const $$createType18 = routing$0.Rule.createFrom;
+const $$createType9 = custom$0.DeletedLocation.createFrom;
+const $$createType10 = $Create.Array($$createType9);
+const $$createType11 = custom$0.LocationOverride.createFrom;
+const $$createType12 = $Create.Map($Create.Any, $$createType11);
+const $$createType13 = packet$0.TuningConfig.createFrom;
+const $$createType14 = packet$0.Constraints.createFrom;
+const $$createType15 = CardStyle.createFrom;
+const $$createType16 = $Create.Nullable($$createType15);
+const $$createType17 = $Create.Map($Create.Any, $Create.Any);
+const $$createType18 = routing$0.RoutingProfile.createFrom;
 const $$createType19 = $Create.Array($$createType18);
-const $$createType20 = routing$0.SRSEntry.createFrom;
+const $$createType20 = routing$0.Rule.createFrom;
 const $$createType21 = $Create.Array($$createType20);
-const $$createType22 = ServiceProbeItem.createFrom;
+const $$createType22 = routing$0.SRSEntry.createFrom;
 const $$createType23 = $Create.Array($$createType22);
-const $$createType24 = QuickLink.createFrom;
+const $$createType24 = ServiceProbeItem.createFrom;
 const $$createType25 = $Create.Array($$createType24);
-const $$createType26 = ActiveConnection.createFrom;
+const $$createType26 = QuickLink.createFrom;
 const $$createType27 = $Create.Array($$createType26);
-const $$createType28 = DiagStepResult.createFrom;
+const $$createType28 = ActiveConnection.createFrom;
 const $$createType29 = $Create.Array($$createType28);
+const $$createType30 = DiagStepResult.createFrom;
+const $$createType31 = $Create.Array($$createType30);

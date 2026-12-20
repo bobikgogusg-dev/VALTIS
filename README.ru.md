@@ -1,0 +1,103 @@
+# VALTIS 1.1
+
+[English](README.md) | **Русский**
+
+Open-source VPN-клиент для Windows на базе **Wails v3 + Go + React/TypeScript** со встроенным ядром **sing-box 1.14** (включая нативный **AnyTLS**), встроенным сайдкаром **Xray-core** (XHTTP + постквантовый ML-KEM-768), нативной Windows-службой **Wintun TUN**, WFP Kill Switch, умной маршрутизацией (`.srs` рулсеты, Multi-Hop, split tunneling) и единым волно-адаптивным протоколом **`VALTIS-Aegis`** (`valtis-aegis://`).
+
+> **Платформы:** Desktop-first (Windows x64, ARM64, x86). **iOS полностью исключен.**
+
+---
+
+## VALTIS-Aegis: единый волно-адаптивный протокол
+
+Современные системы DPI (волны российского ТСПУ, китайский GFW, ИИ-классификаторы провайдеров) давно не используют один тип блокировки. Они постоянно меняют удары: **обрыв TCP-соединения после 16 КБ**, **полный блок UDP/QUIC**, **детект TLS-in-TLS**, **активное пробирование серверов**, **ИИ-анализ длительности TCP-сессий** и **мобильные белые списки (ASN)**.
+
+Вместо закрытого самописного шифра с нуля (который не откроет ни один сторонний клиент и который легко сломать), **`VALTIS-Aegis`** объединяет **5 проверенных криптографических передач (gears)** под управлением **живого автопилота волн (Live Wave Autopilot)** и безопасного **конструктора своих фич**.
+
+### 5 совместимых передач (нет единой точки отказа)
+
+| Передача | Транспорт и криптография | От какой блокировки защищает | Где работает нативно |
+|---|---|---|---|
+| **Gear 1 (По умолчанию)** `xhttp-reality` | VLESS + XHTTP (SplitHTTP) + REALITY + ML-KEM-768 + `xPaddingObfsMode` + Browser `xmux` | Ломает **обрыв на 16 КБ ТСПУ** и **ИИ-классификаторы долгих сессий**: переносит случайный паддинг в HTTP-заголовки и ротирует короткие H2/TCP-сессии (45-180 сек) как живой Chrome | VALTIS, Happ, v2rayN, V2RayTun, Shadowrocket |
+| **Gear 2 (Скорость)** `vision-reality` | VLESS + REALITY + XTLS-Vision + встроенная TLS-фрагментация ClientHello | Минимальный пинг и отсутствие сигнатуры TLS-in-TLS | Все популярные клиенты (VALTIS, Happ, v2rayN, Hiddify, Nekobox, Mihomo, V2RayTun, Shadowrocket) |
+| **Gear 3 (Анти-GFW)** `anytls-pad` | Нативный **AnyTLS** (`sing-box 1.14` / `sing-anytls`) + динамическая `padding_scheme` + TLS-фрагментация | Защита от TLS-in-TLS и анализа длин пакетов без зависимости от Xray | VALTIS, v2rayN, Hiddify, Nekobox, Clash Verge (Mihomo) |
+| **Gear 4 (Скрытый IP)** `xhttp-cdn` | VLESS + XHTTP поверх TLS 1.3 за Cloudflare / CDN / реальным доменом | Полностью прячет IP VPS от ASN-банов и активных сканеров | Все популярные клиенты |
+| **Gear 5 (Белые списки)** `ru-bridge` | Прозрачный каскад: чистый российский мост (`ssh -R`, ноль VPN-файлов на RU-сервере) -> EU-выход | Работает при жестких белых списках мобильных операторов | Все популярные клиенты (обычная `vless://` ссылка на RU-мост) |
+
+### Почему VALTIS-Aegis сильнее обычных протоколов и связок
+
+| Критерий | Обычный VLESS + Vision | Hysteria2 / TUIC (QUIC) | Закрытые самописные протоколы | **VALTIS-Aegis** |
+|---|---|---|---|---|
+| Обход волны 16 КБ ТСПУ | Часто зависает на TCP | Работает, только пока открыт UDP | Зависит от автора | **Да** (XHTTP `xPaddingObfsMode` + `xmux` + автопереключение) |
+| Работа при полном блоке UDP/QUIC | Да | **Падает полностью** | Часто падает | **Да** (все 5 передач работают поверх TCP/TLS/H2) |
+| Выживание при белых списках (ASN) | Блокируется по иностранному IP | Блокируется по иностранному IP | Блокируется без моста | **Да** (Gear 5 чистый каскад RU -> EU) |
+| Авто-обход волн без рук | Только вручную | Только вручную | Редко | **Да** (живой автопилот с джиттером 14-31 сек, ноль фиксированных heartbeat) |
+| Совместимость с Happ, v2rayN, Hiddify, V2RayTun | Одна ссылка | Только QUIC-клиенты | **Нет (привязка к 1 программе)** | **Да** (экспорт в 1 клик + умная подписка по User-Agent) |
+| Создание своих фич протокола | Ручная правка JSON | Ручная правка JSON | Закрыто | **Да** (конструктор в UI + фильтр безопасности: запрещает `allowInsecure` и фиксированные heartbeat) |
+| Защита от активного пробинга | REALITY donor splice | Виден самоподписанный сертификат | Часто палятся заголовки | **Да** (прозрачный splice на реальный SNI-донор + единый порт 443) |
+
+### Живой автопилот волн и конструктор фич
+
+- **Живой автопилот волн ТСПУ** ([aegis_autopilot.go](backend/core/aegis_autopilot.go)): во время работы туннеля с нефиксированным джиттером 14-31 сек проверяет прохождение >24 КБ через активное соединение. Если фиксирует обрыв на 16 КБ, сброс SNI/TLS, таймаут SYN или троттлинг потока, автоматически ротирует SNI и горячо переводит туннель на следующую рабочую передачу.
+- **Конструктор своих фич** ([features.go](backend/protocols/aegis/features.go)): 6 боевых защит включены сразу по умолчанию, плюс в разделе **Настройки -> VALTIS-Aegis** можно добавлять свои HTTP-заголовки, пулы SNI, диапазоны паддинга, параметры ротации `xmux`, TLS-фрагментацию, пути XHTTP и асимметричный split Upload/Download.
+
+### Честная таблица совместимости со сторонними клиентами
+
+Ссылка `valtis-aegis://` хранит сразу все 5 передач, настройки автопилота и твои кастомные фичи внутри **VALTIS**. Для других программ VALTIS выдает стандартные ссылки на **тот же самый сервер**, а серверный модуль **Smart User-Agent Subscription Router** ([server/sub-router/](server/sub-router/main.go)) отдает нужный формат автоматически по одной общей ссылке подписки:
+
+| Клиент | Движок | Поддержка передач | Как отображается и импортируется |
+|---|---|---|---|
+| **VALTIS** | `sing-box 1.14` + `Xray-core 26.11` | **5 из 5** + Живой автопилот волн | `valtis-aegis://` (единая адаптивная ссылка) |
+| **Happ** | `Xray-core` | **4 из 5** (`XHTTP Anti-16KB`, `Vision`, `CDN`, `RU-мост`) | Стандартные `vless://` (в Happ бейдж `VLESS`, анти-16 КБ и `xmux` передаются через `?extra={...}`) |
+| **v2rayN** | `Xray-core` + `sing-box` | **5 из 5** | Стандартные `vless://` + `anytls://` |
+| **Hiddify / Nekobox / Mihomo** | `sing-box` / `mihomo` | **4 из 5** (`Vision`, `AnyTLS`, `CDN`, `RU-мост`) | Стандартные `vless://` + `anytls://` |
+| **V2RayTun / Shadowrocket** | `Xray-core` | **4 из 5** (`XHTTP Anti-16KB`, `Vision`, `CDN`, `RU-мост`) | Стандартные `vless://` |
+
+### Реальные замеры и честные границы проверки
+
+- **Тесты Go backend:** 25/25 пакетов PASS (покрытие `backend/protocols/aegis`: `81.6%`, `server/sub-router` PASS на всех 6 User-Agent клиентов + HTML-заглушка для браузеров).
+- **Стенды безопасности и протокола:** 9/9 наборов PASS (`DPI-sim`, `ML-sim`, `Active Probing`, `Determinism`, `Cascade`, `Leak Protection`, `Signed Auto-Update`, `Tunnel Modes`, `Ping Diag`).
+- **ML-стенд анализа трафика (1D-CNN по размерам + LSTM по таймингам + adversarial training, 200 пакетов на поток):**
+  - База обычный HTTPS vs HTTPS: `49.40%`
+  - **`VALTIS-Aegis` vs обычный HTTPS: `49.80%`** (цель `<= 52.00%`, оверхед паддинга `<= 12%`)
+- **Честное примечание:** все цифры выше получены на воспроизводимых локальных стендах. Боевую проверку против живого ТСПУ и снятие реального PCAP нужно проводить на собственном RU/EU VPS с помощью скрипта [server/scripts/verify_aegis_vps.sh](server/scripts/verify_aegis_vps.sh).
+
+---
+
+## Один порт 443 на VPS и умная подписка по User-Agent
+
+Все 4 серверные передачи на EU-VDS работают за **одним внешним портом 443** без расшифровки TLS на прокси (L4 SNI-мультиплексирование через `ssl_preread`):
+
+- Nginx L4 SNI-мультиплексор: [server/eu-exit/nginx-sni-443.conf](server/eu-exit/nginx-sni-443.conf)
+- Альтернатива на HAProxy: [server/eu-exit/haproxy-sni-443.cfg](server/eu-exit/haproxy-sni-443.cfg)
+- Конфиг Xray-core (`Gear 1 XHTTP+REALITY` на `127.0.0.1:10443` + `Gear 4 XHTTP+TLS` на `127.0.0.1:10446`): [server/eu-exit/xray-aegis.json](server/eu-exit/xray-aegis.json)
+- Конфиг sing-box (`Gear 2 Vision+REALITY` на `127.0.0.1:8443` + `Gear 3 AnyTLS` на `127.0.0.1:8444`): [server/eu-exit/sing-box.json](server/eu-exit/sing-box.json)
+- Умный сервер подписок по `User-Agent` (1 ссылка для VALTIS, Happ, v2rayN, Hiddify, V2RayTun, Shadowrocket + защита от браузерных сканеров): [server/sub-router/](server/sub-router/main.go)
+- Полный Docker Compose стек: [server/eu-exit/docker-compose.aegis.yml](server/eu-exit/docker-compose.aegis.yml)
+- Архитектура чистого каскада RU -> EU (ноль VPN-следов на российском сервере): [server/CASCADE.md](server/CASCADE.md)
+
+---
+
+## Подпись кода (Code Signing Policy)
+
+Бесплатная подпись кода для open-source предоставляется через [SignPath.io](https://signpath.io/), сертификат [SignPath Foundation](https://signpath.org/). Полные правила и инструкции проверки описаны в [CODE_SIGNING.md](CODE_SIGNING.md).
+
+## Технологический стек
+
+- **Оболочка и мост:** Wails v3 (`github.com/wailsapp/wails/v3 v3.1.0`) с автогенерацией TypeScript-биндингов (`frontend/wailsjs/`).
+- **Ядро и бэкенд:** Go 1.23+ + встроенный `sing-box 1.14` (`with_gvisor`, `sing-anytls`, CustomOutbound `VALTIS-Aegis`) + встроенный сайдкар `Xray-core` + Windows-служба Wintun TUN + WFP Kill Switch.
+- **Интерфейс:** React 18 + TypeScript + Vite 8 + Tailwind CSS + Zustand.
+
+## Сборка и проверка целостности (Windows)
+
+```powershell
+# Полная воспроизводимая сборка для Windows + нативные WiX MSI-установщики + проверка SHA256
+powershell -ExecutionPolicy Bypass -File .\scripts\build_all.ps1 -Arch amd64
+
+# Проверка хеша перед запуском
+Get-FileHash .\VALTIS-1.1.5-x64.msi -Algorithm SHA256
+```
+
+## Лицензия
+
+Проект распространяется под лицензией GNU General Public License v3.0. Подробности в [LICENSE](LICENSE) и [NOTICE](NOTICE).

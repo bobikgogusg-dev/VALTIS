@@ -8,7 +8,7 @@
 param(
     [ValidateSet("x64", "arm64", "x86", "all")]
     [string]$Arch = "all",
-    [string]$Version = "1.1.4",
+    [string]$Version = "1.1.5",
     [string]$BuildsRoot = "..\VALTIS_Builds"
 )
 

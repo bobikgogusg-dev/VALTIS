@@ -1,0 +1,38 @@
+{
+  "profile_title": "VALTIS-Aegis EU",
+  "support_url": "https://t.me/your_support_handle",
+  "web_page_url": "https://your-domain.example",
+  "announce": "VALTIS-Aegis 5-gear anti-TSPU subscription",
+  "update_interval_hours": 12,
+  "decoy_title": "Static Edge Gateway",
+  "users": [
+    {
+      "token": "replace-with-strong-random-token",
+      "upload_bytes": 0,
+      "download_bytes": 0,
+      "total_bytes": 107374182400,
+      "expire_unix": 1893456000,
+      "config": {
+        "name": "EU Warsaw Aegis",
+        "server": "198.51.100.50",
+        "server_port": 443,
+        "uuid": "11111111-2222-3333-4444-555555555555",
+        "mode": "auto",
+        "active_gear": "xhttp-reality",
+        "sni": "www.microsoft.com",
+        "sni_pool": ["www.microsoft.com", "www.apple.com", "dl.google.com"],
+        "public_key": "REPLACE_WITH_X25519_REALITY_PUBLIC_KEY",
+        "short_id": "a1b2c3d4",
+        "fingerprint": "chrome",
+        "xhttp_mode": "auto",
+        "xhttp_path": "/api/v2/assets",
+        "x_padding_bytes": "100-900",
+        "x_padding_obfs_mode": true,
+        "anytls_port": 443,
+        "anytls_password": "replace-anytls-password",
+        "cdn_domain": "cdn.example.com",
+        "bridge_address": "198.51.100.99"
+      }
+    }
+  ]
+}

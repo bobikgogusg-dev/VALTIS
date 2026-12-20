@@ -204,6 +204,7 @@ type CoreService struct {
 	aegisGearbox         *aegis.Gearbox
 	aegisInit            bool
 	loadedAegis          *aegis.Config
+	aegisAP              *aegisAutopilotState
 }
 
 // NewCoreService initializes the backend CoreService with clean defaults.
@@ -593,6 +594,18 @@ func (s *CoreService) startProfileInternal(uriOrID string, silent bool) (Metrics
 	}
 	s.engine.AppendLog("INFO", fmt.Sprintf("[SHIELD] Active (mode=%s, handshake=%v, anti16kb=%v, fragment=%s, ks=%v)",
 		effectiveMode, tuningCopy.HandshakeShield, tuningCopy.Anti16KBGuard, tuningCopy.Fragmentation, effectiveKillSwitch))
+	s.mu.RLock()
+	activeProxyPort := s.resolveActiveLocalProxyPortLocked()
+	s.mu.RUnlock()
+	if isAegisProfile(*chosen) {
+		if silent {
+			s.updateAegisAutopilotEndpoint(*chosen, activeProxyPort)
+		} else {
+			s.startAegisAutopilot(*chosen, activeProxyPort)
+		}
+	} else {
+		s.stopAegisAutopilot()
+	}
 	if !silent {
 		connectDetail := chosen.Name
 		if chosen.LatencyMs > 0 {
@@ -607,6 +620,7 @@ func (s *CoreService) startProfileInternal(uriOrID string, silent bool) (Metrics
 // Stop halts the active tunnel cleanly, restores Windows System Proxy BEFORE closing listeners,
 // and tears down WFP filters cleanly (ON/OFF transition guard).
 func (s *CoreService) Stop() error {
+	s.stopAegisAutopilot()
 	wasActive := s.engine.Status().State != state.StateIdle
 	s.mu.Lock()
 	tEng := s.tunnelEng

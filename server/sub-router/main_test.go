@@ -1,0 +1,151 @@
+package main
+
+import (
+	"encoding/base64"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"valtis-next/backend/protocols/aegis"
+)
+
+func testSubServerConfig() ServerConfig {
+	cfg := aegis.DefaultConfig()
+	cfg.Name = "EU Warsaw Aegis"
+	cfg.Server = "198.51.100.50"
+	cfg.UUID = "11111111-2222-3333-4444-555555555555"
+	cfg.PublicKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	cfg.ShortID = "a1b2c3d4"
+	cfg.CDNDomain = "cdn.example.com"
+	cfg.BridgeAddress = "198.51.100.99"
+
+	return ServerConfig{
+		ProfileTitle:        "VALTIS-Aegis EU",
+		SupportURL:          "https://t.me/valtis_support_example",
+		WebPageURL:          "https://valtis.example/account",
+		Announce:            "VALTIS-Aegis 5-gear anti-TSPU subscription",
+		UpdateIntervalHours: 12,
+		DecoyTitle:          "CDN Asset Edge",
+		Users: []UserSubscription{
+			{
+				Token:         "demo-token-42",
+				Config:        cfg,
+				UploadBytes:   1 << 30,
+				DownloadBytes: 2 << 30,
+				TotalBytes:    100 << 30,
+				ExpireUnix:    1893456000,
+			},
+		},
+	}
+}
+
+func TestSmartUserAgentSubscriptionRouting(t *testing.T) {
+	handler := NewHandler(testSubServerConfig())
+
+	cases := []struct {
+		name           string
+		ua             string
+		wantKind       string
+		mustContain    []string
+		mustNotContain []string
+	}{
+		{
+			name:        "VALTIS native adaptive client",
+			ua:          "VALTIS/1.1 (Windows; x64)",
+			wantKind:    "valtis",
+			mustContain: []string{"valtis-aegis://", "type=xhttp", "xtls-rprx-vision", "anytls://", "RU-Bridge"},
+		},
+		{
+			name:           "Happ Xray client (4 VLESS gears, zero unsupported anytls/valtis-aegis)",
+			ua:             "Happ/2.5.1 (Windows)",
+			wantKind:       "xray",
+			mustContain:    []string{"vless://", "type=xhttp", "xtls-rprx-vision", "cdn.example.com", "198.51.100.99"},
+			mustNotContain: []string{"anytls://", "valtis-aegis://"},
+		},
+		{
+			name:           "V2RayTun Xray client",
+			ua:             "V2RayTun/3.1",
+			wantKind:       "xray",
+			mustContain:    []string{"vless://", "type=xhttp", "xtls-rprx-vision"},
+			mustNotContain: []string{"anytls://", "valtis-aegis://"},
+		},
+		{
+			name:           "Shadowrocket iOS/macOS client",
+			ua:             "Shadowrocket/2184 CFNetwork/1498",
+			wantKind:       "xray",
+			mustContain:    []string{"vless://", "type=xhttp"},
+			mustNotContain: []string{"anytls://", "valtis-aegis://"},
+		},
+		{
+			name:           "v2rayN dual-core client (all 5 standard gears)",
+			ua:             "v2rayN/7.10",
+			wantKind:       "dual",
+			mustContain:    []string{"type=xhttp", "xtls-rprx-vision", "anytls://", "cdn.example.com", "198.51.100.99"},
+			mustNotContain: []string{"valtis-aegis://"},
+		},
+		{
+			name:           "Hiddify sing-box client (Vision + AnyTLS + CDN + RU-Bridge)",
+			ua:             "HiddifyNext/2.5.7",
+			wantKind:       "singbox",
+			mustContain:    []string{"xtls-rprx-vision", "anytls://", "cdn.example.com", "198.51.100.99"},
+			mustNotContain: []string{"valtis-aegis://"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/sub/demo-token-42", nil)
+			req.Header.Set("User-Agent", tc.ua)
+			rr := httptest.NewRecorder()
+			handler.ServeHTTP(rr, req)
+
+			if rr.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%q", rr.Code, rr.Body.String())
+			}
+			if got := rr.Header().Get("X-Valtis-Client-Kind"); got != tc.wantKind {
+				t.Fatalf("X-Valtis-Client-Kind=%q, want %q", got, tc.wantKind)
+			}
+			if !strings.HasPrefix(rr.Header().Get("profile-title"), "base64:") {
+				t.Fatalf("missing base64 profile-title header")
+			}
+			if !strings.Contains(rr.Header().Get("subscription-userinfo"), "total=") {
+				t.Fatalf("missing subscription-userinfo header")
+			}
+
+			decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(rr.Body.String()))
+			if err != nil {
+				t.Fatalf("invalid base64 subscription payload: %v", err)
+			}
+			body := string(decoded)
+			for _, sub := range tc.mustContain {
+				if !strings.Contains(body, sub) {
+					t.Fatalf("expected %q in subscription body for %s, got:\n%s", sub, tc.ua, body)
+				}
+			}
+			for _, forbid := range tc.mustNotContain {
+				if strings.Contains(body, forbid) {
+					t.Fatalf("forbidden %q leaked into subscription body for %s", forbid, tc.ua)
+				}
+			}
+		})
+	}
+
+	// Browser request receives decoy HTML (zero leaked keys!)
+	reqBrowser := httptest.NewRequest(http.MethodGet, "/sub/demo-token-42", nil)
+	reqBrowser.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/134.0.0.0")
+	rrB := httptest.NewRecorder()
+	handler.ServeHTTP(rrB, reqBrowser)
+	if rrB.Code != http.StatusOK || strings.Contains(rrB.Body.String(), "vless://") || !strings.Contains(rrB.Body.String(), "CDN Asset Edge") {
+		t.Fatalf("browser decoy failed: code=%d body=%q", rrB.Code, rrB.Body.String())
+	}
+
+	// Invalid token returns 404
+	req404 := httptest.NewRequest(http.MethodGet, "/sub/wrong-token", nil)
+	req404.Header.Set("User-Agent", "Happ/2.5")
+	rr404 := httptest.NewRecorder()
+	handler.ServeHTTP(rr404, req404)
+	if rr404.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown token, got %d", rr404.Code)
+	}
+}

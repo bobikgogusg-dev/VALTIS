@@ -92,6 +92,7 @@ export class CompatExportBundle {
     "compatMatrix": ClientCompatRow[];
     "xrayServerJson": string;
     "singBoxServerJson": string;
+    "nginx443MuxConf": string;
 
     /** Creates a new CompatExportBundle instance. */
     constructor($$source: Partial<CompatExportBundle> = {}) {
@@ -118,6 +119,9 @@ export class CompatExportBundle {
         }
         if (!("singBoxServerJson" in $$source)) {
             this["singBoxServerJson"] = "";
+        }
+        if (!("nginx443MuxConf" in $$source)) {
+            this["nginx443MuxConf"] = "";
         }
 
         Object.assign(this, $$source);

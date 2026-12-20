@@ -27,9 +27,10 @@ type CompatExportBundle struct {
 	CDNURI              string            `json:"cdnUri,omitempty"`    // ALL clients (when CDN configured)
 	BridgeURI           string            `json:"bridgeUri,omitempty"` // ALL clients (when RU-Bridge configured)
 	AllCompatURIs       []string          `json:"allCompatUris"`
-	CompatMatrix        []ClientCompatRow `json:"compatMatrix"`
-	XrayServerJSON      string            `json:"xrayServerJson"`
-	SingBoxServerJSON   string            `json:"singBoxServerJson"`
+	CompatMatrix      []ClientCompatRow `json:"compatMatrix"`
+	XrayServerJSON    string            `json:"xrayServerJson"`
+	SingBoxServerJSON string            `json:"singBoxServerJson"`
+	Nginx443MuxConf   string            `json:"nginx443MuxConf"`
 }
 
 // ExportCompatBundle produces 100% standards-compliant URIs and server configs from a single VALTIS-Aegis profile.
@@ -98,6 +99,7 @@ func ExportCompatBundle(rawCfg Config) (CompatExportBundle, error) {
 
 	bundle.XrayServerJSON = BuildXrayServerConfigJSON(cfg)
 	bundle.SingBoxServerJSON = BuildSingBoxServerConfigJSON(cfg)
+	bundle.Nginx443MuxConf = BuildSinglePort443NginxConfig(cfg)
 	return bundle, nil
 }
 
@@ -410,6 +412,43 @@ func BuildSingBoxServerConfigJSON(cfg Config) string {
 	}
 	raw, _ := json.MarshalIndent(doc, "", "  ")
 	return string(raw)
+}
+
+// BuildSinglePort443NginxConfig generates a zero-TLS-termination Nginx stream config (ssl_preread)
+// that multiplexes all VALTIS-Aegis gears (XHTTP+REALITY, Vision+REALITY, AnyTLS, XHTTP+TLS)
+// behind ONE public TCP port 443 without touching TLS handshakes or REALITY cryptography.
+func BuildSinglePort443NginxConfig(cfg Config) string {
+	primarySNI := firstNonEmpty(cfg.SNI, "www.microsoft.com")
+	visionSNI := "www.apple.com"
+	for _, s := range cfg.SNIPool {
+		if s != "" && s != primarySNI {
+			visionSNI = s
+			break
+		}
+	}
+	anytlsSNI := "anytls.example.com"
+	cdnSNI := firstNonEmpty(cfg.CDNDomain, "cdn.example.com")
+	return fmt.Sprintf(`# VALTIS-Aegis Single-Port 443 L4 SNI Multiplexer (zero TLS termination)
+# Place in /etc/nginx/nginx.conf (stream block) or include from /etc/nginx/stream.d/valtis-aegis.conf
+stream {
+    map $ssl_preread_server_name $valtis_aegis_upstream {
+        %s     127.0.0.1:10443; # Gear 1: Xray XHTTP + REALITY + ML-KEM-768
+        %s     127.0.0.1:8443;  # Gear 2: sing-box VLESS + REALITY + Vision
+        %s     127.0.0.1:8444;  # Gear 3: sing-box AnyTLS + padding_scheme
+        %s     127.0.0.1:10446; # Gear 4: Xray XHTTP + TLS 1.3 (CDN/Web)
+        default 127.0.0.1:10443; # Active probers transparently spliced to real SNI donor by REALITY
+    }
+
+    server {
+        listen 443 reuseport;
+        listen [::]:443 reuseport;
+        ssl_preread on;
+        proxy_pass $valtis_aegis_upstream;
+        proxy_connect_timeout 5s;
+        proxy_timeout 600s;
+    }
+}
+`, primarySNI, visionSNI, anytlsSNI, cdnSNI)
 }
 
 func firstNonEmpty(vals ...string) string {
