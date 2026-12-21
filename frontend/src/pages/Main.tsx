@@ -36,7 +36,7 @@ import { useI18n } from '../i18n'
 import { useConnectionStore } from '../stores/useConnectionStore'
 import { useServersStore } from '../stores/useServersStore'
 import { pushToast } from '../stores/useToastStore'
-import { formatProtocolLabel } from '../utils/protocolLabel'
+import { formatProtocolLabel, isAegisProfile } from '../utils/protocolLabel'
 import { playSoundEffect } from '../utils/sounds'
 
 interface MainPageProps {
@@ -268,7 +268,10 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
                       )}
                     </div>
                     <div className="text-[10px] font-mono text-[#64748B] truncate">
-                      {formatProtocolLabel(activeProfile)} · {activeProfile.address}
+                      <span className={isAegisProfile(activeProfile) ? 'text-[#00FFFF]' : ''}>
+                        {formatProtocolLabel(activeProfile)}
+                      </span>{' '}
+                      · {activeProfile.address}
                     </div>
                   </div>
                 </div>

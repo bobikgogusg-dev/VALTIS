@@ -52,7 +52,7 @@ import type { ProbeResult } from '../../wailsjs/valtis-next/backend/probe/models
 import { Health } from '../../wailsjs/valtis-next/backend/probe/models'
 import type { FullProbeProgress } from '../stores/useServersStore'
 import { copyWithToast } from '../utils/clipboard'
-import { formatProtocolLabel } from '../utils/protocolLabel'
+import { detectAegisGear, formatProtocolLabel, isAegisProfile } from '../utils/protocolLabel'
 import { cardFontClass, LocationDivider } from './CardStyleModal'
 import { ConfirmModal } from './ConfirmModal'
 import { PingTest } from './PingTest'
@@ -112,7 +112,7 @@ interface ServerListProps {
 
 const FILTERS = [
   { id: 'ALL', label: 'Все' },
-  { id: 'valtis-aegis', label: 'Aegis' },
+  { id: 'valtis-aegis', label: 'VALTIS-Aegis' },
   { id: 'anytls', label: 'AnyTLS' },
   { id: 'vless', label: 'VLESS' },
   { id: 'vmess', label: 'VMess' },
@@ -124,10 +124,29 @@ const FILTERS = [
 ]
 
 function protocolDescription(p: Profile): string {
+  const aegisGear = detectAegisGear(p)
+  if (aegisGear) {
+    switch (aegisGear) {
+      case 'xhttp-reality':
+      case 'xhttp':
+        return 'VALTIS-Aegis · XHTTP + REALITY + ML-KEM (анти-16 КБ ТСПУ + xmux ротация)'
+      case 'vision-reality':
+      case 'vision':
+        return 'VALTIS-Aegis · Vision + REALITY (максимальная скорость, без TLS-in-TLS)'
+      case 'anytls-pad':
+      case 'anytls':
+        return 'VALTIS-Aegis · AnyTLS (динамический паддинг против GFW и ИИ-анализа)'
+      case 'xhttp-cdn':
+      case 'cdn':
+        return 'VALTIS-Aegis · CDN XHTTP (скрытый IP VPS за доменом / CDN)'
+      case 'ru-bridge':
+      case 'bridge':
+        return 'VALTIS-Aegis · RU-Мост (российский белый SNI -> выход через ЕС)'
+      default:
+        return 'VALTIS-Aegis · единый адаптивный 5-ступенчатый анти-ТСПУ/GFW/ИИ протокол'
+    }
+  }
   switch ((p.protocol || '').toLowerCase()) {
-    case 'valtis-aegis':
-    case 'aegis':
-      return 'VALTIS-Aegis · единый адаптивный 5-ступенчатый анти-ТСПУ/GFW/ИИ протокол'
     case 'anytls':
       return 'AnyTLS · маскировка TLS с динамическим паддингом'
     case 'vless':
@@ -241,7 +260,12 @@ export const ServerList: React.FC<ServerListProps> = ({
   }, [overrides])
 
   const filtered = useMemo(() => {
-    let base = protocolFilter === 'ALL' ? profiles : profiles.filter((p) => p.protocol === protocolFilter)
+    let base =
+      protocolFilter === 'ALL'
+        ? profiles
+        : protocolFilter === 'valtis-aegis'
+          ? profiles.filter((p) => isAegisProfile(p))
+          : profiles.filter((p) => p.protocol === protocolFilter)
     if (tagFilter !== 'ALL') {
       base = base.filter((p) => (overrides[p.id]?.tags || []).includes(tagFilter))
     }
@@ -252,7 +276,14 @@ export const ServerList: React.FC<ServerListProps> = ({
         const displayName = (ov?.customName || p.name).toLowerCase()
         const tagsStr = (ov?.tags || []).join(' ').toLowerCase()
         const grpStr = (ov?.group || '').toLowerCase()
-        return displayName.includes(q) || p.address.toLowerCase().includes(q) || tagsStr.includes(q) || grpStr.includes(q)
+        const protoStr = formatProtocolLabel(p).toLowerCase()
+        return (
+          displayName.includes(q) ||
+          p.address.toLowerCase().includes(q) ||
+          tagsStr.includes(q) ||
+          grpStr.includes(q) ||
+          protoStr.includes(q)
+        )
       })
     }
     if (!autoDisableDead) return base
@@ -280,6 +311,9 @@ export const ServerList: React.FC<ServerListProps> = ({
     const counts: Record<string, number> = { ALL: profiles.length }
     for (const p of profiles) {
       counts[p.protocol] = (counts[p.protocol] || 0) + 1
+      if (isAegisProfile(p) && p.protocol !== 'valtis-aegis') {
+        counts['valtis-aegis'] = (counts['valtis-aegis'] || 0) + 1
+      }
     }
     return counts
   }, [profiles])
@@ -1505,8 +1539,12 @@ export const ServerList: React.FC<ServerListProps> = ({
 
                               {/* Col 2: Protocol with rich tooltip */}
                               <Tooltip content={protocolDescription(p)}>
-                                <div className="flex items-center gap-1.5 min-w-0 text-[11px] font-mono text-[#8A8A8A]">
-                                  {p.protocol.startsWith('valtis-') ? (
+                                <div
+                                  className={`flex items-center gap-1.5 min-w-0 text-[11px] font-mono ${
+                                    isAegisProfile(p) ? 'text-[#00FFFF]' : 'text-[#8A8A8A]'
+                                  }`}
+                                >
+                                  {isAegisProfile(p) ? (
                                     <Shield className="w-3.5 h-3.5 text-[#00FFFF] shrink-0" strokeWidth={1.5} />
                                   ) : (
                                     <Zap className="w-3.5 h-3.5 text-[#5A5A5A] shrink-0" strokeWidth={1.5} />
@@ -1519,7 +1557,7 @@ export const ServerList: React.FC<ServerListProps> = ({
                               <div className="flex items-center justify-end min-w-0">
                                 <PingTest
                                   result={probe}
-                                  protocol={p.protocol}
+                                  protocol={isAegisProfile(p) ? 'valtis-aegis' : p.protocol}
                                   quickRunning={busyPing}
                                   refreshing={Boolean(refreshingIds?.[p.id])}
                                   nowMs={nowMs}

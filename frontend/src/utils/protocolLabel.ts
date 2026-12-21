@@ -15,6 +15,19 @@ const CANONICAL_NAMES: Record<string, string> = {
   socks: 'SOCKS5',
 }
 
+const AEGIS_GEAR_LABELS: Record<string, string> = {
+  'xhttp-reality': 'XHTTP',
+  xhttp: 'XHTTP',
+  'vision-reality': 'Vision',
+  vision: 'Vision',
+  'anytls-pad': 'AnyTLS',
+  anytls: 'AnyTLS',
+  'xhttp-cdn': 'CDN',
+  cdn: 'CDN',
+  'ru-bridge': 'RU-Мост',
+  bridge: 'RU-Мост',
+}
+
 function queryParamFromRawURI(rawUri: string | undefined, key: string): string {
   if (!rawUri) return ''
   const qIdx = rawUri.indexOf('?')
@@ -28,8 +41,115 @@ function queryParamFromRawURI(rawUri: string | undefined, key: string): string {
   }
 }
 
+function rawQueryParamFromRawURI(rawUri: string | undefined, key: string): string {
+  if (!rawUri) return ''
+  const qIdx = rawUri.indexOf('?')
+  if (qIdx < 0) return ''
+  const hashIdx = rawUri.indexOf('#', qIdx)
+  const qs = hashIdx >= 0 ? rawUri.slice(qIdx + 1, hashIdx) : rawUri.slice(qIdx + 1)
+  try {
+    return (new URLSearchParams(qs).get(key) || '').trim()
+  } catch {
+    return ''
+  }
+}
+
+function decodeBase64UrlJson(b64: string): Record<string, unknown> | null {
+  try {
+    const norm = b64.replace(/-/g, '+').replace(/_/g, '/')
+    const pad = norm.length % 4 === 0 ? '' : '='.repeat(4 - (norm.length % 4))
+    const decoded = atob(norm + pad)
+    if (!decoded.startsWith('{')) return null
+    return JSON.parse(decoded) as Record<string, unknown>
+  } catch {
+    return null
+  }
+}
+
+function hasAegisXHTTPExtraSignature(rawUri: string | undefined): boolean {
+  const extraRaw = rawQueryParamFromRawURI(rawUri, 'extra')
+  if (!extraRaw || !extraRaw.startsWith('{')) return false
+  try {
+    const ex = JSON.parse(extraRaw) as Record<string, unknown>
+    return ex.xPaddingKey === 'x_pad' && ex.xPaddingObfsMode === true && ex.noGRPCHeader === true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Returns the canonical VALTIS-Aegis gear ID if and only if the profile is a native
+ * `valtis-aegis://` / `aegis://` link or an exported VALTIS-Aegis compatibility URI.
+ * Returns empty string for third-party subscriptions so their true wire protocol stays intact.
+ */
+export function detectAegisGear(p: Profile | null | undefined): string {
+  if (!p) return ''
+  const protoKey = (p.protocol || '').toLowerCase()
+  const raw = (p.rawUri || '').trim()
+  const rawLower = raw.toLowerCase()
+  const ob = (p.outbound || {}) as Record<string, unknown>
+
+  const isNativeAegis =
+    protoKey === 'valtis-aegis' ||
+    protoKey === 'aegis' ||
+    rawLower.startsWith('valtis-aegis://') ||
+    rawLower.startsWith('aegis://')
+
+  if (isNativeAegis) {
+    if (typeof ob.active_gear === 'string' && ob.active_gear.trim()) {
+      return ob.active_gear.trim().toLowerCase()
+    }
+    const qGear = queryParamFromRawURI(raw, 'gear')
+    if (qGear) return qGear
+
+    // Parse valtis-aegis://<base64url-json>#Name payload to read active_gear accurately
+    const schemeEnd = raw.indexOf('://')
+    if (schemeEnd >= 0) {
+      let body = raw.slice(schemeEnd + 3)
+      const hashIdx = body.indexOf('#')
+      if (hashIdx >= 0) body = body.slice(0, hashIdx)
+      if (body && !body.includes('@') && !body.includes(':')) {
+        const parsed = decodeBase64UrlJson(body)
+        if (parsed && typeof parsed.active_gear === 'string' && parsed.active_gear.trim()) {
+          return parsed.active_gear.trim().toLowerCase()
+        }
+      }
+    }
+    return 'xhttp-reality'
+  }
+
+  // Exported VALTIS-Aegis compat URI (?aegis=<gear>)
+  const aegisParam = queryParamFromRawURI(raw, 'aegis')
+  if (aegisParam && AEGIS_GEAR_LABELS[aegisParam]) {
+    return aegisParam
+  }
+
+  // Legacy pre-1.1.7 exported Aegis XHTTP links (strict exact extra-JSON fingerprint)
+  if (protoKey === 'vless' && hasAegisXHTTPExtraSignature(raw)) {
+    const uriSec = queryParamFromRawURI(raw, 'security')
+    return uriSec === 'tls' ? 'xhttp-cdn' : 'xhttp-reality'
+  }
+
+  return ''
+}
+
+export function isAegisProfile(p: Profile | null | undefined): boolean {
+  return detectAegisGear(p) !== ''
+}
+
+export function formatAegisGearShort(gear: string): string {
+  return AEGIS_GEAR_LABELS[(gear || '').toLowerCase()] || ''
+}
+
 export function formatProtocolLabel(p: Profile | null | undefined): string {
   if (!p) return 'VALTIS-Aegis'
+
+  const aegisGear = detectAegisGear(p)
+  if (aegisGear) {
+    const gearLabel = formatAegisGearShort(aegisGear)
+    return gearLabel ? `VALTIS-Aegis · ${gearLabel}` : 'VALTIS-Aegis'
+  }
+
   const protoKey = (p.protocol || '').toLowerCase()
   const base = CANONICAL_NAMES[protoKey] || p.protocol.toUpperCase()
 

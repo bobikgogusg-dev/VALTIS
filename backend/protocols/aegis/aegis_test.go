@@ -221,6 +221,14 @@ func TestInteropExportForHappV2rayNHiddifyAndServerConfigs(t *testing.T) {
 	if !strings.HasPrefix(bundle.CDNURI, "vless://") || !strings.HasPrefix(bundle.BridgeURI, "vless://") {
 		t.Fatalf("expected CDN and RU-Bridge URIs exported")
 	}
+	if !strings.Contains(bundle.XHTTPRealityURI, "aegis=xhttp-reality") ||
+		!strings.Contains(bundle.VisionRealityURI, "aegis=vision-reality") ||
+		!strings.Contains(bundle.AnyTLSURI, "aegis=anytls-pad") ||
+		!strings.Contains(bundle.CDNURI, "aegis=xhttp-cdn") ||
+		!strings.Contains(bundle.BridgeURI, "aegis=ru-bridge") {
+		t.Fatalf("exported compat URIs missing accurate aegis=<gear> markers: xhttp=%s vis=%s anytls=%s cdn=%s br=%s",
+			bundle.XHTTPRealityURI, bundle.VisionRealityURI, bundle.AnyTLSURI, bundle.CDNURI, bundle.BridgeURI)
+	}
 	if len(bundle.AllCompatURIs) != 5 {
 		t.Fatalf("expected 5 standard compat URIs, got %d", len(bundle.AllCompatURIs))
 	}

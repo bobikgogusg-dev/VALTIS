@@ -49,17 +49,21 @@ func ExportCompatBundle(rawCfg Config) (CompatExportBundle, error) {
 	if baseName == "" {
 		baseName = "VALTIS-Aegis"
 	}
+	compatBaseName := baseName
+	if !strings.Contains(strings.ToLower(compatBaseName), "aegis") {
+		compatBaseName = baseName + " · VALTIS-Aegis"
+	}
 
 	// Gear 1: VLESS + XHTTP + REALITY + ML-KEM-768 + xmux (standard Xray URI -> Happ / v2rayN / V2RayTun / Shadowrocket)
 	xhttpExtra := buildXHTTPExtra(cfg, headers)
-	xhttpURI := buildVLESSXHTTPURI(cfg, cfg.Server, cfg.ServerPort, "reality", cfg.SNI, cfg.XHTTPPath, cfg.XHTTPHost, xhttpExtra, baseName+" · XHTTP Anti-16KB")
+	xhttpURI := buildVLESSXHTTPURI(cfg, cfg.Server, cfg.ServerPort, "reality", cfg.SNI, cfg.XHTTPPath, cfg.XHTTPHost, xhttpExtra, GearXHTTPReality, compatBaseName+" · XHTTP Anti-16KB")
 
 	// Gear 2: VLESS + REALITY + XTLS-Vision (dedicated Vision SNI for 1:1 Nginx :443 SNI parity)
 	visionSNI := pickVisionSNI(cfg)
-	visionURI := buildVLESSVisionURI(cfg, cfg.Server, cfg.ServerPort, visionSNI, baseName+" · Vision Direct")
+	visionURI := buildVLESSVisionURI(cfg, cfg.Server, cfg.ServerPort, visionSNI, GearVisionReality, compatBaseName+" · Vision Direct")
 
 	// Gear 3: AnyTLS (standard anytls:// URI -> Hiddify / Nekobox / Mihomo / sing-box)
-	anytlsURI := buildAnyTLSURI(cfg, baseName+" · AnyTLS Stealth")
+	anytlsURI := buildAnyTLSURI(cfg, compatBaseName+" · AnyTLS Stealth")
 
 	bundle := CompatExportBundle{
 		ValtisURI:        valtisURI,
@@ -87,14 +91,14 @@ func ExportCompatBundle(rawCfg Config) (CompatExportBundle, error) {
 		if cdnPath == "" {
 			cdnPath = cfg.XHTTPPath
 		}
-		bundle.CDNURI = buildVLESSXHTTPURI(cfg, cdnAddr, cfg.CDNPort, "tls", cdnDomain, cdnPath, cdnDomain, xhttpExtra, baseName+" · CDN")
+		bundle.CDNURI = buildVLESSXHTTPURI(cfg, cdnAddr, cfg.CDNPort, "tls", cdnDomain, cdnPath, cdnDomain, xhttpExtra, GearXHTTPCDN, compatBaseName+" · CDN")
 		bundle.AllCompatURIs = append(bundle.AllCompatURIs, bundle.CDNURI)
 	}
 
 	// Gear 5: RU Whitelist Bridge -> transparent relay to EU Exit (standard VLESS URI using RU-whitelisted SNI!)
 	if cfg.BridgeAddress != "" {
 		bridgeSNI := cfg.EffectiveBridgeSNI()
-		bundle.BridgeURI = buildVLESSVisionURI(cfg, cfg.BridgeAddress, cfg.BridgePort, bridgeSNI, baseName+" · RU-Bridge")
+		bundle.BridgeURI = buildVLESSVisionURI(cfg, cfg.BridgeAddress, cfg.BridgePort, bridgeSNI, GearRUBridge, compatBaseName+" · RU-Bridge")
 		bundle.AllCompatURIs = append(bundle.AllCompatURIs, bundle.BridgeURI)
 	}
 
@@ -231,7 +235,7 @@ func buildXHTTPExtra(cfg Config, headers map[string]string) map[string]any {
 	return extra
 }
 
-func buildVLESSXHTTPURI(cfg Config, host string, port int, security, sni, path, httpHost string, extra map[string]any, label string) string {
+func buildVLESSXHTTPURI(cfg Config, host string, port int, security, sni, path, httpHost string, extra map[string]any, gear GearID, label string) string {
 	q := url.Values{}
 	q.Set("type", "xhttp")
 	q.Set("mode", cfg.XHTTPMode)
@@ -242,6 +246,11 @@ func buildVLESSXHTTPURI(cfg Config, host string, port int, security, sni, path, 
 	q.Set("security", security)
 	q.Set("sni", sni)
 	q.Set("fp", cfg.Fingerprint)
+	if gear != "" {
+		// Benign local share-URI marker ignored by Xray/Happ/v2rayN (never sent on wire)
+		// so VALTIS accurately displays "VALTIS-Aegis · XHTTP / CDN" on re-imported compat links.
+		q.Set("aegis", string(gear))
+	}
 	if cfg.PostQuantumKey != "" {
 		q.Set("encryption", cfg.PostQuantumKey)
 	} else {
@@ -268,7 +277,7 @@ func buildVLESSXHTTPURI(cfg Config, host string, port int, security, sni, path, 
 	return fmt.Sprintf("vless://%s@%s:%d?%s#%s", cfg.UUID, host, port, q.Encode(), url.PathEscape(label))
 }
 
-func buildVLESSVisionURI(cfg Config, host string, port int, sni, label string) string {
+func buildVLESSVisionURI(cfg Config, host string, port int, sni string, gear GearID, label string) string {
 	q := url.Values{}
 	q.Set("type", "tcp")
 	q.Set("encryption", "none")
@@ -276,6 +285,9 @@ func buildVLESSVisionURI(cfg Config, host string, port int, sni, label string) s
 	q.Set("security", "reality")
 	q.Set("sni", sni)
 	q.Set("fp", cfg.Fingerprint)
+	if gear != "" {
+		q.Set("aegis", string(gear))
+	}
 	if cfg.PublicKey != "" {
 		q.Set("pbk", cfg.PublicKey)
 	}
@@ -296,6 +308,7 @@ func buildAnyTLSURI(cfg Config, label string) string {
 	q := url.Values{}
 	q.Set("sni", cfg.EffectiveAnyTLSSNI())
 	q.Set("fp", cfg.Fingerprint)
+	q.Set("aegis", string(GearAnyTLSPad))
 	return fmt.Sprintf("anytls://%s@%s:%d?%s#%s", url.QueryEscape(pass), cfg.Server, cfg.AnyTLSPort, q.Encode(), url.PathEscape(label))
 }
 

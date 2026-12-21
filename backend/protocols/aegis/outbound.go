@@ -197,9 +197,9 @@ func BuildXrayClientURI(rawCfg Config, gear GearID) (string, error) {
 		addr := firstNonEmpty(cfg.CDNAddress, cfg.CDNDomain)
 		dom := firstNonEmpty(cfg.CDNDomain, cfg.CDNAddress)
 		path := firstNonEmpty(cfg.CDNPath, cfg.XHTTPPath)
-		return buildVLESSXHTTPURI(cfg, addr, cfg.CDNPort, "tls", dom, path, dom, extra, cfg.Name), nil
+		return buildVLESSXHTTPURI(cfg, addr, cfg.CDNPort, "tls", dom, path, dom, extra, GearXHTTPCDN, cfg.Name), nil
 	}
-	return buildVLESSXHTTPURI(cfg, cfg.Server, cfg.ServerPort, "reality", cfg.SNI, cfg.XHTTPPath, cfg.XHTTPHost, extra, cfg.Name), nil
+	return buildVLESSXHTTPURI(cfg, cfg.Server, cfg.ServerPort, "reality", cfg.SNI, cfg.XHTTPPath, cfg.XHTTPHost, extra, GearXHTTPReality, cfg.Name), nil
 }
 
 func applyTLSFragment(tlsObj map[string]any, frag TLSFragmentConfig, isReality bool) {
