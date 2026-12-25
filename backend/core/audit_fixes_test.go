@@ -369,10 +369,13 @@ func TestCoreServiceAegisConfigFeaturesWaveAndPersistence(t *testing.T) {
 }
 
 func TestRedTeamSecurityHardeningRegressions(t *testing.T) {
-	// 1. Privacy-first defaults: SendHWID=false, SplitProcesses empty, BlockWebRTCSTUN=true
+	// 1. Safe defaults: mandatory SendHWID=true, HideServerIPs=true, SplitProcesses empty, BlockWebRTCSTUN=true
 	def := DefaultClientSettings()
-	if def.SendHWID {
-		t.Fatal("SendHWID must default to false (zero hardware tracking)")
+	if !def.SendHWID {
+		t.Fatal("SendHWID must be mandatory (always true in VALTIS)")
+	}
+	if def.HideServerIPs == nil || !*def.HideServerIPs {
+		t.Fatal("HideServerIPs must default to true")
 	}
 	if len(def.SplitProcesses) != 0 {
 		t.Fatalf("SplitProcesses must default to empty (zero P2P/Steam IP leaks), got %v", def.SplitProcesses)
@@ -503,7 +506,7 @@ func TestRedTeamSecurityHardeningRegressions(t *testing.T) {
 		t.Fatalf("GenerateAegisKeyPair failed: %+v err=%v", kp, err)
 	}
 	privSum, err := svc.ApplyMaximumPrivacyPreset()
-	if err != nil || privSum.RoutingProfile != "global" || !privSum.BlockIPv6 || !privSum.BlockWebRTCSTUN || privSum.SendHWID {
+	if err != nil || privSum.RoutingProfile != "global" || !privSum.BlockIPv6 || !privSum.BlockWebRTCSTUN || !privSum.SendHWID {
 		t.Fatalf("ApplyMaximumPrivacyPreset failed: %+v err=%v", privSum, err)
 	}
 	brCfg, err := svc.ConfigureRUEUBridge("203.0.113.50", "vk.com", "198.51.100.90", true)

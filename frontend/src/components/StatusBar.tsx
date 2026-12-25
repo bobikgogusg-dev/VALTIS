@@ -10,6 +10,7 @@ function formatSpeed(bps?: number): string {
 }
 
 interface StatusBarProps {
+  brandLabel?: string
   version?: string
   tunnelMode: string
   tunnelPort: string
@@ -25,6 +26,7 @@ interface StatusBarProps {
 }
 
 export const StatusBar: React.FC<StatusBarProps> = ({
+  brandLabel = 'VALTIS',
   version = '1.1',
   tunnelMode,
   tunnelPort,
@@ -46,9 +48,9 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       role="contentinfo"
       className="shrink-0 h-6 px-2.5 sm:px-3 border-t border-white/[0.08] bg-[#0B0E13] grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 text-[11px] font-mono text-[#64748B] select-none"
     >
-      {/* Left: Version + Active Mode + Port */}
+      {/* Left: Brand + Version + Active Mode + Port */}
       <div className="min-w-0 truncate">
-        VALTIS {version} · {tunnelMode}
+        {brandLabel} {version} · {tunnelMode}
         {tunnelPort ? ` ${tunnelPort}` : ''}
       </div>
 

@@ -4,11 +4,15 @@ import {
   GetAutoProtocolState,
   GetAutoSwitchConfig,
   GetAutomationConfig,
+  GetBackgroundRefreshStatus,
   GetSwitchCount,
   SetAutoProtocolPolicy,
+  TriggerBackgroundSubRefreshNow,
   UpdateAutoSwitchConfig,
   UpdateAutomationConfig,
 } from '../../wailsjs/valtis-next/backend/core/coreservice'
+import type { BackgroundRefreshStatus } from '../../wailsjs/valtis-next/backend/core/models'
+import { InfoButton } from './ui/InfoButton'
 import type { Config as AutomationConfig } from '../../wailsjs/valtis-next/backend/automation/models'
 import { AutoConnectMode } from '../../wailsjs/valtis-next/backend/automation/models'
 import type { Config as AutoSwitchConfig } from '../../wailsjs/valtis-next/backend/autoswitch/models'
@@ -25,22 +29,26 @@ const SWITCH_MODES = [
 export const AutomationTab: React.FC = () => {
   const [cfg, setCfg] = useState<AutoSwitchConfig | null>(null)
   const [autoCfg, setAutoCfg] = useState<AutomationConfig | null>(null)
+  const [bgStatus, setBgStatus] = useState<BackgroundRefreshStatus | null>(null)
+  const [busyBg, setBusyBg] = useState(false)
   const [protoSel, setProtoSel] = useState<NetSelectResult | null>(null)
   const [switches, setSwitches] = useState(0)
   const [msg, setMsg] = useState('')
 
   const load = useCallback(async () => {
     try {
-      const [c, ac, ps, cnt] = await Promise.all([
+      const [c, ac, ps, cnt, bg] = await Promise.all([
         GetAutoSwitchConfig(),
         GetAutomationConfig(),
         GetAutoProtocolState(),
         GetSwitchCount(),
+        GetBackgroundRefreshStatus().catch(() => null),
       ])
       setCfg(c)
       setAutoCfg(ac)
       setProtoSel(ps)
       setSwitches(cnt || 0)
+      if (bg) setBgStatus(bg)
     } catch {}
   }, [])
 
@@ -182,10 +190,60 @@ export const AutomationTab: React.FC = () => {
 
           {/* Subscription auto-update + Notifications */}
           <section className="vt-panel rounded-xl p-4 space-y-3">
-            <div className="flex items-center gap-2 text-sm font-semibold text-valtis-cyan">
-              <RefreshCw className="w-4 h-4" />
-              <span>Авто-обновление подписок и уведомления</span>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-valtis-cyan">
+                <RefreshCw className="w-4 h-4" />
+                <span>Фоновое авто-обновление подписок</span>
+                <InfoButton
+                  heading="Фоновое обновление при включенном VPN"
+                  body={
+                    'Подписки обновляются автоматически с джиттером +/-2ч (без фиксированного heartbeat) даже при активном VPN-туннеле.\n' +
+                    'Запрос идет через активный туннель с умным откатом на прямой канал, соединение НЕ разрывается, а все ваши иконки, названия и теги сохраняются.'
+                  }
+                  side="bottom"
+                />
+              </div>
+              <button
+                type="button"
+                disabled={busyBg}
+                onClick={() =>
+                  void (async () => {
+                    setBusyBg(true)
+                    setMsg('')
+                    try {
+                      const st = await TriggerBackgroundSubRefreshNow()
+                      setBgStatus(st)
+                      setMsg(
+                        st.refreshedWhileVpnConnected
+                          ? 'Подписки обновлены в фоне при активном VPN (без разрыва соединения).'
+                          : 'Подписки успешно обновлены в фоне.',
+                      )
+                    } catch (e: unknown) {
+                      setMsg(e instanceof Error ? e.message : String(e))
+                    } finally {
+                      setBusyBg(false)
+                    }
+                  })()
+                }
+                className="px-2.5 py-1 rounded-lg bg-valtis-cyan/10 hover:bg-valtis-cyan/20 border border-valtis-cyan/30 text-[10px] font-mono text-valtis-cyan disabled:opacity-40"
+              >
+                {busyBg ? 'Обновление...' : 'Обновить сейчас'}
+              </button>
             </div>
+            {bgStatus && (
+              <div className="px-3 py-1.5 rounded-lg bg-black/40 border border-white/[0.07] font-mono text-[10px] text-slate-400 flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  Фоновый цикл: {bgStatus.running ? 'активен' : 'ожидание'} · интервал ~{bgStatus.intervalHours}ч
+                </span>
+                {bgStatus.lastRunUnix ? (
+                  <span className="text-valtis-mint">
+                    Последний прогон: {new Date(bgStatus.lastRunUnix * 1000).toLocaleTimeString('ru-RU')}
+                  </span>
+                ) : (
+                  <span>Ожидает первого прогона</span>
+                )}
+              </div>
+            )}
             <label className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-black/45 border border-white/10 cursor-pointer">
               <span>Авто-обновление подписок (кэш + повтор 15м при ошибке)</span>
               <input

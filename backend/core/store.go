@@ -31,6 +31,7 @@ type persistedData struct {
 	AutoProtocolPolicy   string                `json:"autoProtocolPolicy,omitempty"`
 	ActiveRoutingProfile string                `json:"activeRoutingProfile,omitempty"`
 	AegisConfig          *aegis.Config         `json:"aegisConfig,omitempty"`
+	TrafficCounters      *TrafficCountersStore `json:"trafficCounters,omitempty"`
 }
 
 // AttachStorage binds a JSON persistence file path so subscriptions, profiles, custom icons,
@@ -108,6 +109,30 @@ func (s *CoreService) loadFromDisk() error {
 	}
 	if d.Settings.MixedPort > 0 {
 		s.settings = d.Settings
+		// Mandatory HWID policy: always true even when migrating older storage files.
+		s.settings.SendHWID = true
+		if s.settings.HideServerIPs == nil {
+			v := true
+			s.settings.HideServerIPs = &v
+		}
+		if s.settings.AnimationsEnabled == nil {
+			v := true
+			s.settings.AnimationsEnabled = &v
+		}
+		if s.settings.ClientIdentityMode == "" {
+			s.settings.ClientIdentityMode = "valtis"
+		}
+	}
+	if d.TrafficCounters != nil {
+		tc := *d.TrafficCounters
+		if tc.Custom == nil {
+			tc.Custom = []CustomTrafficCounter{}
+		}
+		if len(tc.Custom) > MaxCustomTrafficCounters {
+			tc.Custom = tc.Custom[:MaxCustomTrafficCounters]
+		}
+		s.trafficStore = tc
+		s.trafficStoreInit = true
 	}
 	if d.PacketTuning != nil {
 		s.packetTuning = *d.PacketTuning
@@ -229,6 +254,10 @@ func (s *CoreService) saveToDiskLocked() {
 		aegisPtr = &ac
 	}
 
+	s.ensureTrafficStoreLocked()
+	tcCopy := s.trafficStore
+	tcCopy.Custom = append([]CustomTrafficCounter(nil), s.trafficStore.Custom...)
+
 	d := persistedData{
 		Subscriptions:        s.subscriptions,
 		Profiles:             s.profiles,
@@ -243,6 +272,7 @@ func (s *CoreService) saveToDiskLocked() {
 		AutoProtocolPolicy:   netPol,
 		ActiveRoutingProfile: routeProf,
 		AegisConfig:          aegisPtr,
+		TrafficCounters:      &tcCopy,
 	}
 	b, err := json.MarshalIndent(d, "", "  ")
 	if err != nil {

@@ -1,0 +1,43 @@
+# VALTIS 1.1 (v1.1.9)
+
+> Open-source Windows desktop VPN client (Wails v3 + Go + React/TypeScript) with embedded sing-box 1.14, bundled Xray-core sidecar, LocalSystem Wintun TUN + WFP Kill Switch Windows Service, deterministic smart routing, and the unified 5-gear wave-adaptive VALTIS-Aegis protocol (XHTTP + REALITY + ML-KEM-768 + Vision + AnyTLS + CDN + RU-Bridge).
+
+## Documentation Tracks
+
+### For Humans (Concise, Plain Language)
+- [User Guide Index (RU)](docs/guide/README.ru.md): Quickstart, MSI install, TUN service, LTE tips, troubleshooting
+- [User Guide Index (EN)](docs/guide/README.md): English quickstart and navigation
+- [Protocols Guide (RU)](docs/guide/PROTOCOLS.ru.md): Plain-language explanation of VALTIS-Aegis (XHTTP fork/profile) and all 12+ supported protocols
+- [Protocols Guide (EN)](docs/guide/PROTOCOLS.md): English protocols guide
+- [Settings & Locations Handbook A-Z (RU)](docs/guide/SETTINGS_AND_LOCATIONS.ru.md): Every setting, traffic counters, IP hiding & owner lock, mandatory HWID, UA spoofing, animations, window size, ping, background refresh
+- [Settings & Locations Handbook A-Z (EN)](docs/guide/SETTINGS_AND_LOCATIONS.md): English A-Z handbook
+
+### For AI Coding Agents (Exhaustive Technical Specifications)
+- [Architecture & Invariant Spec](docs/ai/ARCHITECTURE_AND_INVARIANT_SPEC.md): Process topology, Go backend truth source, Wails v3 bindings, DPAPI storage, Named Pipe IPC security, WFP Kill Switch, lifecycle locks, background refresh, traffic counters
+- [VALTIS-Aegis & XHTTP Technical Spec](docs/ai/VALTIS_AEGIS_XHTTP_SPEC.md): Wire layout, 5 gears, XHTTP xPaddingObfsMode + xmux + ML-KEM-768, AnyTLS dynamic padding, single-port 443 L4 SNI mux, Live Wave Autopilot, Custom Feature allowlist, Smart UA sub-router
+- [Protocols, Headers & Config Matrix](docs/ai/PROTOCOLS_AND_CONFIG_MATRIX.md): All supported URI/JSON/YAML schemas, subscription HTTP headers (`hide-server-ip`, multiline `description`, `x-hwid`), client UA spoof presets, sing-box route/DNS/anti-spyware/LTE MTU rules
+
+## Core Reference Files
+- [INVARIANTS.md](INVARIANTS.md): Non-negotiable engineering and security invariants
+- [ARCHITECTURE.md](ARCHITECTURE.md): High-level module boundaries
+- [backend/protocols/aegis/wire-spec.md](backend/protocols/aegis/wire-spec.md): VALTIS-Aegis wire specification
+- [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md): Threat model (TSPU, GFW, active probing, ML classifiers, host spyware)
+- [docs/DECISIONS.md](docs/DECISIONS.md): Architecture Decision Records (ADRs)
+- [CODE_SIGNING.md](CODE_SIGNING.md): SignPath Foundation Authenticode signing policy and AV hygiene
+
+## Key Source Entry Points
+- `main.go`: Desktop window lifecycle, DPI-clamped resizable window, system tray, SCM `--service` flag, background subscription refresh startup
+- `backend/core/metrics.go`: Authoritative `CoreService`, `ClientSettings`, serialized `connectMu` lifecycle, subscription/profile persistence
+- `backend/core/box.go`: sing-box 1.14 JSON builder, LTE MTU clamping, security guard rules (IPv6/WebRTC/STUN/mDNS/LAN-SSRF), anti-spyware & `.srs` rule-sets
+- `backend/core/xray_runner.go`: Dual-core Xray-core sidecar with per-launch random SOCKS5 auth, PE architecture verification, crash watchdog
+- `backend/core/fetch.go`: Subscription fetcher (HTTPS-only, mandatory `x-hwid`, UA spoof presets, active-tunnel proxy fallback, `hide-server-ip` policy, unlimited multiline description)
+- `backend/core/sub_background.go`: Jittered background subscription refresher (safe while VPN connected, zero connection drop)
+- `backend/core/traffic_counters.go`: Persistent DPAPI cumulative traffic totals + up to 3 user-named custom counters
+- `backend/core/urltest.go`: Parallel end-to-end URLTest / Xray / Aegis quick ping with host interleaving, per-host pacing, route deduplication, and 4-endpoint fallback
+- `backend/protocols/aegis/`: Unified 5-gear protocol implementation (`config.go`, `outbound.go`, `interop.go`, `features.go`, `shaper.go`, `wave.go`)
+- `backend/platform/windows/`: SCM service (`scm_windows.go`), Named Pipe IPC (`ipc_windows.go`), Wintun TUN host (`tun_host.go`), WFP Kill Switch (`wfp_windows.go`), DPI display clamp (`display_windows.go`)
+
+## Build & Verification Commands
+- Go vet + tests: `go vet -tags with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,badlinkname ./backend/... && go test -count=1 -tags with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,badlinkname -ldflags "-checklinkname=0" ./backend/...`
+- Frontend build: `cd frontend && npm run build`
+- Full release + native WiX v5 MSI: `powershell -ExecutionPolicy Bypass -File .\scripts\build_all.ps1`

@@ -14,12 +14,15 @@ import {
   CreditCard,
   Edit3,
   ExternalLink,
+  Eye,
+  EyeOff,
   Globe,
   GripVertical,
   History,
   ImagePlus,
   KeyRound,
   Layers,
+  Lock,
   Megaphone,
   MessageCircle,
   MoreHorizontal,
@@ -59,11 +62,16 @@ import { PingTest } from './PingTest'
 import { QRModal } from './QRModal'
 import { RawJSONModal } from './RawJSONModal'
 import { COUNTRIES, ServerIcon, stripFlagEmojis } from './ServerIcon'
+import { TrafficCounterBar } from './TrafficCounterBar'
 import { ContextMenu, type ContextMenuItem } from './ui/ContextMenu'
 import { TactileButton } from './ui/Controls'
+import { InfoButton } from './ui/InfoButton'
 import { Tooltip } from './ui/Tooltip'
 
 interface ServerListProps {
+  connected?: boolean
+  hideServerIps?: boolean
+  onToggleHideServerIps?: (nextHidden: boolean) => Promise<void>
   profiles: Profile[]
   subscriptions?: Subscription[]
   manualPinned?: boolean
@@ -166,6 +174,9 @@ function countryNameRu(code?: string): string {
 }
 
 export const ServerList: React.FC<ServerListProps> = ({
+  connected = false,
+  hideServerIps = true,
+  onToggleHideServerIps,
   profiles,
   subscriptions = [],
   manualPinned = false,
@@ -228,6 +239,8 @@ export const ServerList: React.FC<ServerListProps> = ({
   const [draft, setDraft] = useState('')
   const [clipErr, setClipErr] = useState('')
   const [nowMs, setNowMs] = useState(() => Date.now())
+  const [expandedDescIds, setExpandedDescIds] = useState<Record<string, boolean>>({})
+  const [subShowIPOverrides, setSubShowIPOverrides] = useState<Record<string, boolean>>({})
 
   // Inline rename state (triggered from right-click ContextMenu -> Переименовать)
   const [renamingId, setRenamingId] = useState<string | null>(null)
@@ -271,15 +284,17 @@ export const ServerList: React.FC<ServerListProps> = ({
     }
     const q = searchQuery.trim().toLowerCase()
     if (q) {
+      const lockedSubSet = new Set(subscriptions.filter((s) => s.hideServerIp).map((s) => s.id))
       base = base.filter((p) => {
         const ov = overrides[p.id]
         const displayName = (ov?.customName || p.name).toLowerCase()
         const tagsStr = (ov?.tags || []).join(' ').toLowerCase()
         const grpStr = (ov?.group || '').toLowerCase()
         const protoStr = formatProtocolLabel(p).toLowerCase()
+        const allowIPSearch = !(p.subId && lockedSubSet.has(p.subId))
         return (
           displayName.includes(q) ||
-          p.address.toLowerCase().includes(q) ||
+          (allowIPSearch && p.address.toLowerCase().includes(q)) ||
           tagsStr.includes(q) ||
           grpStr.includes(q) ||
           protoStr.includes(q)
@@ -327,6 +342,8 @@ export const ServerList: React.FC<ServerListProps> = ({
     pinned: boolean
     collapsed: boolean
     isManual: boolean
+    hideServerIp: boolean
+    hideServerIpReason: string
     totalCount: number
     workingCount: number
     deadCount: number
@@ -418,6 +435,8 @@ export const ServerList: React.FC<ServerListProps> = ({
         pinned: Boolean(s.pinned),
         collapsed: Boolean(s.collapsed),
         isManual: false,
+        hideServerIp: Boolean(s.hideServerIp),
+        hideServerIpReason: (s.hideServerIpReason || '').trim(),
         totalCount: totalBySub[s.id] || 0,
         workingCount: working,
         deadCount: dead,
@@ -439,6 +458,8 @@ export const ServerList: React.FC<ServerListProps> = ({
         pinned: Boolean(manualPinned),
         collapsed: Boolean(manualCollapsed),
         isManual: true,
+        hideServerIp: false,
+        hideServerIpReason: '',
         totalCount: totalBySub['__manual__'] || 0,
         workingCount: working,
         deadCount: dead,
@@ -512,8 +533,15 @@ export const ServerList: React.FC<ServerListProps> = ({
     }
   }
 
+  const isProfileIPLockedByOwner = (p: Profile): boolean => {
+    if (!p.subId) return false
+    const sub = subscriptions.find((s) => s.id === p.subId)
+    return Boolean(sub?.hideServerIp)
+  }
+
   // Build ContextMenu items for a Server Row (V4.3)
   const openServerContextMenu = (x: number, y: number, p: Profile, displayName: string) => {
+    const ownerLockedIP = isProfileIPLockedByOwner(p)
     const items: ContextMenuItem[] = [
       {
         id: 'connect',
@@ -534,23 +562,24 @@ export const ServerList: React.FC<ServerListProps> = ({
       { id: 'sep-1', separator: true },
       {
         id: 'copy-uri',
-        label: 'Копировать конфиг',
-        icon: <Copy className="w-3.5 h-3.5 text-[#94A3B8]" strokeWidth={1.6} />,
-        shortcut: 'Ctrl+C',
-        disabled: !p.rawUri,
+        label: ownerLockedIP ? 'Копировать конфиг (скрыто владельцем)' : 'Копировать конфиг',
+        icon: ownerLockedIP ? <Lock className="w-3.5 h-3.5 text-[#F59E0B]" strokeWidth={1.6} /> : <Copy className="w-3.5 h-3.5 text-[#94A3B8]" strokeWidth={1.6} />,
+        shortcut: ownerLockedIP ? undefined : 'Ctrl+C',
+        disabled: ownerLockedIP || !p.rawUri,
         onSelect: () => void copyWithToast(p.rawUri || `${p.protocol}://${p.address}:${p.port}`, 'конфиг'),
       },
       {
         id: 'show-qr',
-        label: 'Показать QR-код',
-        icon: <QrCode className="w-3.5 h-3.5 text-[#00FFFF]" strokeWidth={1.6} />,
-        disabled: !p.rawUri,
+        label: ownerLockedIP ? 'QR-код (скрыто владельцем)' : 'Показать QR-код',
+        icon: ownerLockedIP ? <Lock className="w-3.5 h-3.5 text-[#F59E0B]" strokeWidth={1.6} /> : <QrCode className="w-3.5 h-3.5 text-[#00FFFF]" strokeWidth={1.6} />,
+        disabled: ownerLockedIP || !p.rawUri,
         onSelect: () => setQrState({ open: true, mode: 'show', profile: p }),
       },
       {
         id: 'edit-raw-json',
-        label: 'Редактировать JSON',
-        icon: <Code2 className="w-3.5 h-3.5 text-[#00FFAA]" strokeWidth={1.6} />,
+        label: ownerLockedIP ? 'JSON (скрыто владельцем)' : 'Редактировать JSON',
+        icon: ownerLockedIP ? <Lock className="w-3.5 h-3.5 text-[#F59E0B]" strokeWidth={1.6} /> : <Code2 className="w-3.5 h-3.5 text-[#00FFAA]" strokeWidth={1.6} />,
+        disabled: ownerLockedIP,
         onSelect: () => setRawJsonTarget(p),
       },
       {
@@ -717,6 +746,9 @@ export const ServerList: React.FC<ServerListProps> = ({
       if (!selText) {
         e.preventDefault()
         const cur = flatVisibleProfiles[curIdx]
+        if (isProfileIPLockedByOwner(cur)) {
+          return
+        }
         void copyWithToast(cur.rawUri || `${cur.protocol}://${cur.address}:${cur.port}`, stripFlagEmojis(cur.name))
       }
     }
@@ -731,6 +763,9 @@ export const ServerList: React.FC<ServerListProps> = ({
 
   return (
     <section className="flex flex-col min-h-0 overflow-hidden bg-[#090B0E]">
+      {/* Happ/Incy-style Live + Cumulative Traffic Counter Strip (above locations) */}
+      <TrafficCounterBar connected={connected} />
+
       {/* Top Toolbar with Tactile Keycap Buttons + Tooltips */}
       <div className="shrink-0 px-4 py-2.5 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-2 bg-[#0D1016]">
         <div className="flex items-center gap-2 min-w-0">
@@ -738,6 +773,34 @@ export const ServerList: React.FC<ServerListProps> = ({
           <span className="px-1.5 py-0.5 rounded bg-[#151A22] border border-white/[0.08] text-[11px] font-mono text-[#94A3B8] tabular-nums">
             {filtered.length}
           </span>
+          {onToggleHideServerIps && (
+            <div className="inline-flex items-center gap-1">
+              <Tooltip content={hideServerIps ? 'Показать IP локаций (для разрешенных ключей)' : 'Скрыть IP локаций'} side="bottom">
+                <button
+                  type="button"
+                  aria-label={hideServerIps ? 'Показать IP локаций' : 'Скрыть IP локаций'}
+                  onClick={() => void onToggleHideServerIps(!hideServerIps)}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-mono transition-colors ${
+                    hideServerIps
+                      ? 'bg-[#141A24] border-[#00FFFF]/30 text-[#00FFFF]'
+                      : 'bg-[#151A22] border-white/10 text-[#94A3B8] hover:text-[#F8FAFC]'
+                  }`}
+                >
+                  {hideServerIps ? <EyeOff className="w-3 h-3" strokeWidth={1.7} /> : <Eye className="w-3 h-3" strokeWidth={1.7} />}
+                  <span className="hidden sm:inline">{hideServerIps ? 'IP скрыты' : 'IP видны'}</span>
+                </button>
+              </Tooltip>
+              <InfoButton
+                heading="Скрытие IP-адресов локаций"
+                body={
+                  'Защищает IP-адреса серверов на экране и скриншотах.\n' +
+                  'Если владелец подписки запретил просмотр IP (заголовок hide-server-ip: 1), адреса этой подписки остаются скрыты всегда, и об этом честно сообщает значок замка.\n' +
+                  'Для остальных ключей и подписок вы можете свободно включать и выключать показ IP.'
+                }
+                side="bottom"
+              />
+            </div>
+          )}
           {subHealthText && (
             <Tooltip content={subHealthText} side="bottom">
               <span className="text-[11px] font-mono text-[#64748B] truncate max-w-[180px]">· {subHealthText}</span>
@@ -1212,6 +1275,10 @@ export const ServerList: React.FC<ServerListProps> = ({
             const forceOpenBySearch = searchQuery.trim().length > 0 && sec.items.length > 0
             const isCollapsed = sec.collapsed && !forceOpenBySearch
             const isBusyThisSub = busySubId === sec.id
+            const secOverride = subShowIPOverrides[sec.id]
+            const secShowIP = !sec.hideServerIp && (secOverride !== undefined ? secOverride : !hideServerIps)
+            const descIsLong = sec.description.length > 140 || sec.description.includes('\n')
+            const descExpanded = Boolean(expandedDescIds[sec.id])
 
             return (
               <div key={sec.id} className="border-b border-[#262626]">
@@ -1294,6 +1361,48 @@ export const ServerList: React.FC<ServerListProps> = ({
                     </Tooltip>
 
                     <div className="flex items-center gap-1 shrink-0">
+                      {/* Per-Subscription IP visibility policy indicator or switch */}
+                      {sec.hideServerIp ? (
+                        <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#F59E0B]/10 border border-[#F59E0B]/35 text-[10px] font-mono text-[#FBBF24]">
+                          <Lock className="w-3 h-3 shrink-0" strokeWidth={1.7} />
+                          <span className="hidden lg:inline">IP скрыт владельцем</span>
+                          <InfoButton
+                            tone="warn"
+                            heading="Просмотр IP запрещен владельцем ключа"
+                            body={
+                              (sec.hideServerIpReason
+                                ? `Причина от владельца: ${sec.hideServerIpReason}\n\n`
+                                : '') +
+                              'Владелец этой подписки запретил отображение и копирование IP-адресов локаций для защиты серверов от сливов и блокировок. Подключение и проверка пинга работают в обычном режиме.'
+                            }
+                            side="bottom"
+                          />
+                        </div>
+                      ) : (
+                        <Tooltip
+                          content={
+                            secShowIP
+                              ? 'Скрыть IP-адреса в этой подписке'
+                              : 'Владелец разрешил просмотр IP: нажмите, чтобы показать адреса'
+                          }
+                        >
+                          <button
+                            type="button"
+                            aria-label={secShowIP ? `Скрыть IP для ${sec.title}` : `Показать IP для ${sec.title}`}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setSubShowIPOverrides((prev) => ({ ...prev, [sec.id]: !secShowIP }))
+                            }}
+                            className={`p-1 rounded transition-colors ${
+                              secShowIP
+                                ? 'text-[#34D399] bg-[#1E1E1E]'
+                                : 'text-[#5A5A5A] hover:text-[#EDEDED] hover:bg-[#1E1E1E]'
+                            }`}
+                          >
+                            {secShowIP ? <Eye className="w-3.5 h-3.5" strokeWidth={1.6} /> : <EyeOff className="w-3.5 h-3.5" strokeWidth={1.6} />}
+                          </button>
+                        </Tooltip>
+                      )}
                       {onToggleSubPin && (
                         <Tooltip content={sec.pinned ? 'Открепить подписку' : 'Закрепить подписку вверху'}>
                           <button
@@ -1355,11 +1464,27 @@ export const ServerList: React.FC<ServerListProps> = ({
                   {(sec.description || sec.quickLinks.length > 0) && (
                     <div className="pl-6 space-y-1.5 pt-1 border-t border-[#262626]">
                       {sec.description && (
-                        <Tooltip content={sec.description}>
-                          <p className="text-[11px] text-[#8A8A8A] leading-snug line-clamp-2 break-words">
+                        <div className="space-y-1">
+                          <p
+                            className={`text-[11px] text-[#94A3B8] leading-relaxed break-words whitespace-pre-line select-text ${
+                              descExpanded ? '' : 'line-clamp-3'
+                            }`}
+                          >
                             {sec.description}
                           </p>
-                        </Tooltip>
+                          {descIsLong && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                setExpandedDescIds((prev) => ({ ...prev, [sec.id]: !descExpanded }))
+                              }}
+                              className="text-[10px] font-mono text-[#00FFFF] hover:underline"
+                            >
+                              {descExpanded ? 'Свернуть описание' : 'Развернуть полностью'}
+                            </button>
+                          )}
+                        </div>
                       )}
                       {sec.quickLinks.length > 0 && (
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -1438,7 +1563,7 @@ export const ServerList: React.FC<ServerListProps> = ({
                               }}
                               role="button"
                               tabIndex={0}
-                              aria-label={`${displayName}, ${formatProtocolLabel(p)}, ${p.address}`}
+                              aria-label={`${displayName}, ${formatProtocolLabel(p)}${secShowIP ? `, ${p.address}` : ''}`}
                               onKeyDown={(e) => {
                                 if (isRenaming) return
                                 if (e.key === 'Enter' || e.key === ' ') {
@@ -1534,7 +1659,13 @@ export const ServerList: React.FC<ServerListProps> = ({
                                     </div>
                                   )}
                                   <div className="text-[11px] font-mono text-[#5A5A5A] truncate flex items-center gap-1.5">
-                                    <span className="truncate">{p.address}</span>
+                                    <span className="truncate">
+                                      {secShowIP
+                                        ? p.address
+                                        : sec.hideServerIp
+                                          ? 'IP скрыт владельцем ключа'
+                                          : '•••.•••.•••.•••'}
+                                    </span>
                                     <span className={`sm:hidden shrink-0 text-[10px] ${isAegisProfile(p) ? 'text-[#00FFFF]' : 'text-[#8A8A8A]'}`}>
                                       · {formatProtocolLabel(p)}
                                     </span>
@@ -1574,19 +1705,27 @@ export const ServerList: React.FC<ServerListProps> = ({
 
                               {/* Col 4: Hover Quick Copy + Context Menu trigger */}
                               <div className="relative flex items-center justify-end gap-0.5">
-                                <Tooltip content="Копировать VPN-ключ (URI)" shortcut="Ctrl+C">
-                                  <button
-                                    type="button"
-                                    aria-label={`Копировать конфиг ${displayName}`}
-                                    onClick={(e) => {
-                                      e.stopPropagation()
-                                      void copyWithToast(p.rawUri || `${p.protocol}://${p.address}:${p.port}`, 'конфиг')
-                                    }}
-                                    className="p-1 rounded text-[#5A5A5A] hover:text-[#00FFFF] hover:bg-[#262626] opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
-                                  >
-                                    <Copy className="w-3.5 h-3.5" strokeWidth={1.5} />
-                                  </button>
-                                </Tooltip>
+                                {!sec.hideServerIp ? (
+                                  <Tooltip content="Копировать VPN-ключ (URI)" shortcut="Ctrl+C">
+                                    <button
+                                      type="button"
+                                      aria-label={`Копировать конфиг ${displayName}`}
+                                      onClick={(e) => {
+                                        e.stopPropagation()
+                                        void copyWithToast(p.rawUri || `${p.protocol}://${p.address}:${p.port}`, 'конфиг')
+                                      }}
+                                      className="p-1 rounded text-[#5A5A5A] hover:text-[#00FFFF] hover:bg-[#262626] opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                                    >
+                                      <Copy className="w-3.5 h-3.5" strokeWidth={1.5} />
+                                    </button>
+                                  </Tooltip>
+                                ) : (
+                                  <Tooltip content="Копирование ключа отключено владельцем подписки">
+                                    <span className="p-1 text-[#F59E0B]/70 opacity-60">
+                                      <Lock className="w-3 h-3" strokeWidth={1.6} />
+                                    </span>
+                                  </Tooltip>
+                                )}
 
                                 <Tooltip content="Действия с сервером (ПКМ)">
                                   <button

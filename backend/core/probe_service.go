@@ -237,6 +237,9 @@ func (s *CoreService) StartQuickPingAll(force bool) ProbeProgress {
 				layer = probe.LayerTCP
 			}
 			qrCopy := qr
+			if s.isProfileIPLocked(qr.LocationID) {
+				qrCopy.Target = ""
+			}
 			s.emitProbeEvent(probe.EventProbePartial, probe.ProbePartialEvent{
 				LocationID:  qr.LocationID,
 				Name:        qr.Name,
@@ -592,10 +595,30 @@ func (s *CoreService) ProbeAllLocations(bypassCache bool) []probe.ProbeResult {
 	return results
 }
 
-// GetAllProbeResults returns all cached ProbeResults keyed by Profile ID.
+func (s *CoreService) isProfileIPLocked(profileID string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, p := range s.profiles {
+		if p.ID == profileID {
+			return s.isSubIPLockedLocked(p.SubID)
+		}
+	}
+	return false
+}
+
+// GetAllProbeResults returns all cached ProbeResults keyed by Profile ID, redacting Target IPs
+// for any subscription whose owner enforced hide-server-ip.
 func (s *CoreService) GetAllProbeResults() map[string]probe.ProbeResult {
 	s.ensureProbeEngine()
-	return s.probeOrch.AllResults()
+	raw := s.probeOrch.AllResults()
+	out := make(map[string]probe.ProbeResult, len(raw))
+	for id, pr := range raw {
+		if s.isProfileIPLocked(id) {
+			pr.Target = ""
+		}
+		out[id] = pr
+	}
+	return out
 }
 
 // InvalidateProbeCache clears quick/urltest/full/orchestrator probe caches and physical NIC cache

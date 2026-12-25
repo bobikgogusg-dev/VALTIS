@@ -17,6 +17,9 @@ func (s *CoreService) GetProfileOutboundJSON(profileID string) (string, error) {
 	defer s.mu.RUnlock()
 	for _, p := range s.profiles {
 		if p.ID == id {
+			if s.isSubIPLockedLocked(p.SubID) {
+				return "", errors.New("просмотр и экспорт конфига запрещен владельцем подписки")
+			}
 			if p.Outbound == nil {
 				return "{}", nil
 			}
@@ -37,6 +40,10 @@ func (s *CoreService) PreviewProfileFullSingBoxJSON(profileID string) (string, e
 	var chosen *Profile
 	for i := range s.profiles {
 		if s.profiles[i].ID == id {
+			if s.isSubIPLockedLocked(s.profiles[i].SubID) {
+				s.mu.RUnlock()
+				return "", errors.New("просмотр полного конфига запрещен владельцем подписки")
+			}
 			cp := s.profiles[i]
 			chosen = &cp
 			break
@@ -108,6 +115,14 @@ func (s *CoreService) SaveProfileOutboundJSON(profileID, rawJSON string) (Profil
 	if id == "" || trimmed == "" {
 		return Profile{}, errors.New("empty profile id or json")
 	}
+	s.mu.RLock()
+	for _, p := range s.profiles {
+		if p.ID == id && s.isSubIPLockedLocked(p.SubID) {
+			s.mu.RUnlock()
+			return Profile{}, errors.New("редактирование конфига запрещено владельцем подписки")
+		}
+	}
+	s.mu.RUnlock()
 	var ob map[string]any
 	if err := json.Unmarshal([]byte(trimmed), &ob); err != nil {
 		return Profile{}, fmt.Errorf("синтаксическая ошибка JSON: %w", err)

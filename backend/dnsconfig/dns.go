@@ -101,10 +101,18 @@ func (c Config) ResolvedEndpoint() string {
 }
 
 var adBlockDomains = []string{
+	// Ad networks & cross-site trackers
 	"doubleclick.net", "googlesyndication.com", "googleadservices.com",
 	"adservice.google.com", "pagead2.googlesyndication.com",
 	"an.yandex.ru", "mc.yandex.ru", "ads.vk.com", "adfox.ru",
 	"taboola.com", "outbrain.com", "criteo.com", "scorecardresearch.com",
+	// Anti-spyware, OS telemetry & mobile/browser fingerprinting beacons
+	"telemetry.microsoft.com", "vortex.data.microsoft.com", "watson.telemetry.microsoft.com",
+	"settings-win.data.microsoft.com", "events.data.microsoft.com",
+	"metrics.icloud.com", "app-measurement.com", "firebaselogging.googleapis.com",
+	"top-fwz1.mail.ru", "counter.yadro.ru", "pixel.vk.com",
+	"appsflyer.com", "adjust.com", "branch.io", "mixpanel.com", "amplitude.com",
+	"hotjar.com", "fullstory.com", "clarity.ms", "omtrdc.net",
 }
 
 var ruDirectDomains = []string{

@@ -57,14 +57,20 @@ type ClientSettings struct {
 	CustomDNS      string   `json:"customDns"`
 	KillSwitch     bool     `json:"killSwitch"`
 	BatteryMode    bool     `json:"batteryMode"`
-	SendHWID        bool     `json:"sendHwid"`
-	CloseToTray     *bool    `json:"closeToTray,omitempty"`
-	ProxyGuard      *bool    `json:"proxyGuard,omitempty"`
-	BlockWebRTCSTUN *bool    `json:"blockWebRtcStun,omitempty"`
-	PrivacyMode     string   `json:"privacyMode,omitempty"` // "standard" | "maximum"
-	Seed            int64    `json:"seed"`
-	SplitProcesses  []string `json:"splitProcesses"`
-	MixedPort       int      `json:"mixedPort"`
+	SendHWID            bool                           `json:"sendHwid"` // Mandatory in VALTIS (always true; cannot be disabled)
+	HideServerIPs       *bool                          `json:"hideServerIps,omitempty"`
+	AnimationsEnabled   *bool                          `json:"animationsEnabled,omitempty"`
+	ClientIdentityMode  string                         `json:"clientIdentityMode,omitempty"` // "valtis" | "happ" | "hiddify" | "v2rayn" | "clash" | "singbox" | "custom"
+	CustomClientName    string                         `json:"customClientName,omitempty"`
+	WindowWidth         int                            `json:"windowWidth,omitempty"`
+	WindowHeight        int                            `json:"windowHeight,omitempty"`
+	CloseToTray         *bool                          `json:"closeToTray,omitempty"`
+	ProxyGuard          *bool                          `json:"proxyGuard,omitempty"`
+	BlockWebRTCSTUN     *bool                          `json:"blockWebRtcStun,omitempty"`
+	PrivacyMode         string                         `json:"privacyMode,omitempty"` // "standard" | "maximum"
+	Seed                int64                          `json:"seed"`
+	SplitProcesses      []string                       `json:"splitProcesses"`
+	MixedPort           int                            `json:"mixedPort"`
 	ManualPinned        bool                           `json:"manualPinned,omitempty"`
 	ManualCollapsed     bool                           `json:"manualCollapsed,omitempty"`
 	DefaultChainEntryID string                         `json:"defaultChainEntryId,omitempty"`
@@ -76,22 +82,27 @@ func DefaultClientSettings() ClientSettings {
 	defaultTrue1 := true
 	defaultTrue2 := true
 	defaultTrue3 := true
+	defaultHideIP := true
+	defaultAnim := true
 	return ClientSettings{
-		ProtocolMode:    "native",
-		PreferredProto:  "valtis-aegis",
-		Mode:            "proxy",
-		DNSMode:         "doh",
-		CustomDNS:       "https://1.1.1.1/dns-query",
-		KillSwitch:      false,
-		BatteryMode:     false,
-		SendHWID:        false, // Privacy-first default: do not broadcast permanent machine HWID unless user enables it
-		CloseToTray:     &defaultTrue1,
-		ProxyGuard:      &defaultTrue2,
-		BlockWebRTCSTUN: &defaultTrue3,
-		PrivacyMode:     "standard",
-		Seed:            42,
-		SplitProcesses:  []string{}, // Never leak P2P/BitTorrent or apps outside VPN by default!
-		MixedPort:       2080,
+		ProtocolMode:       "native",
+		PreferredProto:     "valtis-aegis",
+		Mode:               "proxy",
+		DNSMode:            "doh",
+		CustomDNS:          "https://1.1.1.1/dns-query",
+		KillSwitch:         false,
+		BatteryMode:        false,
+		SendHWID:           true, // Mandatory device HWID binding (cannot be disabled in VALTIS)
+		HideServerIPs:      &defaultHideIP,
+		AnimationsEnabled:  &defaultAnim,
+		ClientIdentityMode: "valtis",
+		CloseToTray:        &defaultTrue1,
+		ProxyGuard:         &defaultTrue2,
+		BlockWebRTCSTUN:    &defaultTrue3,
+		PrivacyMode:        "standard",
+		Seed:               42,
+		SplitProcesses:     []string{}, // Never leak P2P/BitTorrent or apps outside VPN by default!
+		MixedPort:          2080,
 	}
 }
 
@@ -202,6 +213,8 @@ type CoreService struct {
 	appQuit             func()
 	isElevatedFn        func() bool
 	installTUNServiceFn func() error
+	windowResizeFn      func(width, height int)
+	windowTitleFn       func(title string)
 	loadedAutomation     *automation.Config
 	loadedDNS            *dnsconfig.Config
 	loadedAutoSwitch     *autoswitch.Config
@@ -209,9 +222,20 @@ type CoreService struct {
 	loadedRoutingProfile string
 	aegisCfg             aegis.Config
 	aegisGearbox         *aegis.Gearbox
-	aegisInit            bool
-	loadedAegis          *aegis.Config
-	aegisAP              *aegisAutopilotState
+	aegisInit              bool
+	loadedAegis            *aegis.Config
+	aegisAP                *aegisAutopilotState
+	trafficSampleMu        sync.Mutex
+	trafficSessionGen      uint64
+	lastTrackedSessionGen  uint64
+	trafficStore           TrafficCountersStore
+	trafficStoreInit       bool
+	lastTrackedSessionUp   int64
+	lastTrackedSessionDown int64
+	lastTrafficPersist     time.Time
+	downHistoryBps         []int64
+	upHistoryBps           []int64
+	bgSub                  *bgSubRefreshState
 }
 
 // NewCoreService initializes the backend CoreService with clean defaults.
@@ -642,6 +666,7 @@ func (s *CoreService) startProfileLocked(uriOrID string, silent bool) (Metrics, 
 	} else {
 		s.stopAegisAutopilot()
 	}
+	s.resetSessionTrafficBaseline()
 	if !silent {
 		connectDetail := chosen.Name
 		if chosen.LatencyMs > 0 {
@@ -658,6 +683,7 @@ func (s *CoreService) startProfileLocked(uriOrID string, silent bool) (Metrics, 
 func (s *CoreService) Stop() error {
 	s.connectMu.Lock()
 	defer s.connectMu.Unlock()
+	_ = s.sampleAndAccumulateTraffic(true)
 	s.stopAegisAutopilot()
 	wasActive := s.engine.Status().State != state.StateIdle
 	s.mu.Lock()
@@ -667,6 +693,7 @@ func (s *CoreService) Stop() error {
 		_ = tEng.Stop()
 	}
 	err := s.engine.Stop()
+	s.resetSessionTrafficBaseline()
 	s.engine.AppendLog("INFO", "[SHIELD] Clean disconnect: proxy restored, core stopped, filters cleared")
 	if wasActive {
 		s.NotifyUser("disconnect", "Отключено", "Туннель остановлен, системный прокси восстановлен")
@@ -675,9 +702,9 @@ func (s *CoreService) Stop() error {
 	return err
 }
 
-// GetMetrics returns current connection telemetry.
+// GetMetrics returns current connection telemetry and accumulates live traffic into persistent counters.
 func (s *CoreService) GetMetrics() Metrics {
-	return s.engine.Metrics()
+	return s.sampleAndAccumulateTraffic(false)
 }
 
 // GetState returns the authoritative backend state snapshot.
@@ -687,15 +714,20 @@ func (s *CoreService) GetState() (state.Status, error) {
 
 func (s *CoreService) buildFetchOptions() FetchOptions {
 	s.mu.RLock()
-	sendHWID := s.settings.SendHWID
+	idMode := s.settings.ClientIdentityMode
+	customName := s.settings.CustomClientName
 	s.mu.RUnlock()
 	dev := hwid.Get()
+	ua, strictUA := ResolveClientUserAgent(idMode, customName)
 	return FetchOptions{
-		SendHWID:    sendHWID,
-		HWID:        dev.HWID,
-		DeviceOS:    dev.DeviceOS,
-		VerOS:       dev.VerOS,
-		DeviceModel: dev.DeviceModel,
+		SendHWID:        true, // Mandatory HWID tracking: cannot be disabled in VALTIS
+		HWID:            dev.HWID,
+		DeviceOS:        dev.DeviceOS,
+		VerOS:           dev.VerOS,
+		DeviceModel:     dev.DeviceModel,
+		UserAgent:       ua,
+		StrictUserAgent: strictUA,
+		ProxyURL:        s.activeLocalSubscriptionProxyURL(),
 	}
 }
 
@@ -929,12 +961,77 @@ func (s *CoreService) PingAll() []Profile {
 	return s.GetProfiles()
 }
 
-// GetProfiles returns a snapshot copy of all stored profiles.
+func (s *CoreService) isSubIPLockedLocked(subID string) bool {
+	if subID == "" {
+		return false
+	}
+	for _, sub := range s.subscriptions {
+		if sub.ID == subID {
+			return sub.HideServerIP
+		}
+	}
+	return false
+}
+
+// sanitizeLockedOutbound retains ONLY non-secret protocol/transport display metadata
+// (so protocol badges like "VLESS · Reality · Vision" render cleanly without exposing IP/port/UUID/keys to React).
+func sanitizeLockedOutbound(ob map[string]any) map[string]any {
+	if ob == nil {
+		return nil
+	}
+	safe := map[string]any{}
+	if t, ok := ob["type"]; ok {
+		safe["type"] = t
+	}
+	if f, ok := ob["flow"]; ok {
+		safe["flow"] = f
+	}
+	if tr, ok := ob["transport"].(map[string]any); ok {
+		if tt, ok := tr["type"]; ok {
+			safe["transport"] = map[string]any{"type": tt}
+		}
+	}
+	if tlsMap, ok := ob["tls"].(map[string]any); ok {
+		stls := map[string]any{}
+		if en, ok := tlsMap["enabled"]; ok {
+			stls["enabled"] = en
+		}
+		if r, ok := tlsMap["reality"].(map[string]any); ok {
+			if ren, ok := r["enabled"]; ok {
+				stls["reality"] = map[string]any{"enabled": ren}
+			}
+		}
+		if len(stls) > 0 {
+			safe["tls"] = stls
+		}
+	}
+	return safe
+}
+
+func scrubLockedProfileName(name, addr string) string {
+	clean := name
+	if a := strings.TrimSpace(addr); a != "" {
+		clean = strings.ReplaceAll(clean, a, "Скрытый узел")
+	}
+	return clean
+}
+
+// GetProfiles returns a snapshot copy of all stored profiles, strictly redacting raw server IP,
+// port, RawURI, IP-bearing fallback names, and outbound secrets for subscriptions whose owner enforced hide-server-ip.
 func (s *CoreService) GetProfiles() []Profile {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	cp := make([]Profile, len(s.profiles))
-	copy(cp, s.profiles)
+	for i, p := range s.profiles {
+		if s.isSubIPLockedLocked(p.SubID) {
+			p.Name = scrubLockedProfileName(p.Name, p.Address)
+			p.Address = ""
+			p.Port = 0
+			p.RawURI = ""
+			p.Outbound = sanitizeLockedOutbound(p.Outbound)
+		}
+		cp[i] = p
+	}
 	return cp
 }
 
@@ -1075,7 +1172,30 @@ func (s *CoreService) UpdateSettings(next ClientSettings) ClientSettings {
 	if next.DNSMode != "doh" && next.DNSMode != "default" && next.DNSMode != "custom" {
 		next.DNSMode = "doh"
 	}
+	// Mandatory HWID policy: HWID tracking cannot be disabled in VALTIS.
+	next.SendHWID = true
 	// Preserve auxiliary fields managed by dedicated endpoints when omitted by partial callers.
+	if next.HideServerIPs == nil {
+		next.HideServerIPs = s.settings.HideServerIPs
+	}
+	if next.AnimationsEnabled == nil {
+		next.AnimationsEnabled = s.settings.AnimationsEnabled
+	}
+	if strings.TrimSpace(next.ClientIdentityMode) == "" {
+		next.ClientIdentityMode = s.settings.ClientIdentityMode
+		if next.ClientIdentityMode == "" {
+			next.ClientIdentityMode = "valtis"
+		}
+	}
+	if next.CustomClientName == "" && s.settings.CustomClientName != "" && next.ClientIdentityMode == "custom" {
+		next.CustomClientName = s.settings.CustomClientName
+	}
+	if next.WindowWidth == 0 && s.settings.WindowWidth > 0 {
+		next.WindowWidth = s.settings.WindowWidth
+	}
+	if next.WindowHeight == 0 && s.settings.WindowHeight > 0 {
+		next.WindowHeight = s.settings.WindowHeight
+	}
 	if next.CloseToTray == nil {
 		next.CloseToTray = s.settings.CloseToTray
 	}

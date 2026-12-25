@@ -525,6 +525,12 @@ func (s *XraySidecar) Stop() {
 
 // ProbeXrayProfile measures true end-to-end latency through bundled Xray-core for XHTTP/ML-KEM-768 profiles.
 func ProbeXrayProfile(ctx context.Context, p Profile, timeout time.Duration) (int, string, error) {
+	return ProbeXrayProfileWithEndpoint(ctx, p, timeout, "")
+}
+
+// ProbeXrayProfileWithEndpoint measures end-to-end latency via bundled xray.exe across the full fallback chain
+// (provider endpoint -> cloudflare -> gstatic -> 1.1.1.1/cdn-cgi/trace -> ipify) and rejects HTTP 4xx/5xx errors.
+func ProbeXrayProfileWithEndpoint(ctx context.Context, p Profile, timeout time.Duration, providerEndpoint string) (int, string, error) {
 	if timeout <= 0 {
 		timeout = 3500 * time.Millisecond
 	}
@@ -554,12 +560,13 @@ func ProbeXrayProfile(ctx context.Context, p Profile, timeout time.Duration) (in
 	}
 	defer tr.CloseIdleConnections()
 
-	endpoints := []struct {
-		label string
-		url   string
-	}{
-		{"cloudflare", "http://cp.cloudflare.com/generate_204"},
-		{"gstatic", "http://www.gstatic.com/generate_204"},
+	endpoints := buildEndpointChain(providerEndpoint)
+
+	probeClient := &http.Client{
+		Transport: tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 	}
 
 	var lastErr error
@@ -570,7 +577,7 @@ func ProbeXrayProfile(ctx context.Context, p Profile, timeout time.Duration) (in
 		reqCtx, cancel := context.WithTimeout(ctx, timeout)
 		req, _ := http.NewRequestWithContext(reqCtx, http.MethodGet, ep.url, nil)
 		start := time.Now()
-		resp, rerr := (&http.Client{Transport: tr}).Do(req)
+		resp, rerr := probeClient.Do(req)
 		cancel()
 		if rerr != nil {
 			lastErr = rerr
@@ -578,6 +585,10 @@ func ProbeXrayProfile(ctx context.Context, p Profile, timeout time.Duration) (in
 		}
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 512))
 		_ = resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			lastErr = fmt.Errorf("xray probe HTTP %d from %s", resp.StatusCode, ep.label)
+			continue
+		}
 		ms := int(time.Since(start).Milliseconds())
 		if ms < 1 {
 			ms = 1

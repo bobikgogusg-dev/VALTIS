@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,33 +32,38 @@ type QuickLink struct {
 
 // Subscription stores remote subscription metadata (Happ / Remnawave / Marzban / Hiddify headers) and UI pin/collapse state.
 type Subscription struct {
-	ID           string      `json:"id"`
-	Name         string      `json:"name"`
-	URL          string      `json:"url"`
-	Description  string      `json:"description,omitempty"`
-	WebPageURL   string      `json:"webPageUrl,omitempty"`
-	SupportURL   string      `json:"supportUrl,omitempty"`
-	AnnounceURL  string      `json:"announceUrl,omitempty"`
-	QuickLinks   []QuickLink `json:"quickLinks,omitempty"`
-	Upload       int64       `json:"upload"`
-	Download     int64       `json:"download"`
-	Total        int64       `json:"total"`
-	Expire       int64       `json:"expire"`
-	UpdatedAt    int64       `json:"updatedAt"`
-	ProfileCount   int         `json:"profileCount"`
-	Pinned         bool        `json:"pinned,omitempty"`
-	Collapsed      bool        `json:"collapsed,omitempty"`
-	RoutingProfile string      `json:"routingProfile,omitempty"`
+	ID                 string      `json:"id"`
+	Name               string      `json:"name"`
+	URL                string      `json:"url"`
+	Description        string      `json:"description,omitempty"`
+	WebPageURL         string      `json:"webPageUrl,omitempty"`
+	SupportURL         string      `json:"supportUrl,omitempty"`
+	AnnounceURL        string      `json:"announceUrl,omitempty"`
+	QuickLinks         []QuickLink `json:"quickLinks,omitempty"`
+	Upload             int64       `json:"upload"`
+	Download           int64       `json:"download"`
+	Total              int64       `json:"total"`
+	Expire             int64       `json:"expire"`
+	UpdatedAt          int64       `json:"updatedAt"`
+	ProfileCount       int         `json:"profileCount"`
+	Pinned             bool        `json:"pinned,omitempty"`
+	Collapsed          bool        `json:"collapsed,omitempty"`
+	RoutingProfile     string      `json:"routingProfile,omitempty"`
+	HideServerIP       bool        `json:"hideServerIp,omitempty"`
+	HideServerIPReason string      `json:"hideServerIpReason,omitempty"`
 }
 
-// FetchOptions controls HWID and User-Agent headers sent when fetching a subscription URL.
+// FetchOptions controls HWID, User-Agent spoofing, and optional active-tunnel proxy routing
+// when fetching a subscription URL (even while VPN is connected).
 type FetchOptions struct {
-	SendHWID    bool
-	HWID        string
-	DeviceOS    string
-	VerOS       string
-	DeviceModel string
-	UserAgent   string
+	SendHWID        bool
+	HWID            string
+	DeviceOS        string
+	VerOS           string
+	DeviceModel     string
+	UserAgent       string
+	StrictUserAgent bool
+	ProxyURL        string // Optional local active VPN proxy (e.g. "http://127.0.0.1:20809" or "socks5://127.0.0.1:20808")
 }
 
 // UnwrapInput removes quotes/messenger fluff and unwraps Happ/V2RayTun/Hiddify/Clash/Sing-box deep links.
@@ -160,26 +166,44 @@ func IsSubscriptionURL(s string) bool {
 	return true
 }
 
-// FetchSubscription downloads a remote subscription URL with Happ/Remnawave HWID headers and UA auto-fallback.
+// FetchSubscription downloads a remote subscription URL with Happ/Remnawave HWID headers,
+// optional client User-Agent spoofing, and strict active-VPN proxy routing (zero IP leaks while connected).
 func FetchSubscription(subURL string, opts FetchOptions) (*Subscription, []Profile, error) {
+	return FetchSubscriptionContext(context.Background(), subURL, opts)
+}
+
+// FetchSubscriptionContext downloads a remote subscription URL honoring cancellation via ctx.
+// When opts.ProxyURL is set (active VPN tunnel), requests stay strictly inside the tunnel and NEVER
+// silently fall back to direct ISP dialing (prevents leaking the user's real IP and subscription token).
+func FetchSubscriptionContext(ctx context.Context, subURL string, opts FetchOptions) (*Subscription, []Profile, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	uaList := []string{
-		"Valtis/1.1 (sing-box; v2rayN; HiddifyNext)",
+		"Valtis/1.1.9 (sing-box; v2rayN; HiddifyNext)",
 		"Happ/2.4.0/Windows",
-		"v2rayN/7.10 (Valtis/1.1)",
-		"HiddifyNext/2.5.7 (Valtis/1.1)",
+		"v2rayN/7.10 (Valtis/1.1.9)",
+		"HiddifyNext/2.5.7 (Valtis/1.1.9)",
 	}
 	if custom := strings.TrimSpace(opts.UserAgent); custom != "" {
-		uaList = append([]string{custom}, uaList...)
+		if opts.StrictUserAgent {
+			uaList = []string{custom}
+		} else {
+			uaList = append([]string{custom}, uaList...)
+		}
 	}
 
 	seen := map[string]bool{}
 	var lastErr error
 	for _, ua := range uaList {
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
 		if seen[ua] {
 			continue
 		}
 		seen[ua] = true
-		sub, profs, err := fetchSubOnce(subURL, ua, opts)
+		sub, profs, err := fetchSubOnce(ctx, subURL, ua, opts)
 		if err == nil {
 			return sub, profs, nil
 		}
@@ -191,10 +215,34 @@ func FetchSubscription(subURL string, opts FetchOptions) (*Subscription, []Profi
 			break
 		}
 	}
+	if lastErr != nil && strings.TrimSpace(opts.ProxyURL) != "" && strings.HasPrefix(lastErr.Error(), "Ошибка сети:") {
+		return nil, nil, fmt.Errorf("Не удалось обновить подписку через активный VPN (%v)", lastErr)
+	}
 	return nil, nil, lastErr
 }
 
-func fetchSubOnce(subURL, ua string, opts FetchOptions) (*Subscription, []Profile, error) {
+func buildSubscriptionHTTPTransport(proxyRaw string) (*http.Transport, error) {
+	tr := &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout:   10 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 15 * time.Second,
+		ForceAttemptHTTP2:     true,
+		DisableKeepAlives:     true,
+	}
+	if p := strings.TrimSpace(proxyRaw); p != "" {
+		pu, err := url.Parse(p)
+		if err != nil || pu.Host == "" {
+			return nil, fmt.Errorf("некорректный адрес локального VPN-прокси %q (прямой обход заблокирован)", p)
+		}
+		tr.Proxy = http.ProxyURL(pu)
+	}
+	return tr, nil
+}
+
+func fetchSubOnce(ctx context.Context, subURL, ua string, opts FetchOptions) (*Subscription, []Profile, error) {
 	origURL, perr := url.Parse(strings.TrimSpace(subURL))
 	if perr != nil || origURL.Host == "" {
 		return nil, nil, fmt.Errorf("некорректный URL подписки")
@@ -206,8 +254,14 @@ func fetchSubOnce(subURL, ua string, opts FetchOptions) (*Subscription, []Profil
 			return nil, nil, errors.New("незащищенная подписка http:// заблокирована (используйте https://)")
 		}
 	}
+	tr, terr := buildSubscriptionHTTPTransport(opts.ProxyURL)
+	if terr != nil {
+		return nil, nil, terr
+	}
+	defer tr.CloseIdleConnections()
 	client := &http.Client{
-		Timeout: 20 * time.Second,
+		Timeout:   20 * time.Second,
+		Transport: tr,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
 				return errors.New("too many redirects")
@@ -226,7 +280,7 @@ func fetchSubOnce(subURL, ua string, opts FetchOptions) (*Subscription, []Profil
 			return nil
 		},
 	}
-	req, err := http.NewRequest(http.MethodGet, subURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, subURL, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -372,22 +426,40 @@ func parseSubMetadata(h http.Header, rawBody string, sub *Subscription) {
 	}
 
 	// Collect optional `#key: value` metadata directives from subscription body comments
+	// (supports unlimited multiline `#description:` / `#announce:` continuation lines).
 	bodyMeta := map[string]string{}
+	lastDescKey := ""
 	for _, line := range strings.Split(strings.ReplaceAll(bodyText, "\r\n", "\n"), "\n") {
 		l := strings.TrimSpace(line)
 		if !strings.HasPrefix(l, "#") {
+			lastDescKey = ""
 			continue
 		}
-		kv := strings.SplitN(strings.TrimSpace(l[1:]), ":", 2)
-		if len(kv) != 2 {
-			continue
-		}
-		k := strings.ToLower(strings.TrimSpace(kv[0]))
-		v := strings.TrimSpace(kv[1])
-		if k != "" && v != "" {
-			if _, exists := bodyMeta[k]; !exists {
-				bodyMeta[k] = v
+		bodyLine := strings.TrimSpace(l[1:])
+		if kv := strings.SplitN(bodyLine, ":", 2); len(kv) == 2 {
+			k := strings.ToLower(strings.TrimSpace(kv[0]))
+			v := strings.TrimSpace(kv[1])
+			// Treat as key:value only when key looks like a clean metadata token (no spaces)
+			if k != "" && !strings.ContainsAny(k, " \t") && v != "" {
+				if k == "description" || k == "announce" || k == "profile-description" || k == "subscription-description" || k == "x-description" || k == "notice" {
+					if prev, exists := bodyMeta[k]; exists {
+						bodyMeta[k] = prev + "\n" + v
+					} else {
+						bodyMeta[k] = v
+					}
+					lastDescKey = k
+				} else {
+					if _, exists := bodyMeta[k]; !exists {
+						bodyMeta[k] = v
+					}
+					lastDescKey = ""
+				}
+				continue
 			}
+		}
+		// Continuation comment line for multiline description (`# ...`)
+		if lastDescKey != "" && bodyLine != "" {
+			bodyMeta[lastDescKey] = bodyMeta[lastDescKey] + "\n" + bodyLine
 		}
 	}
 
@@ -403,8 +475,22 @@ func parseSubMetadata(h http.Header, rawBody string, sub *Subscription) {
 		return ""
 	}
 
-	// 1. Description / Announcement
-	sub.Description = pickMeta("announce", "profile-description", "subscription-description", "description", "x-description", "notice")
+	// 1. Rich Multiline Description / Announcement (unescape \n, strip control bytes, generous 64 KB DoS guard)
+	desc := pickMeta("announce", "profile-description", "subscription-description", "description", "x-description", "notice")
+	desc = strings.ReplaceAll(desc, `\n`, "\n")
+	sub.Description = sanitizeMetadataText(desc, 65536)
+
+	// 1b. Per-Subscription Owner IP Hiding Policy (e.g. HTTP `hide-server-ip: 1` or `#hide-server-ip: true`)
+	hideRaw := strings.ToLower(strings.TrimSpace(pickMeta(
+		"hide-server-ip", "x-hide-server-ip", "x-valtis-hide-ip",
+		"profile-hide-ip", "x-hide-ip", "hide-ip", "hide-settings",
+	)))
+	if hideRaw == "1" || hideRaw == "true" || hideRaw == "yes" || hideRaw == "on" || hideRaw == "locked" {
+		sub.HideServerIP = true
+	}
+	if reason := pickMeta("hide-server-ip-reason", "x-valtis-hide-ip-reason", "hide-ip-reason"); reason != "" {
+		sub.HideServerIPReason = sanitizeMetadataText(reason, 512)
+	}
 
 	// 2. Standard Quick Links from headers + body comments
 	seen := map[string]bool{}
@@ -426,9 +512,9 @@ func parseSubMetadata(h http.Header, rawBody string, sub *Subscription) {
 	addLink(pickMeta("telegram-url", "tg-url", "profile-telegram-url", "channel-url"), "Telegram", "telegram")
 	addLink(pickMeta("renew-url", "buy-url", "payment-url", "billing-url"), "Продлить", "renew")
 
-	// 3. Extract any explicit https:// or tg:// URLs embedded inside description text
+	// 3. Extract explicit https:// or tg:// URLs embedded inside unlimited description text
 	if sub.Description != "" {
-		for _, m := range metaURLRe.FindAllString(sub.Description, 4) {
+		for _, m := range metaURLRe.FindAllString(sub.Description, 20) {
 			addLink(m, "", "link")
 		}
 	}

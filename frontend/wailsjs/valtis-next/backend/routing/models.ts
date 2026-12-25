@@ -378,6 +378,7 @@ export class ServiceRoutingToggles {
     "aiProxy": boolean;
     "telegramProxy": boolean;
     "blockAds": boolean;
+    "blockSpyware": boolean;
 
     /** Creates a new ServiceRoutingToggles instance. */
     constructor($$source: Partial<ServiceRoutingToggles> = {}) {
@@ -398,6 +399,9 @@ export class ServiceRoutingToggles {
         }
         if (!("blockAds" in $$source)) {
             this["blockAds"] = false;
+        }
+        if (!("blockSpyware" in $$source)) {
+            this["blockSpyware"] = false;
         }
 
         Object.assign(this, $$source);

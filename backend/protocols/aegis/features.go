@@ -70,7 +70,7 @@ func DefaultBuiltinFeatures() []CustomFeature {
 			Category:    FeatureCategoryXMux,
 			Enabled:     true,
 			BuiltIn:     true,
-			Description: "Ограничивает срок жизни и объем каждой TCP/H2-сессии (45-180с, 16-64 переиспользований), имитируя живой Chrome.",
+			Description: "Ограничивает срок жизни и объем каждой TCP/H2-сессии (60-240с, 16-64 переиспользований), имитируя живой Chrome.",
 			Params: map[string]any{
 				"maxConcurrency":   "8-16",
 				"cMaxReuseTimes":   "16-64",

@@ -1,0 +1,347 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"valtis-next/backend/state"
+)
+
+// BackgroundRefreshStatus describes the live background subscription auto-refresh loop state.
+type BackgroundRefreshStatus struct {
+	Running         bool   `json:"running"`
+	Enabled         bool   `json:"enabled"`
+	IntervalHours   int    `json:"intervalHours"`
+	LastRunUnix     int64  `json:"lastRunUnix,omitempty"`
+	NextRunUnix     int64  `json:"nextRunUnix,omitempty"`
+	LastError       string `json:"lastError,omitempty"`
+	RefreshedWhileV bool   `json:"refreshedWhileVpnConnected,omitempty"`
+	SucceededCount  int    `json:"succeededCount,omitempty"`
+	TotalCount      int    `json:"totalCount,omitempty"`
+}
+
+type bgSubRefreshState struct {
+	mu              sync.Mutex
+	running         bool
+	passActive      bool
+	cancel          context.CancelFunc
+	wakeCh          chan struct{}
+	doneCh          chan struct{}
+	lastRunUnix     int64
+	nextRunUnix     int64
+	lastError       string
+	refreshedWhileV bool
+	succeededCount  int
+	totalCount      int
+}
+
+func (s *CoreService) ensureBGState() *bgSubRefreshState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.bgSub == nil {
+		s.bgSub = &bgSubRefreshState{
+			wakeCh: make(chan struct{}, 1),
+		}
+	}
+	return s.bgSub
+}
+
+// StartBackgroundSubRefresh launches the jittered background subscription refresher goroutine.
+// Operates safely while VPN is connected (routing strictly via active tunnel when in proxy/mixed mode),
+// never uses fixed heartbeats (Invariant #4), never drops an active connection, and preserves all user customizations.
+func (s *CoreService) StartBackgroundSubRefresh() {
+	s.ensureAutomation()
+	bg := s.ensureBGState()
+
+	bg.mu.Lock()
+	if bg.running {
+		bg.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	doneCh := make(chan struct{})
+	bg.cancel = cancel
+	bg.running = true
+	bg.doneCh = doneCh
+	if bg.wakeCh == nil {
+		bg.wakeCh = make(chan struct{}, 1)
+	}
+	bg.mu.Unlock()
+
+	go func() {
+		defer close(doneCh)
+		s.runBackgroundSubRefreshLoop(ctx, bg)
+	}()
+}
+
+// StopBackgroundSubRefresh cancels any in-flight refresh HTTP request and waits cleanly for shutdown.
+func (s *CoreService) StopBackgroundSubRefresh() {
+	s.mu.RLock()
+	bg := s.bgSub
+	s.mu.RUnlock()
+	if bg == nil {
+		return
+	}
+	bg.mu.Lock()
+	cancel := bg.cancel
+	doneCh := bg.doneCh
+	bg.cancel = nil
+	bg.doneCh = nil
+	bg.running = false
+	bg.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if doneCh != nil {
+		select {
+		case <-doneCh:
+		case <-time.After(3 * time.Second):
+		}
+	}
+}
+
+// NotifyBackgroundSubRefreshConfigChanged wakes the background loop immediately when automation settings change.
+func (s *CoreService) NotifyBackgroundSubRefreshConfigChanged() {
+	s.mu.RLock()
+	bg := s.bgSub
+	s.mu.RUnlock()
+	if bg == nil || bg.wakeCh == nil {
+		return
+	}
+	select {
+	case bg.wakeCh <- struct{}{}:
+	default:
+	}
+}
+
+// GetBackgroundRefreshStatus reports live background subscription auto-refresh state for UI.
+func (s *CoreService) GetBackgroundRefreshStatus() BackgroundRefreshStatus {
+	s.ensureAutomation()
+	cfg := s.autoMgr.Config()
+	st := BackgroundRefreshStatus{
+		Enabled:       cfg.SubAutoUpdate,
+		IntervalHours: cfg.SubIntervalHours,
+	}
+	s.mu.RLock()
+	bg := s.bgSub
+	s.mu.RUnlock()
+	if bg != nil {
+		bg.mu.Lock()
+		st.Running = bg.running
+		st.LastRunUnix = bg.lastRunUnix
+		st.NextRunUnix = bg.nextRunUnix
+		st.LastError = bg.lastError
+		st.RefreshedWhileV = bg.refreshedWhileV
+		st.SucceededCount = bg.succeededCount
+		st.TotalCount = bg.totalCount
+		bg.mu.Unlock()
+	}
+	return st
+}
+
+// TriggerBackgroundSubRefreshNow executes one immediate non-disruptive single-flight refresh pass across all saved subscriptions.
+func (s *CoreService) TriggerBackgroundSubRefreshNow() (BackgroundRefreshStatus, error) {
+	s.ensureAutomation()
+	bg := s.ensureBGState()
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	err := s.runOneBackgroundSubRefreshPass(ctx, bg)
+	return s.GetBackgroundRefreshStatus(), err
+}
+
+func (s *CoreService) runBackgroundSubRefreshLoop(ctx context.Context, bg *bgSubRefreshState) {
+	lastFailed := false
+	for {
+		s.ensureAutomation()
+		cfg := s.autoMgr.Config()
+		delay := s.autoMgr.NextSubRefreshDelay(lastFailed)
+		if !lastFailed && cfg.SubAutoUpdate && s.hasStaleSubscription(time.Duration(cfg.SubIntervalHours)*time.Hour) {
+			s.mu.RLock()
+			seed := s.settings.Seed
+			s.mu.RUnlock()
+			jitterSec := 90 + int(seed%120)
+			if jitterSec < 60 {
+				jitterSec = 90
+			}
+			delay = time.Duration(jitterSec) * time.Second
+		}
+
+		bg.mu.Lock()
+		bg.nextRunUnix = time.Now().Add(delay).Unix()
+		bg.mu.Unlock()
+
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-bg.wakeCh:
+			timer.Stop()
+			lastFailed = false
+			continue
+		case <-timer.C:
+		}
+
+		if !s.autoMgr.Config().SubAutoUpdate {
+			lastFailed = false
+			continue
+		}
+		if err := s.runOneBackgroundSubRefreshPass(ctx, bg); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			lastFailed = true
+		} else {
+			lastFailed = false
+		}
+	}
+}
+
+func (s *CoreService) hasStaleSubscription(maxAge time.Duration) bool {
+	subs := s.GetSubscriptions()
+	if len(subs) == 0 {
+		return false
+	}
+	now := time.Now()
+	for _, sub := range subs {
+		if sub.UpdatedAt <= 0 || now.Sub(time.Unix(sub.UpdatedAt, 0)) >= maxAge {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *CoreService) runOneBackgroundSubRefreshPass(ctx context.Context, bg *bgSubRefreshState) error {
+	bg.mu.Lock()
+	if bg.passActive {
+		bg.mu.Unlock()
+		return errors.New("обновление подписок уже выполняется")
+	}
+	bg.passActive = true
+	bg.mu.Unlock()
+	defer func() {
+		bg.mu.Lock()
+		bg.passActive = false
+		bg.mu.Unlock()
+	}()
+
+	subs := s.GetSubscriptions()
+	if len(subs) == 0 {
+		return nil
+	}
+	vpnConnected := s.engine != nil && s.engine.Status().State == state.StateConnected
+	if s.engine != nil {
+		s.engine.AppendLog("INFO", fmt.Sprintf("[SUB-BG] Фоновое обновление %d подписок (vpnConnected=%v)", len(subs), vpnConnected))
+	}
+
+	var firstErr error
+	succeeded := 0
+	for _, sub := range subs {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		opts := s.buildFetchOptions()
+		freshSub, freshProfs, err := FetchSubscriptionContext(ctx, sub.URL, opts)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			if s.engine != nil {
+				s.engine.AppendLog("WARN", fmt.Sprintf("[SUB-BG] Не удалось обновить %q (сохранен кэш): %v", sub.Name, err))
+			}
+			continue
+		}
+		if len(freshProfs) == 0 {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("подписка %q вернула пустой список (сохранен кэш)", sub.Name)
+			}
+			continue
+		}
+		s.replaceSubscriptionProfiles(*freshSub, freshProfs)
+		succeeded++
+	}
+
+	bg.mu.Lock()
+	bg.lastRunUnix = time.Now().Unix()
+	bg.refreshedWhileV = vpnConnected
+	bg.succeededCount = succeeded
+	bg.totalCount = len(subs)
+	if firstErr != nil {
+		bg.lastError = firstErr.Error()
+	} else {
+		bg.lastError = ""
+	}
+	bg.mu.Unlock()
+
+	if succeeded > 0 {
+		s.emitProbeEvent("valtis:state-refresh", nil)
+		s.triggerTrayRefresh()
+		if s.autoMgr != nil && s.autoMgr.Config().NotifyOnSubUpdate {
+			detail := fmt.Sprintf("Обновлено подписок: %d из %d", succeeded, len(subs))
+			if vpnConnected {
+				detail += " (в фоне без разрыва VPN)"
+			}
+			s.NotifyUser("subscription", "Подписка обновлена", detail)
+		}
+	}
+	return firstErr
+}
+
+func (s *CoreService) activeLocalSubscriptionProxyURL() string {
+	if s.engine == nil || s.engine.Status().State != state.StateConnected {
+		return ""
+	}
+	s.mu.RLock()
+	tEng := s.tunnelEng
+	s.mu.RUnlock()
+
+	if tEng != nil {
+		st := tEng.Status()
+		if st.ActiveMode == "tun" || st.Config.UsesTUN() {
+			// In TUN mode the OS routing table already routes traffic cleanly through TUN.
+			return ""
+		}
+		if hp := st.ActivePorts["http"]; hp > 0 {
+			return fmt.Sprintf("http://127.0.0.1:%d", hp)
+		}
+		if sp := st.ActivePorts["socks5"]; sp > 0 {
+			return fmt.Sprintf("socks5://127.0.0.1:%d", sp)
+		}
+	}
+	return ""
+}
+
+// sanitizeCustomClientName trims and bounds custom client identity / User-Agent strings.
+func sanitizeCustomClientName(raw string) string {
+	s := strings.TrimSpace(raw)
+	s = strings.ReplaceAll(s, "\r", "")
+	s = strings.ReplaceAll(s, "\n", "")
+	if len([]rune(s)) > 96 {
+		s = string([]rune(s)[:96])
+	}
+	return s
+}
+
+// sanitizeMetadataText strips raw ASCII control bytes (preserving \n and \t) and bounds byte length against DOM/disk DoS.
+func sanitizeMetadataText(raw string, maxBytes int) string {
+	var b strings.Builder
+	b.Grow(min(len(raw), maxBytes))
+	for _, r := range raw {
+		if r == '\r' {
+			continue
+		}
+		if r < 0x20 && r != '\n' && r != '\t' {
+			continue
+		}
+		if maxBytes > 0 && b.Len()+len(string(r)) > maxBytes {
+			break
+		}
+		b.WriteRune(r)
+	}
+	return strings.TrimSpace(b.String())
+}

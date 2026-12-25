@@ -22,6 +22,7 @@ type ServiceRoutingToggles struct {
 	AIProxy       bool `json:"aiProxy"`
 	TelegramProxy bool `json:"telegramProxy"`
 	BlockAds      bool `json:"blockAds"`
+	BlockSpyware  bool `json:"blockSpyware"`
 }
 
 // DefaultServiceRoutingToggles returns safe Russian/CIS smart-routing defaults.
@@ -33,6 +34,7 @@ func DefaultServiceRoutingToggles() ServiceRoutingToggles {
 		AIProxy:       true,
 		TelegramProxy: true,
 		BlockAds:      true,
+		BlockSpyware:  true,
 	}
 }
 
@@ -262,7 +264,29 @@ func BuildSingBoxSRSSection(cacheDir string, toggles ServiceRoutingToggles, acti
 				"rule_set": []string{"geosite-category-ads-all"},
 				"action":   "reject",
 			})
+		} else {
+			rules = append(rules, map[string]any{
+				"domain_suffix": []string{
+					"doubleclick.net", "googlesyndication.com", "googleadservices.com",
+					"an.yandex.ru", "mc.yandex.ru", "ads.vk.com", "adfox.ru",
+					"taboola.com", "outbrain.com", "criteo.com",
+				},
+				"action": "reject",
+			})
 		}
+	}
+	if toggles.BlockSpyware {
+		rules = append(rules, map[string]any{
+			"domain_suffix": []string{
+				"telemetry.microsoft.com", "vortex.data.microsoft.com", "watson.telemetry.microsoft.com",
+				"settings-win.data.microsoft.com", "events.data.microsoft.com",
+				"metrics.icloud.com", "app-measurement.com", "firebaselogging.googleapis.com",
+				"top-fwz1.mail.ru", "counter.yadro.ru", "pixel.vk.com",
+				"appsflyer.com", "adjust.com", "branch.io", "mixpanel.com", "amplitude.com",
+				"hotjar.com", "fullstory.com", "clarity.ms", "scorecardresearch.com",
+			},
+			"action": "reject",
+		})
 	}
 	if toggles.YouTubeProxy {
 		if useSRS("geosite-youtube") {

@@ -26,8 +26,10 @@ import {
 } from 'lucide-react'
 import {
   CheckForUpdates,
+  GetClientIdentityPresets,
   GetCrashReportState,
   GetCustomProtocols,
+  GetDeviceInfo,
   GetPacketTuning,
   GetPingConfig,
   GetPingStats,
@@ -38,18 +40,24 @@ import {
   GetSubscriptionHealth,
   PreviewCrashReport,
   RefreshServerPoolHealth,
+  ResetWindowSize,
   ResolveProviderSubscription,
   RunPingProbe,
+  SaveWindowSize,
   SelfHealRefreshSubscriptions,
   SendCrashReport,
+  SetAnimationsEnabled,
+  SetClientIdentity,
   SetCloseToTray,
   SetCrashReportOptIn,
+  SetHideServerIPs,
   SetProxyGuardEnabled,
   UpdatePacketTuning,
   UpdatePingConfig,
   UpdateProbeSettings,
 } from '../../wailsjs/valtis-next/backend/core/coreservice'
-import type { PacketTuningSnapshot, Profile } from '../../wailsjs/valtis-next/backend/core/models'
+import type { ClientIdentityPreset, PacketTuningSnapshot, Profile } from '../../wailsjs/valtis-next/backend/core/models'
+import type { DeviceInfo } from '../../wailsjs/valtis-next/backend/hwid/models'
 import type { Config as PingConfig, Stats as PingStats } from '../../wailsjs/valtis-next/backend/ping/models'
 import type { Node as PoolNode } from '../../wailsjs/valtis-next/backend/pool/models'
 import type {
@@ -81,6 +89,7 @@ import { SplitTunnelTab } from '../components/SplitTunnelTab'
 import { SubscriptionLocationsTab } from '../components/SubscriptionLocationsTab'
 import { TunnelTab } from '../components/TunnelTab'
 import { SegmentControl, TactileButton, ToggleSwitch } from '../components/ui/Controls'
+import { InfoButton } from '../components/ui/InfoButton'
 import { Tooltip } from '../components/ui/Tooltip'
 import { useI18n } from '../i18n'
 import { useConnectionStore } from '../stores/useConnectionStore'
@@ -176,7 +185,7 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab }) => {
     }
   }, [initialTab])
   const { lang, setLang, t } = useI18n()
-  const { settings, saving, save } = useSettingsStore()
+  const { settings, saving, save, sync: syncSettings } = useSettingsStore()
   const { logs, refreshLogs, refreshKillSwitchService } = useConnectionStore()
   const {
     profiles,
@@ -206,6 +215,15 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab }) => {
   const [batteryMode, setBatteryMode] = useState(settings?.batteryMode ?? false)
   const [closeToTray, setCloseToTray] = useState(settings?.closeToTray ?? true)
   const [proxyGuard, setProxyGuard] = useState(settings?.proxyGuard ?? true)
+  const [animationsOn, setAnimationsOn] = useState(settings?.animationsEnabled !== false)
+  const [hideServerIPs, setHideServerIPs] = useState(settings?.hideServerIps !== false)
+  const [idMode, setIdMode] = useState(settings?.clientIdentityMode || 'valtis')
+  const [customClientName, setCustomClientName] = useState(settings?.customClientName || '')
+  const [idPresets, setIdPresets] = useState<ClientIdentityPreset[]>([])
+  const [deviceInfo, setDeviceInfo] = useState<DeviceInfo | null>(null)
+  const [winWidthDraft, setWinWidthDraft] = useState(String(settings?.windowWidth || 1120))
+  const [winHeightDraft, setWinHeightDraft] = useState(String(settings?.windowHeight || 740))
+  const [sysNotice, setSysNotice] = useState('')
   const [seed, setSeed] = useState(String(settings?.seed ?? 42))
 
   // Probe & Ping
@@ -245,7 +263,7 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab }) => {
 
   const loadAdvancedData = useCallback(async () => {
     try {
-      const [pc, ps, prCfg, prEv, prLogs, pk, cp, cs, pn, sh] = await Promise.all([
+      const [pc, ps, prCfg, prEv, prLogs, pk, cp, cs, pn, sh, presets, dev] = await Promise.all([
         GetPingConfig(),
         GetPingStats(),
         GetProbeSettings(),
@@ -256,6 +274,8 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab }) => {
         GetCrashReportState(),
         GetServerPool(),
         GetSubscriptionHealth(),
+        GetClientIdentityPresets().catch(() => []),
+        GetDeviceInfo().catch(() => null),
       ])
       setPingCfg(pc)
       setPingStats(ps)
@@ -269,6 +289,8 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab }) => {
       setCrashState(cs)
       setPoolNodes(pn || [])
       setSubHealth(sh)
+      setIdPresets(presets || [])
+      if (dev) setDeviceInfo(dev)
       if (cs?.pendingReport) {
         setCrashPreview(await PreviewCrashReport().catch(() => ''))
       }
@@ -291,6 +313,14 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab }) => {
     setPreferredProto(settings.preferredProto)
     setKillSwitch(settings.killSwitch)
     setBatteryMode(settings.batteryMode)
+    setCloseToTray(settings.closeToTray ?? true)
+    setProxyGuard(settings.proxyGuard ?? true)
+    setAnimationsOn(settings.animationsEnabled !== false)
+    setHideServerIPs(settings.hideServerIps !== false)
+    setIdMode(settings.clientIdentityMode || 'valtis')
+    setCustomClientName(settings.customClientName || '')
+    if (settings.windowWidth && settings.windowWidth >= 640) setWinWidthDraft(String(settings.windowWidth))
+    if (settings.windowHeight && settings.windowHeight >= 460) setWinHeightDraft(String(settings.windowHeight))
     setSeed(String(settings.seed))
   }, [settings])
 
@@ -1233,6 +1263,227 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab }) => {
                     <div className="text-[11px] text-[#94A3B8]">Минимизирует расход батареи и трафика</div>
                   </div>
                   <ToggleSwitch checked={batteryMode} onChange={setBatteryMode} ariaLabel="Battery Mode" />
+                </div>
+
+                <div className="px-4 py-3 flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-2">
+                    <div>
+                      <div className="text-[#F8FAFC] font-medium">Анимации интерфейса</div>
+                      <div className="text-[11px] text-[#94A3B8]">Плавные переходы, пульс кнопки и 3D-эффекты (выкл для экономии ресурсов)</div>
+                    </div>
+                    <InfoButton
+                      heading="Анимации интерфейса"
+                      body="Мгновенно включает или полностью отключает CSS-анимации и переходы во всем клиенте. Настройка сохраняется между запусками."
+                      side="bottom"
+                    />
+                  </div>
+                  <ToggleSwitch
+                    checked={animationsOn}
+                    onChange={(v) => {
+                      setAnimationsOn(v)
+                      void SetAnimationsEnabled(v).then(() => syncSettings())
+                    }}
+                    ariaLabel="Анимации интерфейса"
+                  />
+                </div>
+
+                <div className="px-4 py-3 flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-2">
+                    <div>
+                      <div className="text-[#F8FAFC] font-medium">Скрывать IP-адреса локаций по умолчанию</div>
+                      <div className="text-[11px] text-[#94A3B8]">Маскирует IP в списке серверов для разрешенных ключей (запрет владельца ключа имеет приоритет)</div>
+                    </div>
+                    <InfoButton
+                      heading="Политика скрытия IP"
+                      body="Для ключей без запрета вы можете свободно открывать и скрывать IP. Если владелец подписки передал hide-server-ip: 1, показ IP для этой подписки заблокирован и честно помечен замком."
+                      side="bottom"
+                    />
+                  </div>
+                  <ToggleSwitch
+                    checked={hideServerIPs}
+                    onChange={(v) => {
+                      setHideServerIPs(v)
+                      void SetHideServerIPs(v).then(() => syncSettings())
+                    }}
+                    ariaLabel="Скрывать IP-адреса локаций"
+                  />
+                </div>
+
+                {/* Mandatory HWID Binding (Cannot be disabled) */}
+                <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-start gap-2 min-w-0">
+                    <Lock className="w-4 h-4 text-[#00FFFF] shrink-0 mt-0.5" strokeWidth={1.7} />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[#F8FAFC] font-medium">HWID отслеживание устройства</span>
+                        <span className="px-1.5 py-0.5 rounded bg-[#00FFFF]/10 border border-[#00FFFF]/30 text-[10px] font-mono text-[#00FFFF]">
+                          Обязательно
+                        </span>
+                        <InfoButton
+                          tone="accent"
+                          heading="Обязательная привязка HWID"
+                          body="В VALTIS передача хешированного идентификатора устройства (x-hwid) всегда включена и не может быть отключена. Это защищает подписки провайдеров от сливов и несанкционированного шаринга ключей."
+                          side="bottom"
+                        />
+                      </div>
+                      <div className="text-[11px] font-mono text-[#64748B] truncate mt-0.5">
+                        HWID: {deviceInfo?.hwid || 'загрузка...'} · {deviceInfo?.deviceOs || 'Windows'}
+                      </div>
+                    </div>
+                  </div>
+                  <ToggleSwitch checked={true} disabled={true} onChange={() => {}} ariaLabel="HWID отслеживание (обязательно)" />
+                </div>
+
+                {/* Client Identity / User-Agent Spoofing */}
+                <div className="px-4 py-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[#F8FAFC] font-medium">Имя клиента и User-Agent (маскировка под другие прокси-клиенты)</span>
+                      <InfoButton
+                        heading="Подмена названия клиента и User-Agent"
+                        body="Позволяет маскировать VALTIS под Happ, Hiddify Next, v2rayN, Clash Meta, sing-box или задать полностью свое название. Меняет User-Agent при загрузке подписок и заголовок окна."
+                        side="bottom"
+                      />
+                    </div>
+                    <TactileButton
+                      variant="accent"
+                      size="xs"
+                      onClick={() =>
+                        void SetClientIdentity(idMode, customClientName).then(async () => {
+                          await syncSettings()
+                          setSysNotice('Идентификация клиента и User-Agent применены.')
+                        })
+                      }
+                    >
+                      Применить
+                    </TactileButton>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <select
+                      aria-label="Выбор профиля клиента / User-Agent"
+                      value={idMode}
+                      onChange={(e) => setIdMode(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-md bg-[#0A0A0A] border border-[#262626] text-[#EDEDED]"
+                    >
+                      {(idPresets.length > 0
+                        ? idPresets
+                        : [
+                            { id: 'valtis', label: 'VALTIS (по умолчанию)', userAgent: '', description: '' },
+                            { id: 'happ', label: 'Happ', userAgent: '', description: '' },
+                            { id: 'hiddify', label: 'Hiddify Next', userAgent: '', description: '' },
+                            { id: 'v2rayn', label: 'v2rayN', userAgent: '', description: '' },
+                            { id: 'clash', label: 'Clash Meta / Mihomo', userAgent: '', description: '' },
+                            { id: 'singbox', label: 'sing-box', userAgent: '', description: '' },
+                            { id: 'custom', label: 'Свое название (Custom)', userAgent: '', description: '' },
+                          ]
+                      ).map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      value={customClientName}
+                      disabled={idMode !== 'custom'}
+                      maxLength={96}
+                      onChange={(e) => setCustomClientName(e.target.value)}
+                      placeholder="Напр.: MyVPN/2.0 (Windows)"
+                      aria-label="Свое название клиента / User-Agent"
+                      className="w-full px-2.5 py-1.5 rounded-md bg-[#0A0A0A] border border-[#262626] font-mono text-[#EDEDED] placeholder-[#5A5A5A] disabled:opacity-40"
+                    />
+                  </div>
+                </div>
+
+                {/* Window Width / Height Customization */}
+                <div className="px-4 py-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[#F8FAFC] font-medium">Размер окна (ширина и высота)</span>
+                      <InfoButton
+                        heading="Настройка размеров окна"
+                        body="Вы можете тянуть края окна мышкой или задать точную ширину и высоту здесь. Размер автоматически подгоняется под ваш экран и DPI и сохраняется между запусками."
+                        side="bottom"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {[
+                        { label: 'Компакт', w: 860, h: 580 },
+                        { label: 'Стандарт', w: 1120, h: 740 },
+                        { label: 'Широкий', w: 1380, h: 840 },
+                      ].map((pr) => (
+                        <button
+                          key={pr.label}
+                          type="button"
+                          onClick={() => {
+                            setWinWidthDraft(String(pr.w))
+                            setWinHeightDraft(String(pr.h))
+                            void SaveWindowSize(pr.w, pr.h).then(() => {
+                              void syncSettings()
+                              setSysNotice(`Размер окна: ${pr.w}x${pr.h}`)
+                            })
+                          }}
+                          className="px-2 py-0.5 rounded bg-[#1E1E1E] border border-[#262626] text-[10px] font-mono text-[#CBD5E1] hover:border-[#00FFFF]/40"
+                        >
+                          {pr.label}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void ResetWindowSize().then(() => {
+                            setWinWidthDraft('1120')
+                            setWinHeightDraft('740')
+                            void syncSettings()
+                            setSysNotice('Размер окна сброшен на Авто (DPI).')
+                          })
+                        }
+                        className="px-2 py-0.5 rounded bg-[#1E1E1E] border border-[#262626] text-[10px] font-mono text-[#94A3B8] hover:text-white"
+                      >
+                        Авто
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="flex items-center gap-1.5 font-mono text-[11px] text-[#94A3B8]">
+                      <span>Ш:</span>
+                      <input
+                        type="number"
+                        min={640}
+                        max={3840}
+                        value={winWidthDraft}
+                        onChange={(e) => setWinWidthDraft(e.target.value)}
+                        className="w-24 px-2 py-1 rounded bg-[#0A0A0A] border border-[#262626] text-[#EDEDED]"
+                      />
+                    </label>
+                    <label className="flex items-center gap-1.5 font-mono text-[11px] text-[#94A3B8]">
+                      <span>В:</span>
+                      <input
+                        type="number"
+                        min={460}
+                        max={2160}
+                        value={winHeightDraft}
+                        onChange={(e) => setWinHeightDraft(e.target.value)}
+                        className="w-24 px-2 py-1 rounded bg-[#0A0A0A] border border-[#262626] text-[#EDEDED]"
+                      />
+                    </label>
+                    <TactileButton
+                      variant="secondary"
+                      size="xs"
+                      onClick={() => {
+                        const w = Math.max(640, Math.min(3840, Number(winWidthDraft) || 1120))
+                        const h = Math.max(460, Math.min(2160, Number(winHeightDraft) || 740))
+                        setWinWidthDraft(String(w))
+                        setWinHeightDraft(String(h))
+                        void SaveWindowSize(w, h).then(() => {
+                          void syncSettings()
+                          setSysNotice(`Размер окна применен: ${w}x${h}`)
+                        })
+                      }}
+                    >
+                      Применить размер
+                    </TactileButton>
+                    {sysNotice && <span className="font-mono text-[10px] text-[#34D399]">{sysNotice}</span>}
+                  </div>
                 </div>
 
                 <div className="px-4 py-3 flex items-center justify-between gap-4">

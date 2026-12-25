@@ -302,6 +302,7 @@ func (s *CoreService) ApplyMaximumPrivacyPreset() (MaxPrivacySummary, error) {
 	toggles := routing.DefaultServiceRoutingToggles()
 	toggles.RUDirect = false
 	toggles.BlockAds = true
+	toggles.BlockSpyware = true
 	_, _ = s.SetServiceRoutingToggles(toggles)
 
 	// Clear split tunneling (zero apps bypassing VPN)
@@ -326,7 +327,8 @@ func (s *CoreService) ApplyMaximumPrivacyPreset() (MaxPrivacySummary, error) {
 	st := s.GetSettings()
 	st.Mode = tMode
 	st.KillSwitch = tMode == "tun"
-	st.SendHWID = false
+	st.SendHWID = true // Mandatory HWID binding (cannot be disabled in VALTIS)
+	st.HideServerIPs = &trueVal
 	st.BlockWebRTCSTUN = &trueVal
 	st.PrivacyMode = "maximum"
 	st.SplitProcesses = []string{}
@@ -334,7 +336,7 @@ func (s *CoreService) ApplyMaximumPrivacyPreset() (MaxPrivacySummary, error) {
 
 	s.hotReloadIfConnected()
 
-	summary := "Максимальная защита активна: Global + DoH + блок IPv6/STUN/WebRTC/mDNS + HWID выкл + Split выкл"
+	summary := "Максимальная защита активна: Global + DoH + блок рекламы/шпионских трекеров + блок IPv6/STUN/WebRTC/mDNS + скрытие IP + Split выкл"
 	if tMode == "tun" {
 		summary += " + TUN + WFP Kill Switch"
 	} else {
@@ -346,7 +348,7 @@ func (s *CoreService) ApplyMaximumPrivacyPreset() (MaxPrivacySummary, error) {
 		KillSwitch:      st.KillSwitch,
 		RoutingProfile:  string(routing.ProfileGlobal),
 		DNSMode:         string(dnsCfg.Mode),
-		SendHWID:        false,
+		SendHWID:        true,
 		BlockWebRTCSTUN: true,
 		BlockIPv6:       true,
 		SplitMode:       "off",

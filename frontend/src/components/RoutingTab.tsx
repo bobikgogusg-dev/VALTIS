@@ -263,7 +263,7 @@ export const RoutingTab: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2">
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-7 gap-2">
             {(
               [
                 { k: 'ruDirect', label: 'РФ напрямую', sub: 'Банки, Госуслуги' },
@@ -271,7 +271,8 @@ export const RoutingTab: React.FC = () => {
                 { k: 'discordProxy', label: 'Discord', sub: 'Голос и чат' },
                 { k: 'aiProxy', label: 'ChatGPT / AI', sub: 'OpenAI, Claude' },
                 { k: 'telegramProxy', label: 'Telegram', sub: 'API и звонки' },
-                { k: 'blockAds', label: 'Блок рекламы', sub: 'Трекеры и ads' },
+                { k: 'blockAds', label: 'Блок рекламы', sub: 'Баннеры и ads' },
+                { k: 'blockSpyware', label: 'Анти-шпион', sub: 'Телеметрия, трекеры' },
               ] as const
             ).map((item) => {
               const on = Boolean(srsSnap.toggles?.[item.k])

@@ -41,6 +41,7 @@ import (
 	sjson "github.com/sagernet/sing/common/json"
 
 	"valtis-next/backend/dnsconfig"
+	"valtis-next/backend/netselect"
 	"valtis-next/backend/packet"
 	"valtis-next/backend/protocols/aegis"
 	"valtis-next/backend/routing"
@@ -143,9 +144,13 @@ func BuildSingBoxJSON(cfg RuntimeConfig) ([]byte, error) {
 			},
 		}
 		if cfg.Mode == "tun" {
-			tunMTU := 1420
+			tunMTU := 1380
 			if cfg.PacketTuning != nil && cfg.PacketTuning.MTU >= packet.MinMTU && cfg.PacketTuning.MTU <= packet.MaxMTU {
 				tunMTU = cfg.PacketTuning.MTU
+			}
+			// LTE/5G cellular uplinks carry extra GTP/IPv6 encapsulation; clamp TUN MTU to <= 1360 to prevent stalls.
+			if nt := netselect.DetectNetworkType(); (nt == netselect.NetworkLTE || nt == netselect.Network5G) && tunMTU > 1360 {
+				tunMTU = 1360
 			}
 			inbounds = append(inbounds, map[string]any{
 				"type":           "tun",
@@ -157,6 +162,17 @@ func BuildSingBoxJSON(cfg RuntimeConfig) ([]byte, error) {
 				"strict_route":   true,
 				"stack":          "mixed",
 			})
+		}
+	}
+
+	// Apply LTE-safe MTU clamping on mobile/cellular uplinks even when tunnel.Engine or JSON generated inbounds.
+	if nt := netselect.DetectNetworkType(); nt == netselect.NetworkLTE || nt == netselect.Network5G {
+		for i := range inbounds {
+			if typ, _ := inbounds[i]["type"].(string); strings.EqualFold(typ, "tun") {
+				if mtu, ok := extractNumericInt(inbounds[i]["mtu"]); ok && mtu > 1360 {
+					inbounds[i]["mtu"] = 1360
+				}
+			}
 		}
 	}
 
@@ -482,6 +498,25 @@ func normalizeWireGuardEndpoint(ob map[string]any, tag string) map[string]any {
 	}
 	ep["peers"] = []map[string]any{peer}
 	return ep
+}
+
+// extractNumericInt converts Go numeric types (int, int64, float64, json.Number) to int.
+func extractNumericInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case int:
+		return n, true
+	case int32:
+		return int(n), true
+	case int64:
+		return int(n), true
+	case float64:
+		return int(n), true
+	case json.Number:
+		if i, err := n.Int64(); err == nil {
+			return int(i), true
+		}
+	}
+	return 0, false
 }
 
 // ParseSingBoxOptions validates raw JSON against sing-box's typed option parser with all VALTIS outbounds registered.

@@ -68,6 +68,7 @@ function AppShell() {
   const refreshSubscription = useServersStore((s) => s.refreshSubscription)
   const startQuickPingAll = useServersStore((s) => s.startQuickPingAll)
   const selectProfile = useServersStore((s) => s.selectProfile)
+  const settings = useSettingsStore((s) => s.settings)
   const syncSettings = useSettingsStore((s) => s.sync)
 
   const openAdvancedTab = useCallback((tab = 'security') => {
@@ -234,8 +235,22 @@ function AppShell() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [handleToggleConnect, refreshSubscription, isConnected, isConnecting, page, paletteOpen, confirmQuitOpen])
 
-  const displayBrandName =
-    brand.name && brand.name !== 'VALTIS_NEXT' ? brand.name : 'VALTIS'
+  const displayBrandName = useMemo(() => {
+    const mode = (settings?.clientIdentityMode || 'valtis').toLowerCase()
+    const custom = (settings?.customClientName || '').trim()
+    if (mode === 'happ') return 'Happ'
+    if (mode === 'hiddify') return 'Hiddify Next'
+    if (mode === 'v2rayn') return 'v2rayN'
+    if (mode === 'clash') return 'Clash Meta'
+    if (mode === 'singbox') return 'sing-box'
+    if (mode === 'custom' && custom) {
+      const idx = custom.search(/[/ (]/)
+      return idx > 0 ? custom.slice(0, idx).trim() : custom
+    }
+    return brand.name && brand.name !== 'VALTIS_NEXT' ? brand.name : 'VALTIS'
+  }, [brand.name, settings?.clientIdentityMode, settings?.customClientName])
+
+  const animationsOff = settings?.animationsEnabled === false
 
   const tunnelModeUpper = (tunnelStatus?.activeMode || status?.mode || 'mixed')
     .replace('system_proxy', 'SYSPROXY')
@@ -260,7 +275,7 @@ function AppShell() {
         : ''
 
   return (
-    <div className="dark h-screen w-screen overflow-hidden flex flex-col bg-[#090B0E] text-[#F1F5F9] select-none">
+    <div className={`dark h-screen w-screen overflow-hidden flex flex-col bg-[#090B0E] text-[#F1F5F9] select-none ${animationsOff ? 'vt-no-anim' : ''}`}>
       {/* Precision Hardware Top Header */}
       <header className="shrink-0 h-[50px] px-4 border-b border-white/[0.08] flex items-center justify-between bg-[#0D1016] shadow-[inset_0_-1px_0_rgba(0,0,0,0.6)]">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -353,7 +368,8 @@ function AppShell() {
 
       {/* V4.9 24px Persistent Status Bar */}
       <StatusBar
-        version="1.1"
+        brandLabel={displayBrandName}
+        version="1.1.9"
         tunnelMode={tunnelModeUpper}
         tunnelPort={tunnelPortText}
         state={status?.state || 'IDLE'}

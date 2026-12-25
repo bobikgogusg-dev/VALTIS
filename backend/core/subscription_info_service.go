@@ -88,8 +88,14 @@ func (s *CoreService) buildKeyAndLocationSummary(now time.Time) KeyAndLocationSu
 	fp := adapt.CollectFingerprint("")
 	netKey := string(fp.NetworkType)
 
-	// Count profiles per subscription
+	// Count profiles per subscription & track owner-enforced IP hiding
 	subCounts := make(map[string]int, len(subs))
+	lockedSubIP := make(map[string]bool, len(subs))
+	for _, sub := range subs {
+		if sub.HideServerIP {
+			lockedSubIP[sub.ID] = true
+		}
+	}
 	for _, p := range profs {
 		if p.SubID != "" {
 			subCounts[p.SubID]++
@@ -202,11 +208,16 @@ func (s *CoreService) buildKeyAndLocationSummary(now time.Time) KeyAndLocationSu
 			lastWorked = wc.LastWorkedLabel(netKey, p.ID)
 		}
 
+		addrDisplay := p.Address
+		if p.SubID != "" && lockedSubIP[p.SubID] {
+			displayName = scrubLockedProfileName(displayName, p.Address)
+			addrDisplay = "IP скрыт владельцем"
+		}
 		rows = append(rows, LocationHealthRow{
 			ID:             p.ID,
 			Name:           displayName,
 			Protocol:       p.Protocol,
-			Address:        p.Address,
+			Address:        addrDisplay,
 			Country:        p.Country,
 			Status:         status,
 			StatusLabel:    label,

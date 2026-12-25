@@ -63,8 +63,14 @@ func (s *CoreService) GenerateProfileQR(profileIDOrURI string) (string, error) {
 	}
 	s.mu.RLock()
 	for _, p := range s.profiles {
-		if p.ID == key && p.RawURI != "" {
-			key = p.RawURI
+		if p.ID == key {
+			if s.isSubIPLockedLocked(p.SubID) {
+				s.mu.RUnlock()
+				return "", errors.New("экспорт QR-кода запрещен владельцем подписки")
+			}
+			if p.RawURI != "" {
+				key = p.RawURI
+			}
 			break
 		}
 	}

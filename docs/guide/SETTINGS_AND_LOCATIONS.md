@@ -1,0 +1,41 @@
+# VALTIS Settings & Locations Handbook (A to Z)
+
+**English** | [Русский](SETTINGS_AND_LOCATIONS.ru.md) | [Back to User Guide](README.md) | [AI Config Matrix](../ai/PROTOCOLS_AND_CONFIG_MATRIX.md)
+
+## 1. Main Screen & Locations
+
+### Traffic Counter Bar (Above Locations, Happ/Incy-Style)
+- Displays live tunnel throughput (`↓` / `↑`), mini speed sparkline, and persistent cumulative lifetime download/upload totals.
+- **Custom User-Named Counters (up to 3):** Click **+ Counter**, enter any label (e.g., `Mobile LTE`, `Work`, `Monthly Cap`). Pause/resume, rename, reset, or delete anytime. Stored encrypted at rest via Windows DPAPI.
+
+### Subscriptions, Unlimited Descriptions & Quick Links
+- **Multi-Subscription Workspace:** Pin subscriptions to the top, collapse/expand groups, refresh individually, or delete into a 7-day recoverable archive.
+- **Unlimited Key Descriptions:** No truncation limit in backend or UI. Long multiline descriptions show 3 clean lines with an **Expand / Collapse** toggle.
+- **Quick Links:** Cabinet, support, Telegram, renewal, and announcement buttons are auto-extracted from headers and description URLs.
+
+### Location IP Hiding & Owner IP Lock Policy
+- **Hidden by Default:** Server IPs are masked (`•••.•••.•••.•••`) to protect privacy on screen and screenshots.
+- **Owner-Locked Subscriptions (`hide-server-ip: 1`):** When a key owner disables IP visibility, VALTIS enforces it strictly for that subscription, shows a lock badge with an honest `(i)` explanation button, and disables raw URI/QR/JSON export for its nodes.
+- **Unlocked Subscriptions:** Other subscriptions without an owner lock remain freely toggleable with the eye button so you can inspect IPs whenever permitted.
+
+### Accurate Ping & Full Probe
+- **Quick Ping:** Runs real end-to-end tunnel URLTest / Xray XHTTP / VALTIS-Aegis handshakes (not bare ICMP) with host interleaving, per-host pacing, route deduplication, and instant Cancel.
+- **Full Probe (click latency badge):** Streams TCP -> TLS -> Protocol -> optional ICMP layers, plus a manual **Speed Test** button.
+- **Per-Location Customization (Right-Click):** Rename, custom SVG flag/icon/image, card dividers/badges/fonts, tags, groups, drag-and-drop ordering, Raw JSON editor, and 7-day deleted archive restore.
+
+---
+
+## 2. All Settings Tabs (A to Z)
+
+- **Security:** Handshake shield (uTLS + ClientHello fragment + TFO off), Anti-16KB TLS record split, ON/OFF Transition Guard, WFP Kill Switch (`ValtisNext` service), DNS Fail-Closed, IPv6 block, and DNS/IPv6/WebRTC leak tests.
+- **VALTIS-Aegis:** 5-gear selector, 1-click Maximum Privacy preset, X25519 REALITY + AnyTLS key generator, RU -> EU bridge wizard (`BridgeOnly`), Live Wave Autopilot status, and Custom Feature constructor.
+- **Tunnel:** Mode selector (`TUN valtis-tun0`, `Mixed`, `System Proxy`, `SOCKS5`, `HTTP`, `TProxy`), ports, TUN service installer, 9-step diagnostics, and LAN sharing (with anti-LAN-SSRF guard).
+- **Key & Locations:** Subscription expiry dates, quota bars, alive/dead counts, device HWID, and 7-day archive recovery.
+- **Routing:** Presets (`Smart`, `RU Direct`, `Global`, `Direct`, `Custom`), 1-click toggles (RU Direct, YouTube, Discord, ChatGPT/AI, Telegram, AdBlock, **Anti-Spyware / Trackers**), binary `.srs` rule-set sync, Multi-Hop (`Entry -> Exit`), per-subscription routing profile, and live rule evaluator.
+- **Split Tunneling:** Per-process Windows routing (`off` / `bypass` / `on`).
+- **DNS:** DoH presets (Cloudflare, Google, Quad9, Custom), FakeDNS, split RU DNS, ad + spyware DNS sinkhole, and `ipv4_only` strategy.
+- **Connections:** Live flow table by process/domain, per-connection kill, and 1-click add-to-routing-rules.
+- **Automation:** Auto-Select, Auto-Switch on degradation, OS startup auto-connect (`HKCU Run`), **Background Subscription Auto-Refresh** (runs with +/-2h jitter even while VPN is connected without dropping the tunnel), and Auto-Protocol (Wi-Fi/LTE/5G).
+- **Ping & Probe / Packets / Customization:** Probe layers, MTU (auto-clamped `<= 1360` on LTE/5G), padding budget (`<= 15%`), uTLS fingerprint, SNI donor pool, and card styling.
+- **Statistics / Core Logs / Notifications / Shortcuts / Provider:** Charts, sanitized log export, toast & OS notifications, hotkeys (`Ctrl+K`, `Ctrl+,`, `Ctrl+Shift+C`, `Ctrl+R`, `Ctrl+Q`), and signed Provider Mode.
+- **System:** **Animations ON/OFF**, **Default IP Hiding**, **Mandatory HWID Binding** (always enabled, cannot be disabled, `(i)` info button), **Client Identity / User-Agent Spoofing** (VALTIS, Happ, Hiddify Next, v2rayN, Clash Meta, sing-box, or custom name), **Window Width & Height Customization** (presets + exact inputs + edge dragging), Close-to-Tray, Proxy Guard, Battery Mode, RU/EN language, `.valtis-backup` / WebDAV sync, Ed25519 signed updates, and opt-in scrubbed crash reporting.

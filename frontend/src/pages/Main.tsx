@@ -11,6 +11,7 @@ import {
   IsAutoModeActive,
   RestoreDeletedLocations,
   SelectAutoBestServer,
+  SetHideServerIPs,
   SetLocationOrder,
   SetLocationOverride,
 } from '../../wailsjs/valtis-next/backend/core/coreservice'
@@ -35,6 +36,7 @@ import { Tooltip } from '../components/ui/Tooltip'
 import { useI18n } from '../i18n'
 import { useConnectionStore } from '../stores/useConnectionStore'
 import { useServersStore } from '../stores/useServersStore'
+import { useSettingsStore } from '../stores/useSettingsStore'
 import { pushToast } from '../stores/useToastStore'
 import { formatProtocolLabel, isAegisProfile } from '../utils/protocolLabel'
 import { playSoundEffect } from '../utils/sounds'
@@ -87,6 +89,8 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
   } = useServersStore()
 
   const { lang } = useI18n()
+  const settings = useSettingsStore((s) => s.settings)
+  const syncSettings = useSettingsStore((s) => s.sync)
   const [iconTarget, setIconTarget] = useState<Profile | null>(null)
   const [styleTarget, setStyleTarget] = useState<Profile | null>(null)
   const [metaTarget, setMetaTarget] = useState<Profile | null>(null)
@@ -155,6 +159,13 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
     () => profiles.find((p) => p.id === activeProfileId) || profiles[0] || null,
     [profiles, activeProfileId],
   )
+  const activeSubLockedIP = useMemo(() => {
+    if (!activeProfile?.subId) return false
+    const sub = subscriptions.find((s) => s.id === activeProfile.subId)
+    return Boolean(sub?.hideServerIp)
+  }, [activeProfile?.subId, subscriptions])
+  const userHideServerIPs = settings?.hideServerIps !== false
+  const maskActiveIP = activeSubLockedIP || userHideServerIPs
   const activeProbe = activeProfile ? probeResults[activeProfile.id] : undefined
 
   const handleOpenProbeDetails = (p: Profile) => {
@@ -273,7 +284,7 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
                       <span className={isAegisProfile(activeProfile) ? 'text-[#00FFFF]' : ''}>
                         {formatProtocolLabel(activeProfile)}
                       </span>{' '}
-                      · {activeProfile.address}
+                      · {maskActiveIP ? (activeSubLockedIP ? 'IP скрыт владельцем' : 'IP скрыт') : activeProfile.address}
                     </div>
                   </div>
                 </div>
@@ -408,6 +419,14 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
 
       {/* Right Server Table Column */}
       <ServerList
+        connected={isConnected}
+        hideServerIps={userHideServerIPs}
+        onToggleHideServerIps={async (nextHidden) => {
+          try {
+            await SetHideServerIPs(nextHidden)
+            await syncSettings()
+          } catch {}
+        }}
         profiles={profiles}
         subscriptions={subscriptions}
         manualPinned={manualPinned}

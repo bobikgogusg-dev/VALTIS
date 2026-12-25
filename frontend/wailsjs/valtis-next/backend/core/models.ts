@@ -253,6 +253,44 @@ export class AegisKeyPairBundle {
 }
 
 /**
+ * BackgroundRefreshStatus describes the live background subscription auto-refresh loop state.
+ */
+export class BackgroundRefreshStatus {
+    "running": boolean;
+    "enabled": boolean;
+    "intervalHours": number;
+    "lastRunUnix"?: number;
+    "nextRunUnix"?: number;
+    "lastError"?: string;
+    "refreshedWhileVpnConnected"?: boolean;
+    "succeededCount"?: number;
+    "totalCount"?: number;
+
+    /** Creates a new BackgroundRefreshStatus instance. */
+    constructor($$source: Partial<BackgroundRefreshStatus> = {}) {
+        if (!("running" in $$source)) {
+            this["running"] = false;
+        }
+        if (!("enabled" in $$source)) {
+            this["enabled"] = false;
+        }
+        if (!("intervalHours" in $$source)) {
+            this["intervalHours"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new BackgroundRefreshStatus instance from a string or object.
+     */
+    static createFrom($$source: any = {}): BackgroundRefreshStatus {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new BackgroundRefreshStatus($$parsedSource as Partial<BackgroundRefreshStatus>);
+    }
+}
+
+/**
  * BackupImportSummary reports what was restored from a `.valtis-backup` or WebDAV cloud sync.
  */
 export class BackupImportSummary {
@@ -347,6 +385,42 @@ export class CardStyle {
 }
 
 /**
+ * ClientIdentityPreset describes one built-in proxy client spoof identity (User-Agent + display label).
+ */
+export class ClientIdentityPreset {
+    "id": string;
+    "label": string;
+    "userAgent": string;
+    "description": string;
+
+    /** Creates a new ClientIdentityPreset instance. */
+    constructor($$source: Partial<ClientIdentityPreset> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = "";
+        }
+        if (!("label" in $$source)) {
+            this["label"] = "";
+        }
+        if (!("userAgent" in $$source)) {
+            this["userAgent"] = "";
+        }
+        if (!("description" in $$source)) {
+            this["description"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new ClientIdentityPreset instance from a string or object.
+     */
+    static createFrom($$source: any = {}): ClientIdentityPreset {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new ClientIdentityPreset($$parsedSource as Partial<ClientIdentityPreset>);
+    }
+}
+
+/**
  * ClientSettings holds user-configurable desktop settings stored strictly in Go backend.
  */
 export class ClientSettings {
@@ -372,7 +446,21 @@ export class ClientSettings {
     "customDns": string;
     "killSwitch": boolean;
     "batteryMode": boolean;
+
+    /**
+     * Mandatory in VALTIS (always true; cannot be disabled)
+     */
     "sendHwid": boolean;
+    "hideServerIps"?: boolean | null;
+    "animationsEnabled"?: boolean | null;
+
+    /**
+     * "valtis" | "happ" | "hiddify" | "v2rayn" | "clash" | "singbox" | "custom"
+     */
+    "clientIdentityMode"?: string;
+    "customClientName"?: string;
+    "windowWidth"?: number;
+    "windowHeight"?: number;
     "closeToTray"?: boolean | null;
     "proxyGuard"?: boolean | null;
     "blockWebRtcStun"?: boolean | null;
@@ -432,16 +520,61 @@ export class ClientSettings {
      * Creates a new ClientSettings instance from a string or object.
      */
     static createFrom($$source: any = {}): ClientSettings {
-        const $$createField13_0 = $$createType2;
-        const $$createField18_0 = $$createType4;
+        const $$createField19_0 = $$createType2;
+        const $$createField24_0 = $$createType4;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("splitProcesses" in $$parsedSource) {
-            $$parsedSource["splitProcesses"] = $$createField13_0($$parsedSource["splitProcesses"]);
+            $$parsedSource["splitProcesses"] = $$createField19_0($$parsedSource["splitProcesses"]);
         }
         if ("serviceToggles" in $$parsedSource) {
-            $$parsedSource["serviceToggles"] = $$createField18_0($$parsedSource["serviceToggles"]);
+            $$parsedSource["serviceToggles"] = $$createField24_0($$parsedSource["serviceToggles"]);
         }
         return new ClientSettings($$parsedSource as Partial<ClientSettings>);
+    }
+}
+
+/**
+ * CustomTrafficCounter tracks cumulative tunnel traffic under a user-chosen label (up to 3 counters).
+ */
+export class CustomTrafficCounter {
+    "id": string;
+    "name": string;
+    "downloadBytes": number;
+    "uploadBytes": number;
+    "paused"?: boolean;
+    "createdAt": number;
+    "resetAt": number;
+
+    /** Creates a new CustomTrafficCounter instance. */
+    constructor($$source: Partial<CustomTrafficCounter> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = "";
+        }
+        if (!("name" in $$source)) {
+            this["name"] = "";
+        }
+        if (!("downloadBytes" in $$source)) {
+            this["downloadBytes"] = 0;
+        }
+        if (!("uploadBytes" in $$source)) {
+            this["uploadBytes"] = 0;
+        }
+        if (!("createdAt" in $$source)) {
+            this["createdAt"] = 0;
+        }
+        if (!("resetAt" in $$source)) {
+            this["resetAt"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new CustomTrafficCounter instance from a string or object.
+     */
+    static createFrom($$source: any = {}): CustomTrafficCounter {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new CustomTrafficCounter($$parsedSource as Partial<CustomTrafficCounter>);
     }
 }
 
@@ -1707,6 +1840,8 @@ export class Subscription {
     "pinned"?: boolean;
     "collapsed"?: boolean;
     "routingProfile"?: string;
+    "hideServerIp"?: boolean;
+    "hideServerIpReason"?: string;
 
     /** Creates a new Subscription instance. */
     constructor($$source: Partial<Subscription> = {}) {
@@ -1799,6 +1934,82 @@ export class TUNServiceInfo {
 }
 
 /**
+ * TrafficCountersState is the live snapshot returned to React UI (Happ/Incy-style header widget).
+ */
+export class TrafficCountersState {
+    "upBps": number;
+    "downBps": number;
+    "sessionDownBytes": number;
+    "sessionUpBytes": number;
+    "totalDownloadBytes": number;
+    "totalUploadBytes": number;
+    "totalResetAt": number;
+    "maxCustom": number;
+    "custom": CustomTrafficCounter[];
+    "downHistoryBps": number[];
+    "upHistoryBps": number[];
+
+    /** Creates a new TrafficCountersState instance. */
+    constructor($$source: Partial<TrafficCountersState> = {}) {
+        if (!("upBps" in $$source)) {
+            this["upBps"] = 0;
+        }
+        if (!("downBps" in $$source)) {
+            this["downBps"] = 0;
+        }
+        if (!("sessionDownBytes" in $$source)) {
+            this["sessionDownBytes"] = 0;
+        }
+        if (!("sessionUpBytes" in $$source)) {
+            this["sessionUpBytes"] = 0;
+        }
+        if (!("totalDownloadBytes" in $$source)) {
+            this["totalDownloadBytes"] = 0;
+        }
+        if (!("totalUploadBytes" in $$source)) {
+            this["totalUploadBytes"] = 0;
+        }
+        if (!("totalResetAt" in $$source)) {
+            this["totalResetAt"] = 0;
+        }
+        if (!("maxCustom" in $$source)) {
+            this["maxCustom"] = 0;
+        }
+        if (!("custom" in $$source)) {
+            this["custom"] = [];
+        }
+        if (!("downHistoryBps" in $$source)) {
+            this["downHistoryBps"] = [];
+        }
+        if (!("upHistoryBps" in $$source)) {
+            this["upHistoryBps"] = [];
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TrafficCountersState instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TrafficCountersState {
+        const $$createField8_0 = $$createType29;
+        const $$createField9_0 = $$createType30;
+        const $$createField10_0 = $$createType30;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("custom" in $$parsedSource) {
+            $$parsedSource["custom"] = $$createField8_0($$parsedSource["custom"]);
+        }
+        if ("downHistoryBps" in $$parsedSource) {
+            $$parsedSource["downHistoryBps"] = $$createField9_0($$parsedSource["downHistoryBps"]);
+        }
+        if ("upHistoryBps" in $$parsedSource) {
+            $$parsedSource["upHistoryBps"] = $$createField10_0($$parsedSource["upHistoryBps"]);
+        }
+        return new TrafficCountersState($$parsedSource as Partial<TrafficCountersState>);
+    }
+}
+
+/**
  * TrafficSnapshot carries live throughput, cumulative session bytes, and active connections for UI.
  */
 export class TrafficSnapshot {
@@ -1837,7 +2048,7 @@ export class TrafficSnapshot {
      * Creates a new TrafficSnapshot instance from a string or object.
      */
     static createFrom($$source: any = {}): TrafficSnapshot {
-        const $$createField5_0 = $$createType29;
+        const $$createField5_0 = $$createType32;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("connections" in $$parsedSource) {
             $$parsedSource["connections"] = $$createField5_0($$parsedSource["connections"]);
@@ -1889,7 +2100,7 @@ export class VPN9StepReport {
      * Creates a new VPN9StepReport instance from a string or object.
      */
     static createFrom($$source: any = {}): VPN9StepReport {
-        const $$createField8_0 = $$createType31;
+        const $$createField8_0 = $$createType34;
         const $$createField9_0 = $$createType2;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("steps" in $$parsedSource) {
@@ -1967,7 +2178,10 @@ const $$createType24 = ServiceProbeItem.createFrom;
 const $$createType25 = $Create.Array($$createType24);
 const $$createType26 = QuickLink.createFrom;
 const $$createType27 = $Create.Array($$createType26);
-const $$createType28 = ActiveConnection.createFrom;
+const $$createType28 = CustomTrafficCounter.createFrom;
 const $$createType29 = $Create.Array($$createType28);
-const $$createType30 = DiagStepResult.createFrom;
-const $$createType31 = $Create.Array($$createType30);
+const $$createType30 = $Create.Array($Create.Any);
+const $$createType31 = ActiveConnection.createFrom;
+const $$createType32 = $Create.Array($$createType31);
+const $$createType33 = DiagStepResult.createFrom;
+const $$createType34 = $Create.Array($$createType33);

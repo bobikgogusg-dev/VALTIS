@@ -25,7 +25,7 @@ import (
 
 // Build metadata injected via reproducible -ldflags at release time.
 var (
-	version   = "1.1.8"
+	version   = "1.1.9"
 	commit    = "dev"
 	buildDate = ""
 )
@@ -156,11 +156,19 @@ func main() {
 	defer platformMgr.Stop()
 	// Hardened: do NOT start automatic 60s background HealthMonitor scanning every VPS IP over physical Wi-Fi NIC!
 	// Probing runs strictly on explicit user action to protect server IPs from TSPU correlation.
+	// Start jittered background subscription auto-refresh (safe while VPN connected, zero fixed heartbeats).
+	coreSvc.StartBackgroundSubRefresh()
+	defer coreSvc.StopBackgroundSubRefresh()
 	defer coreSvc.CleanupTunnelOnExit()
 
 	brandTitle := coreSvc.GetProviderState().Brand.Name
 	if brandTitle == "" || brandTitle == "VALTIS_NEXT" {
 		brandTitle = "VALTIS"
+	}
+	if st := coreSvc.GetSettings(); st.ClientIdentityMode != "" && st.ClientIdentityMode != "valtis" {
+		if aliased := core.ResolveClientDisplayTitle(st.ClientIdentityMode, st.CustomClientName); aliased != "" {
+			brandTitle = aliased
+		}
 	}
 
 	var allowQuit atomic.Bool
@@ -281,7 +289,15 @@ func main() {
 		}()
 	}
 
-	winW, winH, minW, minH := winplatform.ComputeClampedWindowSize(1100, 720, 680, 480)
+	initSt := coreSvc.GetSettings()
+	targetW, targetH := 1120, 740
+	if initSt.WindowWidth >= 640 && initSt.WindowWidth <= 3840 {
+		targetW = initSt.WindowWidth
+	}
+	if initSt.WindowHeight >= 460 && initSt.WindowHeight <= 2160 {
+		targetH = initSt.WindowHeight
+	}
+	winW, winH, minW, minH := winplatform.ComputeClampedWindowSize(targetW, targetH, 640, 460)
 	win := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:            brandTitle + " 1.1",
 		Width:            winW,
@@ -292,9 +308,18 @@ func main() {
 		URL:              "/",
 	})
 	mainWin = win
+	core.AttachWindowControlHooks(coreSvc, func(w, h int) {
+		cw, ch, _, _ := winplatform.ComputeClampedWindowSize(w, h, 640, 460)
+		win.SetSize(cw, ch)
+	}, func(title string) {
+		win.SetTitle(title)
+	})
 
-	// Close-to-Tray: clicking window X hides to system tray without dropping the VPN tunnel.
+	// Allow user to freely resize window width/height and persist exact preference cleanly across launches.
 	win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		if w, h := win.Size(); w >= 640 && h >= 460 {
+			coreSvc.SaveWindowSize(w, h)
+		}
 		if allowQuit.Load() || !coreSvc.IsCloseToTrayEnabled() {
 			return
 		}

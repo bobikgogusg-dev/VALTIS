@@ -506,7 +506,14 @@ func (e *Engine) requiredPorts(cfg TunnelConfig) map[string]int {
 }
 
 func (e *Engine) suggestFreePortLocked(addr string, startPort int, exclude map[int]bool) int {
-	for p := startPort + 1; p <= startPort+150 && p <= 65535; p++ {
+	// Strictly stay below Windows dynamic ephemeral port range (49152-65535) so OS outbound
+	// sockets cannot race against sing-box Start() between CheckPortFree and bind.
+	const maxSafePort = 49151
+	scanStart := startPort + 1
+	if scanStart >= maxSafePort || scanStart < 1024 {
+		scanStart = 20810
+	}
+	for p := scanStart; p <= scanStart+300 && p <= maxSafePort; p++ {
 		if exclude != nil && exclude[p] {
 			continue
 		}
@@ -514,14 +521,15 @@ func (e *Engine) suggestFreePortLocked(addr string, startPort int, exclude map[i
 			return p
 		}
 	}
-	ln, err := net.Listen("tcp", net.JoinHostPort(addr, "0"))
-	if err == nil {
-		defer ln.Close()
-		if ta, ok := ln.Addr().(*net.TCPAddr); ok {
-			return ta.Port
+	for p := 20810; p <= 22000; p++ {
+		if exclude != nil && exclude[p] {
+			continue
+		}
+		if e.portChecker(addr, p) == nil {
+			return p
 		}
 	}
-	return startPort + 1000
+	return 0
 }
 
 // CheckPortFree probes whether TCP addr:port is currently free to bind.

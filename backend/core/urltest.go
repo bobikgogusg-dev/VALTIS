@@ -2,6 +2,8 @@ package core
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -322,6 +324,17 @@ func canonicalRouteKey(p Profile) string {
 		cred, flow, sni, pbk, sid, trType, trPath, trSvc))
 }
 
+// xrayCanonicalKey hashes the exact effective Xray-core JSON config so ONLY byte-for-byte identical
+// Xray profiles (same auth, uTLS fingerprint, SNI, ALPN, transport, headers, extra/xmux) share a probe.
+func xrayCanonicalKey(p Profile) string {
+	raw, err := BuildXrayConfigJSONWithAuth(p, 10808, "", "")
+	if err != nil || len(raw) == 0 {
+		return "id:" + p.ID
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
 // RunRealProxyURLTestBatchWithOpts runs per-protocol Quick Ping across all given profiles with:
 //   - Bounded global concurrency (<= 8) + per-host pacing (max 1 active probe per host:port)
 //   - Round-robin interleaving across hosts so distinct servers stream results in < 500ms
@@ -416,37 +429,71 @@ func RunRealProxyURLTestBatchWithOpts(
 	}
 
 	// 1b. Dual-Core Xray profiles (XHTTP / SplitHTTP / ML-KEM-768): real end-to-end URLTest via bundled xray.exe
+	// Only deduplicate profiles whose effective Xray-core JSON configuration is byte-for-byte identical.
 	if len(xrayProfs) > 0 {
-		xrayConc := 3
+		type xrayGroup struct {
+			rep      Profile
+			siblings []Profile
+		}
+		var xGroups []*xrayGroup
+		xByRoute := make(map[string]*xrayGroup, len(xrayProfs))
+		for _, p := range xrayProfs {
+			if len(xrayProfs) > 1 {
+				rk := xrayCanonicalKey(p)
+				if existing, ok := xByRoute[rk]; ok {
+					existing.siblings = append(existing.siblings, p)
+					continue
+				}
+				g := &xrayGroup{rep: p}
+				xByRoute[rk] = g
+				xGroups = append(xGroups, g)
+			} else {
+				xGroups = append(xGroups, &xrayGroup{rep: p})
+			}
+		}
+		emitXGroup := func(g *xrayGroup, res probe.QuickResult) {
+			if opts.Cache != nil && res.Status != probe.QuickStatusUnknown {
+				opts.Cache.Set(g.rep.ID, res)
+			}
+			onResult(res)
+			for _, sib := range g.siblings {
+				cp := res
+				cp.LocationID = sib.ID
+				cp.Name = sib.Name
+				cp.Protocol = sib.Protocol
+				if opts.Cache != nil && cp.Status != probe.QuickStatusUnknown {
+					opts.Cache.Set(sib.ID, cp)
+				}
+				onResult(cp)
+			}
+		}
+		xrayConc := 4
 		if opts.Concurrency < xrayConc {
 			xrayConc = opts.Concurrency
 		}
 		xraySem := semaphore.NewWeighted(int64(xrayConc))
-		for _, p := range xrayProfs {
+		for _, grp := range xGroups {
 			if ctx.Err() != nil {
-				onResult(makeURLTestCancelledResult(p, "URLTest via Xray · XHTTP"))
+				emitXGroup(grp, makeURLTestCancelledResult(grp.rep, "URLTest via Xray · XHTTP"))
 				continue
 			}
 			if err := sem.Acquire(ctx, 1); err != nil {
-				onResult(makeURLTestCancelledResult(p, "URLTest via Xray · XHTTP"))
+				emitXGroup(grp, makeURLTestCancelledResult(grp.rep, "URLTest via Xray · XHTTP"))
 				continue
 			}
 			if err := xraySem.Acquire(ctx, 1); err != nil {
 				sem.Release(1)
-				onResult(makeURLTestCancelledResult(p, "URLTest via Xray · XHTTP"))
+				emitXGroup(grp, makeURLTestCancelledResult(grp.rep, "URLTest via Xray · XHTTP"))
 				continue
 			}
 			wg.Add(1)
-			go func(prof Profile) {
+			go func(g *xrayGroup) {
 				defer wg.Done()
 				defer xraySem.Release(1)
 				defer sem.Release(1)
-				res := runXrayQuickPing(ctx, prof, opts, tunActive)
-				if opts.Cache != nil && res.Status != probe.QuickStatusUnknown {
-					opts.Cache.Set(prof.ID, res)
-				}
-				onResult(res)
-			}(p)
+				res := runXrayQuickPing(ctx, g.rep, opts, tunActive)
+				emitXGroup(g, res)
+			}(grp)
 		}
 	}
 
@@ -461,7 +508,7 @@ func RunRealProxyURLTestBatchWithOpts(
 func runXrayQuickPing(ctx context.Context, p Profile, opts URLTestOptions, tunActive bool) probe.QuickResult {
 	label := "URLTest via Xray · XHTTP"
 	hostKind := probe.ClassifyHost(p.Address)
-	ms, epLabel, err := ProbeXrayProfile(ctx, p, opts.Timeout)
+	ms, epLabel, err := ProbeXrayProfileWithEndpoint(ctx, p, opts.Timeout, opts.ProviderEndpoint)
 	if err == nil && ms > 0 {
 		st := probe.QuickStatusOK
 		if ms >= probe.SlowLatencyThresholdMs {
@@ -792,13 +839,14 @@ func runSingBoxURLTestGroup(
 		return
 	}
 
-	// Pre-flight DNS check for cp.cloudflare.com (fast, 1.5s) to detect local DNS outage explicitly.
-	dnsCheckCtx, dnsCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-	_, dnsLookupErr := net.DefaultResolver.LookupHost(dnsCheckCtx, "cp.cloudflare.com")
-	dnsCancel()
-	if dnsLookupErr != nil && ctx.Err() == nil {
-		probe.LogDebug("[quick] dns_preflight host=cp.cloudflare.com status=dns_fail err=%v (falling back to IP trace endpoint when needed)", dnsLookupErr)
-	}
+	// Run diagnostic DNS pre-flight asynchronously so probes start immediately at t=0ms (<500ms first results).
+	go func() {
+		dnsCheckCtx, dnsCancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+		defer dnsCancel()
+		if _, dnsLookupErr := net.DefaultResolver.LookupHost(dnsCheckCtx, "cp.cloudflare.com"); dnsLookupErr != nil && ctx.Err() == nil {
+			probe.LogDebug("[quick] dns_preflight host=cp.cloudflare.com status=dns_fail err=%v (falling back to IP trace endpoint when needed)", dnsLookupErr)
+		}
+	}()
 
 	heavyHosts := make(map[string]bool)
 	for hk, cnt := range hostUniqueRoutes {

@@ -39,6 +39,7 @@ func (s *CoreService) UpdateAutomationConfig(cfg automation.Config) (automation.
 		s.mu.Lock()
 		s.saveToDiskLocked()
 		s.mu.Unlock()
+		s.NotifyBackgroundSubRefreshConfigChanged()
 	}
 	return updated, err
 }
