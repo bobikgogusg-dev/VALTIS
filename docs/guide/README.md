@@ -14,14 +14,14 @@ Concise, plain-language handbook covering installation, fast first connection, L
 
 ## 1. Installing on Windows
 
-1. Download the native Windows Installer **`VALTIS-1.2.0-x64.msi`** (or `arm64.msi` / `x86.msi`).
+1. Download the native Windows Installer **`VALTIS-1.2.1-x64.msi`** (or `arm64.msi` / `x86.msi`).
 2. Run the `.msi`: installed directly by Microsoft `msiexec.exe` with custom installation path selection and zero `%TEMP%` self-extractors.
 3. The installer registers the **`ValtisNext`** Windows Service (LocalSystem). You then launch VALTIS as a standard user **without UAC prompts**, with full system Wintun TUN (`valtis-tun0`) and WFP Kill Switch ready out of the box.
 4. Portable ZIP/folder users can install the TUN service later via **Settings -> Tunnel -> Install TUN Service**, or run in zero-admin **Mixed** mode.
 
 Verify file integrity before running:
 ```powershell
-Get-FileHash .\VALTIS-1.2.0-x64.msi -Algorithm SHA256
+Get-FileHash .\VALTIS-1.2.1-x64.msi -Algorithm SHA256
 ```
 
 ---

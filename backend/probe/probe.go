@@ -41,6 +41,13 @@ type ProbeResult struct {
 	QuickMode        string        `json:"quickMode,omitempty"`        // Active QuickPingMode ID
 	AvailabilityOnly bool          `json:"availabilityOnly,omitempty"` // True when run in fast availability-only mode
 	CloudflareColo   string        `json:"cloudflareColo,omitempty"`   // Cloudflare POP code (e.g. FRA, AMS) from trace mode
+	SpikeDetected    bool          `json:"spikeDetected,omitempty"`    // True when a sudden ping spike was detected
+	SpikeRechecked   bool          `json:"spikeRechecked,omitempty"`   // True when auto-recheck verified the spike
+	SpikeRecovered   bool          `json:"spikeRecovered,omitempty"`   // True when auto-recheck confirmed the spike was transient
+	SpikePrevMs      int           `json:"spikePrevMs,omitempty"`      // Previous baseline latency before jump
+	SpikePeakMs      int           `json:"spikePeakMs,omitempty"`      // Peak latency during spike
+	SpikeDeltaMs     int           `json:"spikeDeltaMs,omitempty"`     // Positive spike jump in ms
+	SpikeReason      string        `json:"spikeReason,omitempty"`      // Human-readable spike/recheck detail
 	OutboundUsed     string        `json:"outboundUsed,omitempty"`     // Outbound tag exercised during probe (never "direct")
 	TUNActive        bool          `json:"tunActive,omitempty"`     // True if an external TUN adapter (e.g. happ-xray) was active
 	TCPFallbackOK    bool          `json:"tcpFallbackOk,omitempty"` // True when TCP/TLS is reachable even though URLTest timed out
@@ -566,6 +573,13 @@ func (o *Orchestrator) RecordQuickResult(qr QuickResult) ProbeResult {
 		QuickMode:        qr.QuickMode,
 		AvailabilityOnly: qr.AvailabilityOnly,
 		CloudflareColo:   qr.CloudflareColo,
+		SpikeDetected:    qr.SpikeDetected,
+		SpikeRechecked:   qr.SpikeRechecked,
+		SpikeRecovered:   qr.SpikeRecovered,
+		SpikePrevMs:      qr.SpikePrevMs,
+		SpikePeakMs:      qr.SpikePeakMs,
+		SpikeDeltaMs:     qr.SpikeDeltaMs,
+		SpikeReason:      qr.SpikeReason,
 		OutboundUsed:     qr.OutboundUsed,
 		TUNActive:        qr.TUNActive,
 		TCPFallbackOK:    qr.TCPFallbackOK,
@@ -594,6 +608,13 @@ func (o *Orchestrator) RecordQuickResult(qr QuickResult) ProbeResult {
 		prev.FromCache = qr.FromCache
 		prev.HostKind = qr.HostKind
 		prev.Suspicious = qr.Suspicious
+		prev.SpikeDetected = qr.SpikeDetected
+		prev.SpikeRechecked = qr.SpikeRechecked
+		prev.SpikeRecovered = qr.SpikeRecovered
+		prev.SpikePrevMs = qr.SpikePrevMs
+		prev.SpikePeakMs = qr.SpikePeakMs
+		prev.SpikeDeltaMs = qr.SpikeDeltaMs
+		prev.SpikeReason = qr.SpikeReason
 		prev.CacheSource = firstCacheSource(qr.CacheSource, CacheSourceLive)
 		prev.Timestamp = now
 		prev.TimestampUnixMs = now.UnixMilli()

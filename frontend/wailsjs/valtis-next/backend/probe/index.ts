@@ -16,5 +16,7 @@ export {
     ProbeResult,
     QuickPingMode,
     QuickStatus,
-    Settings
+    Settings,
+    SpikeAction,
+    SpikeActionInfo
 } from "./models.js";

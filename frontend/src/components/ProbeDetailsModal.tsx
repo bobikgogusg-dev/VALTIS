@@ -1,10 +1,11 @@
 import React, { useEffect } from 'react'
-import { AlertTriangle, CheckCircle2, Gauge, Loader2, RefreshCw, ShieldAlert, Square, X, XCircle } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Gauge, Loader2, RefreshCw, ShieldAlert, Square, TrendingUp, X, XCircle } from 'lucide-react'
 import type { Profile } from '../../wailsjs/valtis-next/backend/core/models'
 import type { GraphPoint, LayerResult, ProbeResult } from '../../wailsjs/valtis-next/backend/probe/models'
 import { Health, LayerName } from '../../wailsjs/valtis-next/backend/probe/models'
 import type { FullProbeProgress } from '../stores/useServersStore'
 import { stripFlagEmojis } from './ServerIcon'
+import { InfoButton } from './ui/InfoButton'
 import { Tooltip } from './ui/Tooltip'
 
 interface ProbeDetailsModalProps {
@@ -267,6 +268,37 @@ export const ProbeDetailsModal: React.FC<ProbeDetailsModalProps> = ({
                 style={{ width: `${Math.max(10, Math.round((activeStep / Math.max(1, totalSteps)) * 100))}%` }}
               />
             </div>
+          </div>
+        )}
+
+        {/* Ping Spike & Auto-Recheck Diagnostic Banner */}
+        {result?.spikeDetected && (
+          <div
+            className={`px-4 py-2 border-b flex items-center justify-between gap-2 text-[11px] ${
+              result.spikeRecovered
+                ? 'bg-[#00FFFF]/5 border-[#00FFFF]/20 text-[#67E8F9]'
+                : 'bg-[#F59E0B]/10 border-[#F59E0B]/30 text-[#FBBF24]'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {result.spikeRecovered ? (
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <TrendingUp className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="truncate">
+                {result.spikeReason ||
+                  (result.spikeRecovered
+                    ? `Разовый скачок (${result.spikePeakMs}ms) сглажен перепроверкой`
+                    : `Скачок пинга (+${result.spikeDeltaMs}ms, пик ${result.spikePeakMs}ms)`)}
+              </span>
+            </div>
+            <InfoButton
+              tone={result.spikeRecovered ? 'accent' : 'warn'}
+              heading={result.spikeRecovered ? 'Скачок сглажен перепроверкой' : 'Обнаружен скачок пинга'}
+              body="Скачок пинга возникает при временной нагрузке канала, переключении LTE-вышки или DPI-троттлинге. Вы можете выбрать режим реакции (перепроверять / только помечать / выкл) и порог чувствительности в Настройки -> Пинг и пробы."
+              side="bottom"
+            />
           </div>
         )}
 

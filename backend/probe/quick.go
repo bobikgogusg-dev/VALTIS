@@ -45,6 +45,13 @@ type QuickResult struct {
 	QuickMode        string      `json:"quickMode,omitempty"`        // Selected QuickPingMode ID
 	AvailabilityOnly bool        `json:"availabilityOnly,omitempty"` // True when run in fast Pass/Fail availability mode
 	CloudflareColo   string      `json:"cloudflareColo,omitempty"`   // Cloudflare edge POP (e.g. FRA, AMS, HEL) in trace mode
+	SpikeDetected    bool        `json:"spikeDetected,omitempty"`    // True if a ping spike was detected vs baseline or jitter
+	SpikeRechecked   bool        `json:"spikeRechecked,omitempty"`   // True if an automatic confirmation recheck ran
+	SpikeRecovered   bool        `json:"spikeRecovered,omitempty"`   // True if recheck smoothed a transient spike back to baseline
+	SpikePrevMs      int         `json:"spikePrevMs,omitempty"`      // Previous baseline latency before jump
+	SpikePeakMs      int         `json:"spikePeakMs,omitempty"`      // Peak latency seen during the spike
+	SpikeDeltaMs     int         `json:"spikeDeltaMs,omitempty"`     // Positive latency jump in ms
+	SpikeReason      string      `json:"spikeReason,omitempty"`      // Human-readable spike/recheck summary
 	OutboundUsed     string      `json:"outboundUsed,omitempty"`     // Explicit outbound tag exercised by URLTest (never "direct")
 	TUNActive     bool        `json:"tunActive,omitempty"`     // True if an external TUN adapter (e.g. happ-xray) was active during probe
 	TCPFallbackOK bool        `json:"tcpFallbackOk,omitempty"` // True if URLTest failed but physical-NIC TCP/TLS succeeded (degraded, not dead)

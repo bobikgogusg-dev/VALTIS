@@ -110,7 +110,7 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 - [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) - Threat matrix (passive DPI, active probing, ML analysis, whitelists).
 - [docs/ROUTING.md](docs/ROUTING.md) - Deterministic routing hierarchy, split DNS, app split-tunneling, and fallback cascade.
 - [docs/CORE_OPTIMIZATION_AUDIT.md](docs/CORE_OPTIMIZATION_AUDIT.md) - Language & core optimization audit (Go/sing-box/Xray/Wails, shared batch Xray prober, GOMEMLIMIT, tray CPU pause, Vite code-splitting).
-- [docs/PROBE.md](docs/PROBE.md) - 8-Mode Honest Ping & Availability Engine, Top-5 methods, configurable execution order (`top_down` default), and [Cloudflare Worker template](server/cloudflare-worker-ping/README.md).
+- [docs/PROBE.md](docs/PROBE.md) - 8-Mode Honest Ping & Availability Engine, Top-5 methods, configurable execution order (`top_down` default), ping spike detection & auto-recheck, and [Cloudflare Worker template](server/cloudflare-worker-ping/README.md).
 - [docs/DECISIONS.md](docs/DECISIONS.md) - Architecture Decision Records (ADR log).
 
 ## Build & Run (Windows)
@@ -131,7 +131,7 @@ Official Windows installers (`VALTIS-*-x64.msi`, `arm64.msi`, `x86.msi`) are nat
 
 ```powershell
 # Always verify SHA-256 against SHA256SUMS.txt
-Get-FileHash .\VALTIS-1.2.0-x64.msi -Algorithm SHA256
+Get-FileHash .\VALTIS-1.2.1-x64.msi -Algorithm SHA256
 
 # For SignPath-signed releases, verify Authenticode status is Valid
 Get-AuthenticodeSignature .\ValtisNext.exe

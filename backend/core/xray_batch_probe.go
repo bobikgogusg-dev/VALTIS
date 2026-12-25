@@ -573,7 +573,7 @@ func runXrayGroupsShared(
 						if mode != probe.QuickModeAvailability && out.LatencyMs >= probe.SlowLatencyThresholdMs {
 							st = probe.QuickStatusDegraded
 						}
-						emit(g, probe.QuickResult{
+						res := probe.QuickResult{
 							LocationID:       g.rep.ID,
 							Name:             g.rep.Name,
 							Protocol:         g.rep.Protocol,
@@ -594,7 +594,15 @@ func runXrayGroupsShared(
 							HostKind:         probe.ClassifyHost(g.rep.Address),
 							CacheSource:      probe.CacheSourceLive,
 							Timestamp:        time.Now(),
+						}
+						res = applySpikePolicy(ctx, res, opts.PrevLatencies[g.rep.ID], opts, func(rctx context.Context) (int, bool) {
+							rout, rerr := batch.probeItem(rctx, idx, mode, opts.CustomPingURL, opts.ProviderEndpoint, opts.Timeout)
+							if rerr == nil && rout.LatencyMs > 0 {
+								return rout.LatencyMs, true
+							}
+							return -1, false
 						})
+						emit(g, res)
 						continue
 					}
 					if ctx.Err() != nil {

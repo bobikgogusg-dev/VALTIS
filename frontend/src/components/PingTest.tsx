@@ -1,8 +1,9 @@
 import React from 'react'
-import { AlertTriangle, Loader2, RefreshCw } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Loader2, RefreshCw, TrendingUp } from 'lucide-react'
 import type { ProbeResult } from '../../wailsjs/valtis-next/backend/probe/models'
 import { CacheSource, Health, HostKind, LayerName, QuickStatus } from '../../wailsjs/valtis-next/backend/probe/models'
 import type { FullProbeProgress } from '../stores/useServersStore'
+import { InfoButton } from './ui/InfoButton'
 import { Tooltip } from './ui/Tooltip'
 
 const STALE_AFTER_MS = 30_000
@@ -140,6 +141,14 @@ function buildProbeTooltip(
   if (result.tunActive) {
     lines.push('Внимание: активен внешний TUN-адаптер (замер может отличаться от прямого канала).')
   }
+  if (result.spikeDetected) {
+    const spikeLine = result.spikeReason
+      ? result.spikeReason
+      : result.spikeRecovered
+        ? `Разовый скачок пинга (${result.spikePeakMs || result.latencyMs}ms) сглажен автоперепроверкой.`
+        : `Обнаружен скачок пинга (+${result.spikeDeltaMs || 0}ms, пик ${result.spikePeakMs || result.latencyMs}ms).`
+    lines.push(`Скачок пинга: ${spikeLine}`)
+  }
 
   if (result.protocolTested && result.health) {
     lines.push(`Статус: ${result.health}${result.successRatePct > 0 ? ` · успешность ${Math.round(result.successRatePct)}%` : ''}`)
@@ -249,6 +258,16 @@ export const PingTest: React.FC<PingTestProps> = ({
   const isSlow = Boolean(isOK && !isAvailOnly && (liveResult?.slow || (liveResult && liveResult.latencyMs >= 1000)))
   const cfColo = liveResult?.cloudflareColo || ''
   const endpointTag = liveResult?.endpointLabel && liveResult.endpointLabel !== 'native' ? liveResult.endpointLabel : ''
+  const hasActiveSpike = Boolean(isOK && !isAvailOnly && liveResult?.spikeDetected && !liveResult?.spikeRecovered)
+  const hasSmoothedSpike = Boolean(isOK && !isAvailOnly && liveResult?.spikeDetected && liveResult?.spikeRecovered)
+  const spikeInfoBody = liveResult?.spikeDetected
+    ? `${liveResult.spikeReason || 'Зафиксирован резкий скачок задержки.'}\n\n` +
+      (liveResult.spikePrevMs ? `Прошлый базовый пинг: ${liveResult.spikePrevMs}ms\n` : '') +
+      (liveResult.spikePeakMs ? `Пик скачка: ${liveResult.spikePeakMs}ms\n` : '') +
+      `Итоговый пинг: ${formatLatencyText(liveResult)}\n` +
+      `Автоперепроверка: ${liveResult.spikeRechecked ? (liveResult.spikeRecovered ? 'выполнена (разовый скачок сглажен)' : 'выполнена (скачок подтвержден)') : 'отключена (режим «Только помечать»)'}\n\n` +
+      'Настроить реакцию на скачки и пороги (+мс / множитель) можно в Настройки -> Пинг и пробы.'
+    : ''
 
   const latencyColor = isStale
     ? 'text-[#5A5A5A]'
@@ -331,6 +350,22 @@ export const PingTest: React.FC<PingTestProps> = ({
             )}
           </span>
 
+          {hasActiveSpike && (
+            <span className="inline-flex items-center gap-0.5 text-[9px] px-1.5 py-0.5 rounded bg-[#F59E0B]/15 border border-[#F59E0B]/40 text-[#FBBF24]">
+              <TrendingUp className="w-2.5 h-2.5 shrink-0" strokeWidth={1.8} />
+              <span>
+                {liveResult?.spikeDeltaMs && liveResult.spikeDeltaMs > 0 ? `+${liveResult.spikeDeltaMs}ms` : 'скачок'}
+              </span>
+            </span>
+          )}
+
+          {hasSmoothedSpike && (
+            <span className="inline-flex items-center gap-0.5 text-[9px] px-1.5 py-0.5 rounded bg-[#00FFFF]/10 border border-[#00FFFF]/30 text-[#67E8F9]">
+              <CheckCircle2 className="w-2.5 h-2.5 shrink-0" strokeWidth={1.8} />
+              <span>перепров.</span>
+            </span>
+          )}
+
           {isStale && <span className="text-[10px] text-[#5A5A5A]">(старо)</span>}
 
           {isLoopback && (
@@ -346,6 +381,17 @@ export const PingTest: React.FC<PingTestProps> = ({
           <span aria-label={healthTooltip} className={`w-2 h-2 rounded-full shrink-0 ${healthDotColor}`} />
         </button>
       </Tooltip>
+
+      {(hasActiveSpike || hasSmoothedSpike) && (
+        <span onClick={(e) => e.stopPropagation()}>
+          <InfoButton
+            tone={hasActiveSpike ? 'warn' : 'accent'}
+            heading={hasActiveSpike ? 'Зафиксирован скачок пинга' : 'Разовый скачок пинга перепроверен'}
+            body={spikeInfoBody}
+            side="left"
+          />
+        </span>
+      )}
 
       {isStale && (
         <Tooltip content="Обновить пинг сейчас (сбросить устаревший кэш)" side="top">

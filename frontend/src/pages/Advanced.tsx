@@ -39,6 +39,7 @@ import {
   GetProbeEvents,
   GetProbeSettings,
   GetServerPool,
+  GetSpikeActionCatalog,
   GetSubscriptionHealth,
   PreviewCrashReport,
   RefreshServerPoolHealth,
@@ -67,6 +68,7 @@ import type {
   PingModeInfo,
   PingOrderInfo,
   Settings as ProbeSettings,
+  SpikeActionInfo,
 } from '../../wailsjs/valtis-next/backend/probe/models'
 import type { CustomProtocolSpec } from '../../wailsjs/valtis-next/backend/protocols/registry/models'
 import type { Status as SubHealthStatus } from '../../wailsjs/valtis-next/backend/subscription/models'
@@ -235,6 +237,7 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab }) => {
   const [pingStats, setPingStats] = useState<PingStats | null>(null)
   const [pingModes, setPingModes] = useState<PingModeInfo[]>([])
   const [pingOrders, setPingOrders] = useState<PingOrderInfo[]>([])
+  const [spikeActions, setSpikeActions] = useState<SpikeActionInfo[]>([])
   const [probeCfg, setProbeCfg] = useState<ProbeSettings | null>(null)
   const [probeEvents, setProbeEvents] = useState<HealthTransitionEvent[]>([])
   const [probeDebugLogs, setProbeDebugLogs] = useState<string[]>([])
@@ -269,7 +272,7 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab }) => {
 
   const loadAdvancedData = useCallback(async () => {
     try {
-      const [pc, ps, prCfg, prEv, prLogs, pk, cp, cs, pn, sh, presets, dev, pmCat, poCat] = await Promise.all([
+      const [pc, ps, prCfg, prEv, prLogs, pk, cp, cs, pn, sh, presets, dev, pmCat, poCat, spCat] = await Promise.all([
         GetPingConfig(),
         GetPingStats(),
         GetProbeSettings(),
@@ -284,11 +287,13 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab }) => {
         GetDeviceInfo().catch(() => null),
         GetPingModeCatalog().catch(() => []),
         GetPingOrderCatalog().catch(() => []),
+        GetSpikeActionCatalog().catch(() => []),
       ])
       setPingCfg(pc)
       setPingStats(ps)
       setPingModes(pmCat || [])
       setPingOrders(poCat || [])
+      setSpikeActions(spCat || [])
       setProbeCfg(prCfg)
       setProbeEvents(prEv || [])
       setProbeDebugLogs(prLogs || [])
@@ -715,6 +720,158 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab }) => {
                       className="w-full px-2.5 py-1.5 rounded-md bg-[#0A0A0A] border border-[#262626] font-mono text-[#EDEDED] placeholder-[#5A5A5A] focus:outline-none focus:border-[#00FFFF]"
                     />
                   </label>
+                </div>
+
+                {/* Ping Spike Detection & Auto-Recheck Policy */}
+                <div className="px-4 py-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[#EDEDED] font-medium">Скачки пинга и автоперепроверка</span>
+                      <InfoButton
+                        heading="Как работает детектор скачков пинга"
+                        body="VALTIS сравнивает свежую задержку с прошлым базовым пингом этой же локации и с разбросом проб (jitter). Если задержка резко прыгнула выше порога (+мс или множитель), срабатывает выбранный вами режим: автоперепроверка (сглаживает разовые выбросы LTE/Wi-Fi), только пометка бейджем или полное отключение."
+                        side="bottom"
+                      />
+                    </div>
+                    <span className="text-[10px] font-mono text-[#64748B]">
+                      Порог: +{probeCfg.spikeDeltaMs || 80}ms или x{(probeCfg.spikeRatio || 2).toFixed(1)}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                    {(spikeActions.length > 0
+                      ? spikeActions
+                      : [
+                          {
+                            id: 'recheck',
+                            name: 'Перепроверять и помечать',
+                            recommended: true,
+                            summary: 'Делает 1 быструю перепроверку: сглаживает разовый выброс или подтверждает скачок.',
+                            details: 'При резком скачке пинга делает 1 повторный замер по тому же туннелю.',
+                          },
+                          {
+                            id: 'mark_only',
+                            name: 'Только помечать',
+                            recommended: false,
+                            summary: 'Сразу ставит бейдж «Скачок» без дополнительных запросов.',
+                            details: 'Не тратит доп. трафик, сразу выделяет нестабильную локацию.',
+                          },
+                          {
+                            id: 'off',
+                            name: 'Выключено',
+                            recommended: false,
+                            summary: 'Не отслеживать и не помечать скачки задержки.',
+                            details: 'Показывает только итоговую задержку без меток скачков.',
+                          },
+                        ]
+                    ).map((sa) => {
+                      const active = (probeCfg.spikeAction || 'recheck') === sa.id
+                      return (
+                        <div
+                          key={sa.id}
+                          className={`p-2.5 rounded-lg border text-left transition-colors flex items-start justify-between gap-2 ${
+                            active
+                              ? 'bg-[#142024] border-[#00FFFF] text-[#F8FAFC]'
+                              : 'bg-[#0A0A0A] border-[#262626] text-[#CBD5E1] hover:border-white/25'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => setProbeCfg({ ...probeCfg, spikeAction: sa.id as ProbeSettings['spikeAction'] })}
+                            className="flex-1 min-w-0 text-left space-y-1 cursor-pointer focus:outline-none"
+                          >
+                            <div className="flex flex-wrap items-center gap-1 min-w-0">
+                              <span className="font-semibold text-[11px] text-[#F8FAFC]">{sa.name}</span>
+                              {sa.recommended && (
+                                <span className="px-1.5 py-0.5 rounded bg-[#00FFFF]/15 border border-[#00FFFF]/35 text-[9px] font-mono text-[#00FFFF]">
+                                  Реком.
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-[#94A3B8] leading-snug">{sa.summary}</div>
+                          </button>
+                          <InfoButton heading={sa.name} body={sa.details || sa.summary} side="bottom" />
+                        </div>
+                      )
+                    })}
+                  </div>
+
+                  {(probeCfg.spikeAction || 'recheck') !== 'off' && (
+                    <div className="pt-1 flex flex-wrap items-end justify-between gap-3">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[10px] text-[#8A8A8A]">Пресеты порога:</span>
+                        {[
+                          { label: 'Чувствительный (+50ms / x1.6)', delta: 50, ratio: 1.6 },
+                          { label: 'Обычный (+80ms / x2.0)', delta: 80, ratio: 2.0 },
+                          { label: 'Только сильные (+150ms / x3.0)', delta: 150, ratio: 3.0 },
+                        ].map((preset) => {
+                          const isPresetActive =
+                            (probeCfg.spikeDeltaMs || 80) === preset.delta &&
+                            Math.abs((probeCfg.spikeRatio || 2.0) - preset.ratio) < 0.05
+                          return (
+                            <button
+                              key={preset.label}
+                              type="button"
+                              onClick={() =>
+                                setProbeCfg({
+                                  ...probeCfg,
+                                  spikeDeltaMs: preset.delta,
+                                  spikeRatio: preset.ratio,
+                                })
+                              }
+                              className={`px-2 py-1 rounded text-[10px] font-mono border transition-colors ${
+                                isPresetActive
+                                  ? 'bg-[#00FFFF]/15 border-[#00FFFF]/45 text-[#00FFFF]'
+                                  : 'bg-[#0A0A0A] border-[#262626] text-[#94A3B8] hover:text-[#EDEDED]'
+                              }`}
+                            >
+                              {preset.label}
+                            </button>
+                          )
+                        })}
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <label className="flex items-center gap-1.5 text-[10px] text-[#94A3B8]">
+                          <span>+мс:</span>
+                          <input
+                            type="number"
+                            min={20}
+                            max={2000}
+                            step={10}
+                            aria-label="Порог скачка в миллисекундах"
+                            value={probeCfg.spikeDeltaMs || 80}
+                            onChange={(e) =>
+                              setProbeCfg({
+                                ...probeCfg,
+                                spikeDeltaMs: Math.max(20, Math.min(2000, Number(e.target.value) || 80)),
+                              })
+                            }
+                            className="w-16 px-2 py-1 rounded bg-[#0A0A0A] border border-[#262626] font-mono text-[11px] text-[#EDEDED] focus:outline-none focus:border-[#00FFFF]"
+                          />
+                        </label>
+                        <label className="flex items-center gap-1.5 text-[10px] text-[#94A3B8]">
+                          <span>Множитель x:</span>
+                          <input
+                            type="number"
+                            min={1.2}
+                            max={10}
+                            step={0.1}
+                            aria-label="Множитель скачка относительно базового пинга"
+                            value={probeCfg.spikeRatio || 2.0}
+                            onChange={(e) =>
+                              setProbeCfg({
+                                ...probeCfg,
+                                spikeRatio: Math.max(1.2, Math.min(10, Number(e.target.value) || 2.0)),
+                              })
+                            }
+                            className="w-16 px-2 py-1 rounded bg-[#0A0A0A] border border-[#262626] font-mono text-[11px] text-[#EDEDED] focus:outline-none focus:border-[#00FFFF]"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="px-4 py-3 space-y-2">

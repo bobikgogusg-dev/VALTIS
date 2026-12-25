@@ -1,4 +1,4 @@
-# VALTIS v1.2.0 Ping & Availability Engine (8 Modes + Configurable Order)
+# VALTIS v1.2.1 Ping & Availability Engine (8 Modes + Spike Recheck + Configurable Order)
 
 ## 1. Честная проверка без обмана: почему не TCP по умолчанию
 
@@ -30,23 +30,34 @@
 3. `fastest_first`: сначала локации с лучшей последней известной задержкой.
 4. `interleaved`: чередование разных IP-хостов для максимального параллельного распределения нагрузки.
 
-## 4. Оптимизация скорости XHTTP (Shared Batch Xray Prober)
+## 4. Детектор скачков пинга и автоперепроверка (`backend/probe/spike.go`)
+
+При резком росте задержки относительно прошлого базового пинга локации (по умолчанию `>= +80 мс` или рост `>= x2.0` при разнице `>= 25 мс`) или при резком разбросе проб (`jitter`) срабатывает настраиваемый обработчик в **Настройки -> Пинг и пробы**:
+
+1. `recheck` (**По умолчанию, рекомендуется**): автоматически делает 1 быструю перепроверку по тому же уже открытому туннелю. Если скачок был разовым (например, переключение LTE-вышки), показывает стабильный пинг с мягкой пометкой `перепров.` и кнопкой `(i)`; если задержка осталась высокой, ставит оранжевый бейдж скачка (`+XXms`).
+2. `mark_only`: сразу помечает скачок бейджем и кнопкой `(i)` без дополнительных сетевых запросов.
+3. `off`: полностью отключает пометку и перепроверку скачков.
+
+Пороги (`+мс` и множитель `x`) настраиваются пресетами (`+50ms/x1.6`, `+80ms/x2.0`, `+150ms/x3.0`) или вручную и сохраняются в DPAPI. В режиме `availability_only` детектор скачков намеренно не срабатывает.
+
+## 5. Оптимизация скорости XHTTP (Shared Batch Xray Prober)
 
 В `v1.2.0` добавлен `backend/core/xray_batch_probe.go`:
 - До **16 уникальных XHTTP-профилей** объединяются в **один** локальный процесс `xray.exe` с 16 аутентифицированными loopback SOCKS5-инбаундами и индивидуальным `routing.rules`.
 - Если в пачке есть битый URI, он изолируется и уходит на поштучный fallback, не ломая остальные узлы.
 - После завершения батча вызывается `debug.FreeOSMemory()`, чтобы освободить временную память Windows.
 
-## 5. Full Probe, Speed Test и отмена
+## 6. Full Probe, Speed Test и отмена
 
 - **Full Probe (клик по пингу локации):** потоковая 4-слойная диагностика (`TCP -> TLS -> Protocol -> опциональный ICMP`) со стримингом `probe:partial`.
 - **Speed Test:** запускается строго вручную по кнопке в модальном окне, скачивает 100 КБ сквозь протокол и показывает Mbps.
 - **Мгновенная отмена (`Cancel`):** отменяет все текущие пробы через `context.CancelFunc`, отменённые узлы получают статус `unknown`.
 
-## 6. Wails v3 API (`CoreService`)
+## 7. Wails v3 API (`CoreService`)
 
 - `GetPingModeCatalog() []probe.PingModeInfo`
 - `GetPingOrderCatalog() []probe.PingOrderInfo`
+- `GetSpikeActionCatalog() []probe.SpikeActionInfo`
 - `StartQuickPingAll(force bool) ProbeProgress`
 - `StartQuickPingWithMode(modeRaw string, force bool, runToken string) ProbeProgress`
 - `CancelQuickPing() bool`

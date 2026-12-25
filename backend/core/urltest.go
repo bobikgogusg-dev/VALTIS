@@ -62,6 +62,72 @@ type URLTestOptions struct {
 	Force            bool                 // Bypass cache when true (manual Test all / Force refresh)
 	DisableHostPace  bool                 // Disable inter-probe same-host pacing in unit tests if needed
 	LockedIPs        map[string]bool      // Profile IDs under owner hide-server-ip lock (blocks direct TCP probes/fallbacks)
+	PrevLatencies    map[string]int       // Previous positive latency per profile ID for ping spike detection
+	SpikeSettings    probe.Settings       // Spike detection & auto-recheck settings (defaults applied if zero)
+}
+
+// applySpikePolicy evaluates whether res is a latency spike relative to prevMs or intra-probe jitter,
+// and optionally executes 1 fast confirmation recheck over recheckFn when SpikeAction == recheck.
+func applySpikePolicy(
+	ctx context.Context,
+	res probe.QuickResult,
+	prevMs int,
+	opts URLTestOptions,
+	recheckFn func(rctx context.Context) (int, bool),
+) probe.QuickResult {
+	if res.AvailabilityOnly || res.LatencyMs <= 0 || (res.Status != probe.QuickStatusOK && res.Status != probe.QuickStatusDegraded) {
+		return res
+	}
+	cfg := opts.SpikeSettings
+	if cfg.SpikeAction == "" {
+		cfg = probe.DefaultSettings()
+	}
+	cfg.Normalize()
+	if cfg.SpikeAction == probe.SpikeActionOff {
+		return res
+	}
+	det := probe.DetectPingSpike(prevMs, res.LatencyMs, res.RawProbes, res.JitterMs, cfg)
+	if !det.Detected {
+		return res
+	}
+	res.SpikeDetected = true
+	res.SpikePrevMs = det.BaselineMs
+	res.SpikePeakMs = det.PeakMs
+	res.SpikeDeltaMs = det.DeltaMs
+	res.SpikeReason = det.Reason
+
+	if cfg.SpikeAction == probe.SpikeActionRecheck && recheckFn != nil && ctx.Err() == nil {
+		recheckTimeout := opts.Timeout
+		if recheckTimeout <= 0 || recheckTimeout > 2500*time.Millisecond {
+			recheckTimeout = 2500 * time.Millisecond
+		}
+		rctx, cancel := context.WithTimeout(ctx, recheckTimeout)
+		recheckMs, ok := recheckFn(rctx)
+		cancel()
+		if ctx.Err() != nil {
+			return res
+		}
+		out := probe.EvaluateSpikeRecheck(det, res.LatencyMs, recheckMs, ok, cfg)
+		res.SpikeRechecked = true
+		res.SpikeRecovered = out.Recovered
+		res.SpikePeakMs = out.PeakMs
+		res.SpikeDeltaMs = out.DeltaMs
+		res.SpikeReason = out.Reason
+		if out.FinalMs > 0 {
+			res.LatencyMs = out.FinalMs
+			res.Slow = res.LatencyMs >= probe.SlowLatencyThresholdMs
+			if res.LatencyMs > probe.DegradedLatencyMs {
+				res.Status = probe.QuickStatusDegraded
+			} else {
+				res.Status = probe.QuickStatusOK
+			}
+			if ok && recheckMs > 0 {
+				res.RawProbes = append(append([]int(nil), res.RawProbes...), recheckMs)
+				res.JitterMs = probe.StdevInt(res.RawProbes)
+			}
+		}
+	}
+	return res
 }
 
 type xrayRouteGroup struct {
@@ -624,6 +690,13 @@ func RunRealProxyURLTestBatchWithOpts(
 			res.QuickMode = string(mode)
 			res.EndpointKey = epKey
 			res.AvailabilityOnly = mode == probe.QuickModeAvailability
+			res = applySpikePolicy(ctx, res, opts.PrevLatencies[prof.ID], opts, func(rctx context.Context) (int, bool) {
+				lr := probe.RunProtocolHandshake(rctx, profileToProbeTarget(prof, opts.Registry), opts.Timeout, opts.Seed)
+				if lr.Success && lr.LatencyMs > 0 {
+					return lr.LatencyMs, true
+				}
+				return -1, false
+			})
 			if opts.Cache != nil && res.Status != probe.QuickStatusUnknown {
 				opts.Cache.Set(prof.ID, res)
 			}
@@ -661,6 +734,18 @@ func RunRealProxyURLTestBatchWithOpts(
 				cp.LocationID = sib.ID
 				cp.Name = sib.Name
 				cp.Protocol = sib.Protocol
+				cp.SpikeDetected = false
+				cp.SpikeRechecked = false
+				cp.SpikeRecovered = false
+				cp.SpikePrevMs = 0
+				cp.SpikePeakMs = 0
+				cp.SpikeDeltaMs = 0
+				cp.SpikeReason = ""
+				var reuseRecheck func(context.Context) (int, bool)
+				if res.SpikeRechecked && res.LatencyMs > 0 {
+					reuseRecheck = func(context.Context) (int, bool) { return res.LatencyMs, true }
+				}
+				cp = applySpikePolicy(ctx, cp, opts.PrevLatencies[sib.ID], opts, reuseRecheck)
 				if opts.Cache != nil && cp.Status != probe.QuickStatusUnknown {
 					opts.Cache.Set(sib.ID, cp)
 				}
@@ -752,6 +837,20 @@ func runDirectLightModeBatch(
 							CacheSource:   probe.CacheSourceLive,
 							Timestamp:     time.Now(),
 						}
+						res = applySpikePolicy(ctx, res, opts.PrevLatencies[p.ID], opts, func(rctx context.Context) (int, bool) {
+							rt0 := time.Now()
+							rd := net.Dialer{Timeout: opts.Timeout}
+							rc, rerr := rd.DialContext(rctx, "tcp", net.JoinHostPort(p.Address, fmt.Sprintf("%d", p.Port)))
+							if rerr != nil {
+								return -1, false
+							}
+							_ = rc.Close()
+							rms := int(time.Since(rt0).Milliseconds())
+							if rms < 1 {
+								rms = 1
+							}
+							return rms, true
+						})
 						if opts.Cache != nil {
 							opts.Cache.Set(p.ID, res)
 						}
@@ -798,6 +897,7 @@ func runDirectLightModeBatch(
 						Method:        probe.LayerTLS,
 						MethodLabel:   label,
 						EndpointLabel: "handshake",
+						EndpointKey:   quickCacheEndpointKey(mode, opts.CustomPingURL, opts.ProviderEndpoint),
 						QuickMode:     string(mode),
 						TUNActive:     tunActive,
 						LatencyMs:     ms,
@@ -807,6 +907,13 @@ func runDirectLightModeBatch(
 						CacheSource:   probe.CacheSourceLive,
 						Timestamp:     time.Now(),
 					}
+					res = applySpikePolicy(ctx, res, opts.PrevLatencies[p.ID], opts, func(rctx context.Context) (int, bool) {
+						rlr := probe.RunProtocolHandshake(rctx, spec, opts.Timeout, opts.Seed)
+						if rlr.Success && rlr.LatencyMs > 0 {
+							return rlr.LatencyMs, true
+						}
+						return -1, false
+					})
 					if opts.Cache != nil {
 						opts.Cache.Set(p.ID, res)
 					}
@@ -1078,7 +1185,19 @@ func runSingBoxURLTestGroup(
 			cp.LocationID = sib.ID
 			cp.Name = sib.Name
 			cp.Protocol = sib.Protocol
-			cp.MethodLabel = urlTestMethodLabel(sib.Protocol, opts.ProviderEndpoint)
+			cp.MethodLabel = modeMethodLabel(opts.QuickMode, sib.Protocol, opts.ProviderEndpoint)
+			cp.SpikeDetected = false
+			cp.SpikeRechecked = false
+			cp.SpikeRecovered = false
+			cp.SpikePrevMs = 0
+			cp.SpikePeakMs = 0
+			cp.SpikeDeltaMs = 0
+			cp.SpikeReason = ""
+			var reuseRecheck func(context.Context) (int, bool)
+			if res.SpikeRechecked && res.LatencyMs > 0 {
+				reuseRecheck = func(context.Context) (int, bool) { return res.LatencyMs, true }
+			}
+			cp = applySpikePolicy(ctx, cp, opts.PrevLatencies[sib.ID], opts, reuseRecheck)
 			if opts.Cache != nil && cp.Status != probe.QuickStatusUnknown {
 				opts.Cache.Set(sib.ID, cp)
 			}
@@ -1323,7 +1442,7 @@ func runOneOutboundURLTest(
 			if mode != probe.QuickModeAvailability && out.LatencyMs > probe.DegradedLatencyMs {
 				st = probe.QuickStatusDegraded
 			}
-			return probe.QuickResult{
+			res := probe.QuickResult{
 				LocationID:       p.ID,
 				Name:             p.Name,
 				Protocol:         p.Protocol,
@@ -1345,6 +1464,13 @@ func runOneOutboundURLTest(
 				CacheSource:      probe.CacheSourceLive,
 				Timestamp:        time.Now(),
 			}
+			return applySpikePolicy(ctx, res, opts.PrevLatencies[p.ID], opts, func(rctx context.Context) (int, bool) {
+				rout, rerr := runHTTPProbeOverDialer(rctx, dialFn, mode, opts.CustomPingURL, providerEP, opts.Timeout)
+				if rerr == nil && rout.LatencyMs > 0 {
+					return rout.LatencyMs, true
+				}
+				return -1, false
+			})
 		}
 		if ctx.Err() != nil {
 			return makeURLTestCancelledResult(p, label)
@@ -1514,7 +1640,7 @@ func runOneOutboundURLTest(
 	probe.LogDebug("[quick] loc=%s final median=%dms jitter=%dms endpoint=%s outbound=%s cache=live source=url",
 		p.Name, med, jit, winningEP.label, tag)
 
-	return probe.QuickResult{
+	res := probe.QuickResult{
 		LocationID:    p.ID,
 		Name:          p.Name,
 		Protocol:      p.Protocol,
@@ -1535,6 +1661,17 @@ func runOneOutboundURLTest(
 		CacheSource:   probe.CacheSourceLive,
 		Timestamp:     time.Now(),
 	}
+	return applySpikePolicy(ctx, res, opts.PrevLatencies[p.ID], opts, func(rctx context.Context) (int, bool) {
+		delay, rerr := urltest.URLTest(rctx, winningEP.url, ob)
+		if rerr != nil {
+			return -1, false
+		}
+		rms := int(delay)
+		if rms < 1 {
+			rms = 1
+		}
+		return rms, true
+	})
 }
 
 func makeURLTestErrorResult(p Profile, label, code string) probe.QuickResult {

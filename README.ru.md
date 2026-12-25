@@ -100,7 +100,7 @@ Open-source VPN-клиент для Windows на базе **Wails v3 + Go + Reac
 
 - **Оболочка и мост:** Wails v3 (`github.com/wailsapp/wails/v3 v3.1.0`) с автогенерацией TypeScript-биндингов (`frontend/wailsjs/`).
 - **Ядро и бэкенд:** Go 1.23+ + встроенный `sing-box 1.14` (`with_gvisor`, `sing-anytls`, CustomOutbound `VALTIS-Aegis`) + встроенный сайдкар `Xray-core` + Windows-служба Wintun TUN + WFP Kill Switch.
-- **Аудит оптимизации ядра и 8 режимов пинга:** [docs/CORE_OPTIMIZATION_AUDIT.md](docs/CORE_OPTIMIZATION_AUDIT.md), [docs/PROBE.md](docs/PROBE.md) и шаблон своего бесплатного [Cloudflare Worker для пинга](server/cloudflare-worker-ping/README.md).
+- **Аудит оптимизации ядра, 8 режимов пинга и скачки пинга:** [docs/CORE_OPTIMIZATION_AUDIT.md](docs/CORE_OPTIMIZATION_AUDIT.md), [docs/PROBE.md](docs/PROBE.md) (детектор скачков и автоперепроверка) и шаблон своего бесплатного [Cloudflare Worker для пинга](server/cloudflare-worker-ping/README.md).
 - **Интерфейс:** React 18 + TypeScript + Vite 8 (код-сплиттинг + пауза опросов в трее) + Tailwind CSS + Zustand.
 
 ## Сборка и проверка целостности (Windows)
@@ -110,7 +110,7 @@ Open-source VPN-клиент для Windows на базе **Wails v3 + Go + Reac
 powershell -ExecutionPolicy Bypass -File .\scripts\build_all.ps1 -Arch amd64
 
 # Проверка хеша перед запуском
-Get-FileHash .\VALTIS-1.2.0-x64.msi -Algorithm SHA256
+Get-FileHash .\VALTIS-1.2.1-x64.msi -Algorithm SHA256
 ```
 
 ## Лицензия

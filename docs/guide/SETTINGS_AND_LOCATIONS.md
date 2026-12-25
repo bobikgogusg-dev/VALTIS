@@ -28,7 +28,7 @@
   6. `Availability Only` (1-click **Availability** button: fast `1.8s` alive/dead check showing `Available (OK)` / `Unavailable`)
   7. `Protocol / TLS Handshake`
   8. `TCP Only` (explicitly marked as potentially misleading when DPI resets TLS)
-- **Configurable Order & `(i)` Guides:** Choose `top_down` (default), `bottom_up`, `fastest_first`, or `interleaved`. Every mode has an inline `(i)` button explaining what it checks, pros, cons, and endpoint.
+- **Configurable Order, Spike Auto-Recheck & `(i)` Guides:** Choose `top_down` (default), `bottom_up`, `fastest_first`, or `interleaved`. Sudden ping spikes are automatically detected against each location's previous baseline and jitter; configure `Recheck & Mark` (default), `Mark Only`, or `Off` plus custom `+ms` / multiplier thresholds (`+80ms / x2.0` default), with inline `(i)` explanations on spiked rows.
 - **Full Probe (click latency badge):** Streams TCP -> TLS -> Protocol -> optional ICMP layers, plus a manual **Speed Test** button.
 - **Per-Location Customization (Right-Click):** Rename, custom SVG flag/icon/image, card dividers/badges/fonts, tags, groups, drag-and-drop ordering, Raw JSON editor, and 7-day deleted archive restore.
 
@@ -45,6 +45,6 @@
 - **DNS:** DoH presets (Cloudflare, Google, Quad9, Custom), FakeDNS, split RU DNS, ad + spyware DNS sinkhole, and `ipv4_only` strategy.
 - **Connections:** Live flow table by process/domain, per-connection kill, and 1-click add-to-routing-rules.
 - **Automation:** Auto-Select, Auto-Switch on degradation, OS startup auto-connect (`HKCU Run`), **Background Subscription Auto-Refresh** (runs with +/-2h jitter even while VPN is connected without dropping the tunnel), and Auto-Protocol (Wi-Fi/LTE/5G).
-- **Ping & Probe / Packets / Customization:** All 8 ping modes (Top-5 honest + Availability-Only + Handshake + TCP) with `(i)` guides, execution order (`top_down` default), custom Cloudflare Worker URL, Full Probe layers, MTU (auto-clamped `<= 1360` on LTE/5G), padding budget (`<= 15%`), uTLS fingerprint, SNI donor pool, and card styling.
+- **Ping & Probe / Packets / Customization:** All 8 ping modes (Top-5 honest + Availability-Only + Handshake + TCP) with `(i)` guides, execution order (`top_down` default), ping spike handling (`recheck` / `mark_only` / `off`) & thresholds, custom Cloudflare Worker URL, Full Probe layers, MTU (auto-clamped `<= 1360` on LTE/5G), padding budget (`<= 15%`), uTLS fingerprint, SNI donor pool, and card styling.
 - **Statistics / Core Logs / Notifications / Shortcuts / Provider:** Charts, sanitized log export, toast & OS notifications, hotkeys (`Ctrl+K`, `Ctrl+,`, `Ctrl+Shift+C`, `Ctrl+R`, `Ctrl+Q`), and signed Provider Mode.
 - **System:** **Animations ON/OFF**, **Default IP Hiding**, **Mandatory HWID Binding** (always enabled, cannot be disabled, `(i)` info button), **Client Identity / User-Agent Spoofing** (VALTIS, Happ, Hiddify Next, v2rayN, Clash Meta, sing-box, or custom name), **Window Width & Height Customization** (presets + exact inputs + edge dragging), Close-to-Tray, Proxy Guard, Battery Mode, RU/EN language, `.valtis-backup` / WebDAV sync, Ed25519 signed updates, and opt-in scrubbed crash reporting.

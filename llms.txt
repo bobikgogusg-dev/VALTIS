@@ -1,4 +1,4 @@
-# VALTIS 1.1 (v1.2.0)
+# VALTIS 1.1 (v1.2.1)
 
 > Open-source Windows desktop VPN client (Wails v3 + Go + React/TypeScript) with embedded sing-box 1.14, bundled Xray-core sidecar (with shared multi-inbound batch prober), LocalSystem Wintun TUN + WFP Kill Switch Windows Service, deterministic smart routing, 8-mode honest Ping & Availability engine (Cloudflare 204 default + top-down order + custom Cloudflare Worker), and the unified 5-gear wave-adaptive VALTIS-Aegis protocol (XHTTP + REALITY + ML-KEM-768 + Vision + AnyTLS + CDN + RU-Bridge).
 
@@ -36,7 +36,7 @@
 - `backend/core/fetch.go`: Subscription fetcher (HTTPS-only, mandatory `x-hwid`, UA spoof presets, active-tunnel proxy fallback, `hide-server-ip` policy, unlimited multiline description)
 - `backend/core/sub_background.go`: Jittered background subscription refresher (safe while VPN connected, zero connection drop)
 - `backend/core/traffic_counters.go`: Persistent DPAPI cumulative traffic totals + up to 3 user-named custom counters
-- `backend/core/urltest.go` + `backend/core/xray_batch_probe.go` + `backend/probe/ping_modes.go`: 8-mode Ping & Availability engine (Top-5 honest Cloudflare/gstatic/dual/Worker + Availability-Only + Handshake + TCP), shared 16-node Xray batch sidecar, configurable execution order (`top_down` default), route deduplication, and `debug.FreeOSMemory()` release
+- `backend/core/urltest.go` + `backend/core/xray_batch_probe.go` + `backend/probe/ping_modes.go` + `backend/probe/spike.go`: 8-mode Ping & Availability engine (Top-5 honest Cloudflare/gstatic/dual/Worker + Availability-Only + Handshake + TCP), shared 16-node Xray batch sidecar, configurable execution order (`top_down` default), ping spike detection & auto-recheck (`recheck`/`mark_only`/`off`), route deduplication, and `debug.FreeOSMemory()` release
 - `backend/protocols/aegis/`: Unified 5-gear protocol implementation (`config.go`, `outbound.go`, `interop.go`, `features.go`, `shaper.go`, `wave.go`)
 - `backend/platform/windows/`: SCM service (`scm_windows.go`), Named Pipe IPC (`ipc_windows.go`), Wintun TUN host (`tun_host.go`), WFP Kill Switch (`wfp_windows.go`), DPI display clamp (`display_windows.go`)
 

@@ -124,6 +124,11 @@ func (s *CoreService) GetPingOrderCatalog() []probe.PingOrderInfo {
 	return probe.PingOrderCatalog()
 }
 
+// GetSpikeActionCatalog returns all selectable ping spike handling policies with (i) explanations.
+func (s *CoreService) GetSpikeActionCatalog() []probe.SpikeActionInfo {
+	return probe.SpikeActionCatalog()
+}
+
 // GetProbeSettings returns active probe configuration.
 func (s *CoreService) GetProbeSettings() probe.Settings {
 	s.ensureProbeEngine()
@@ -154,7 +159,10 @@ func (s *CoreService) UpdateProbeSettings(cfg probe.Settings) probe.Settings {
 	if prev.QuickPingMode != updated.QuickPingMode ||
 		prev.CustomPingURL != updated.CustomPingURL ||
 		prev.ProviderEndpoint != updated.ProviderEndpoint ||
-		prev.PingOrder != updated.PingOrder {
+		prev.PingOrder != updated.PingOrder ||
+		prev.SpikeAction != updated.SpikeAction ||
+		prev.SpikeDeltaMs != updated.SpikeDeltaMs ||
+		prev.SpikeRatio != updated.SpikeRatio {
 		s.urlTestCache.Clear()
 		s.quickPinger.InvalidateAll()
 		s.probeOrch.InvalidateAll()
@@ -223,6 +231,22 @@ func (s *CoreService) StartQuickPingWithMode(modeRaw string, force bool, runToke
 	for _, p := range profs {
 		if p.SubID != "" && lockedSubIDs[p.SubID] {
 			lockedIPs[p.ID] = true
+		}
+	}
+	// Only reuse recent (<=30m) live baselines produced by the EXACT same QuickPingMode
+	// so switching modes (e.g. TCP 25ms -> CF Trace 140ms) never causes false ping spikes.
+	prevLatencies := make(map[string]int, len(profs))
+	if s.probeOrch != nil {
+		nowBaseline := time.Now()
+		for id, pr := range s.probeOrch.AllResults() {
+			if pr.LatencyMs > 0 &&
+				!pr.AvailabilityOnly &&
+				pr.QuickMode == string(mode) &&
+				pr.CacheSource != probe.CacheSourceBench &&
+				(pr.QuickStatus == probe.QuickStatusOK || pr.QuickStatus == probe.QuickStatusDegraded) &&
+				!pr.Timestamp.IsZero() && nowBaseline.Sub(pr.Timestamp) <= 30*time.Minute {
+				prevLatencies[id] = pr.LatencyMs
+			}
 		}
 	}
 	reg := s.protoRegistry
@@ -352,6 +376,8 @@ func (s *CoreService) StartQuickPingWithMode(modeRaw string, force bool, runToke
 				Cache:            s.urlTestCache,
 				Force:            force,
 				LockedIPs:        lockedIPs,
+				PrevLatencies:    prevLatencies,
+				SpikeSettings:    pSettings,
 			}, handleResult)
 		}
 		// 2. TCP fallback for loopback/local test entries

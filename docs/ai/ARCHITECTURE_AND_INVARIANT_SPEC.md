@@ -1,7 +1,7 @@
 # VALTIS Architecture & Invariant Specification (AI Agent Reference)
 
 > Target audience: AI coding agents, security auditors, and automated maintainers.
-> Version: `1.2.0` | Platform scope: Windows Desktop (`amd64`, `arm64`, `386`). **iOS is excluded.**
+> Version: `1.2.1` | Platform scope: Windows Desktop (`amd64`, `arm64`, `386`). **iOS is excluded.**
 
 ## 1. Authoritative Architecture & Process Topology
 
@@ -64,7 +64,8 @@
   - Fast `availability_only` (1-probe `1.8s` timeout -> `Доступна (OK)` / `Недоступна`).
   - Light modes: `protocol_handshake` (direct TLS/Aegis handshake) and `tcp_only` (explicitly marked `honest: false`).
 - Strict `2xx` HTTP validation with zero redirects (`CheckRedirect: http.ErrUseLastResponse`) to prevent captive-portal / DPI block-page false positives.
-- Configurable execution order (`PingOrder`): `top_down` (default, follows exact user list order), `bottom_up`, `fastest_first`, `interleaved`.
+- Configurable execution order (`PingOrder`): `top_down` (default, follows exact user list order with 450ms HOL guard), `bottom_up`, `fastest_first`, `interleaved`.
+- **Ping Spike Detection & Auto-Recheck (`backend/probe/spike.go`, `applySpikePolicy`):** compares live measurements against each location's previous baseline and intra-probe jitter (`SpikeAction`: `recheck` default / `mark_only` / `off`, thresholds `SpikeDeltaMs` default `80` / `SpikeRatio` default `2.0`, persisted in DPAPI). Rechecks run 1 bounded confirmation probe over the already-open tunnel; skipped in `availability_only`.
 - **Shared Batch Xray Prober (`sharedXrayBatch`):** launches ONE multi-inbound authenticated `xray.exe` per 16 unique XHTTP profiles with per-inbound routing and individual fallback on malformed URIs (5-10x faster, ~10x less RAM).
 - Calls `defer debug.FreeOSMemory()` upon batch completion.
 

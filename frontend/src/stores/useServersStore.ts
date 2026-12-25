@@ -66,6 +66,13 @@ interface ProbePartialPayload {
     quickMode?: string
     availabilityOnly?: boolean
     cloudflareColo?: string
+    spikeDetected?: boolean
+    spikeRechecked?: boolean
+    spikeRecovered?: boolean
+    spikePrevMs?: number
+    spikePeakMs?: number
+    spikeDeltaMs?: number
+    spikeReason?: string
     outboundUsed?: string
     tunActive?: boolean
     tcpFallbackOk?: boolean
@@ -293,6 +300,13 @@ export const useServersStore = create<ServersStore>((set, get) => ({
                 fromCache: Boolean(qr.fromCache),
                 hostKind: qr.hostKind || prev.hostKind,
                 suspicious: Boolean(qr.suspicious),
+                spikeDetected: Boolean(qr.spikeDetected),
+                spikeRechecked: Boolean(qr.spikeRechecked),
+                spikeRecovered: Boolean(qr.spikeRecovered),
+                spikePrevMs: qr.spikePrevMs || 0,
+                spikePeakMs: qr.spikePeakMs || 0,
+                spikeDeltaMs: qr.spikeDeltaMs || 0,
+                spikeReason: qr.spikeReason || '',
                 cacheSource: qr.cacheSource || CacheSource.CacheSourceLive,
                 timestampUnixMs: Date.now(),
                 latencyMs: isAlive && prev.latencyLayer === LayerName.LayerTCP ? latencyVal : prev.latencyMs,
@@ -348,6 +362,13 @@ export const useServersStore = create<ServersStore>((set, get) => ({
                 quickMode: qr.quickMode || '',
                 availabilityOnly: Boolean(qr.availabilityOnly),
                 cloudflareColo: qr.cloudflareColo || '',
+                spikeDetected: Boolean(qr.spikeDetected),
+                spikeRechecked: Boolean(qr.spikeRechecked),
+                spikeRecovered: Boolean(qr.spikeRecovered),
+                spikePrevMs: qr.spikePrevMs || 0,
+                spikePeakMs: qr.spikePeakMs || 0,
+                spikeDeltaMs: qr.spikeDeltaMs || 0,
+                spikeReason: qr.spikeReason || '',
                 outboundUsed: qr.outboundUsed || '',
                 tunActive: Boolean(qr.tunActive),
                 tcpFallbackOk: tcpFallback,

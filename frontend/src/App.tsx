@@ -469,7 +469,7 @@ function AppShell() {
       {/* V4.9 24px Persistent Status Bar */}
       <StatusBar
         brandLabel={displayBrandName}
-        version="1.2.0"
+        version="1.2.1"
         tunnelMode={tunnelModeUpper}
         tunnelPort={tunnelPortText}
         state={status?.state || 'IDLE'}

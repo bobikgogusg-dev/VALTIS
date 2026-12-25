@@ -141,6 +141,9 @@ type Settings struct {
 	QuickPingMode    QuickPingMode `json:"quickPingMode"`    // cloudflare_204 (default) | cloudflare_trace | gstatic_204 | dual_real | custom_cloudflare | availability_only | protocol_handshake | tcp_only
 	PingOrder        PingOrder     `json:"pingOrder"`        // top_down (default) | bottom_up | fastest_first | interleaved
 	CustomPingURL    string        `json:"customPingUrl"`    // optional user Cloudflare Worker / custom 204 URL
+	SpikeAction      SpikeAction   `json:"spikeAction"`      // recheck (default) | mark_only | off
+	SpikeDeltaMs     int           `json:"spikeDeltaMs"`     // absolute jump threshold in ms (default 80)
+	SpikeRatio       float64       `json:"spikeRatio"`       // relative jump multiplier vs baseline (default 2.0)
 	Seed             int64         `json:"seed"`             // deterministic PRNG seed
 }
 
@@ -159,6 +162,9 @@ func DefaultSettings() Settings {
 		CacheTTLSec:     DefaultCacheTTLS,
 		QuickPingMode:   QuickModeCloudflare204,
 		PingOrder:       PingOrderTopDown,
+		SpikeAction:     SpikeActionRecheck,
+		SpikeDeltaMs:    DefaultSpikeDeltaMs,
+		SpikeRatio:      DefaultSpikeRatio,
 		Seed:            42,
 	}
 }
@@ -213,6 +219,21 @@ func (s *Settings) Normalize() {
 		s.CustomPingURL = cleanCustom
 	} else {
 		s.CustomPingURL = ""
+	}
+	s.SpikeAction = NormalizeSpikeAction(string(s.SpikeAction))
+	if s.SpikeDeltaMs <= 0 {
+		s.SpikeDeltaMs = DefaultSpikeDeltaMs
+	} else if s.SpikeDeltaMs < MinSpikeDeltaMs {
+		s.SpikeDeltaMs = MinSpikeDeltaMs
+	} else if s.SpikeDeltaMs > MaxSpikeDeltaMs {
+		s.SpikeDeltaMs = MaxSpikeDeltaMs
+	}
+	if s.SpikeRatio <= 0 {
+		s.SpikeRatio = DefaultSpikeRatio
+	} else if s.SpikeRatio < MinSpikeRatio {
+		s.SpikeRatio = MinSpikeRatio
+	} else if s.SpikeRatio > MaxSpikeRatio {
+		s.SpikeRatio = MaxSpikeRatio
 	}
 }
 

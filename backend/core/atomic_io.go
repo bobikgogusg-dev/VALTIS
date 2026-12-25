@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"time"
 )
 
 // WriteFileAtomic writes data to a unique temporary file in the target directory,
@@ -43,11 +44,18 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 		return err
 	}
 	_ = os.Chmod(tmpPath, perm)
-	if err := os.Rename(tmpPath, path); err != nil {
-		return err
+	var renameErr error
+	for attempt := 0; attempt < 4; attempt++ {
+		if renameErr = os.Rename(tmpPath, path); renameErr == nil {
+			cleanup = false
+			return nil
+		}
+		if runtime.GOOS != "windows" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
 	}
-	cleanup = false
-	return nil
+	return renameErr
 }
 
 const (

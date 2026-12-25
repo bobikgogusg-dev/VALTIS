@@ -385,6 +385,41 @@ export class ProbeResult {
     "cloudflareColo"?: string;
 
     /**
+     * True when a sudden ping spike was detected
+     */
+    "spikeDetected"?: boolean;
+
+    /**
+     * True when auto-recheck verified the spike
+     */
+    "spikeRechecked"?: boolean;
+
+    /**
+     * True when auto-recheck confirmed the spike was transient
+     */
+    "spikeRecovered"?: boolean;
+
+    /**
+     * Previous baseline latency before jump
+     */
+    "spikePrevMs"?: number;
+
+    /**
+     * Peak latency during spike
+     */
+    "spikePeakMs"?: number;
+
+    /**
+     * Positive spike jump in ms
+     */
+    "spikeDeltaMs"?: number;
+
+    /**
+     * Human-readable spike/recheck detail
+     */
+    "spikeReason"?: string;
+
+    /**
      * Outbound tag exercised during probe (never "direct")
      */
     "outboundUsed"?: string;
@@ -499,7 +534,7 @@ export class ProbeResult {
     static createFrom($$source: any = {}): ProbeResult {
         const $$createField6_0 = $$createType2;
         const $$createField10_0 = $$createType0;
-        const $$createField36_0 = $$createType4;
+        const $$createField43_0 = $$createType4;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("layers" in $$parsedSource) {
             $$parsedSource["layers"] = $$createField6_0($$parsedSource["layers"]);
@@ -508,7 +543,7 @@ export class ProbeResult {
             $$parsedSource["rawProbes"] = $$createField10_0($$parsedSource["rawProbes"]);
         }
         if ("history" in $$parsedSource) {
-            $$parsedSource["history"] = $$createField36_0($$parsedSource["history"]);
+            $$parsedSource["history"] = $$createField43_0($$parsedSource["history"]);
         }
         return new ProbeResult($$parsedSource as Partial<ProbeResult>);
     }
@@ -615,6 +650,21 @@ export class Settings {
     "customPingUrl": string;
 
     /**
+     * recheck (default) | mark_only | off
+     */
+    "spikeAction": SpikeAction;
+
+    /**
+     * absolute jump threshold in ms (default 80)
+     */
+    "spikeDeltaMs": number;
+
+    /**
+     * relative jump multiplier vs baseline (default 2.0)
+     */
+    "spikeRatio": number;
+
+    /**
      * deterministic PRNG seed
      */
     "seed": number;
@@ -657,6 +707,15 @@ export class Settings {
         if (!("customPingUrl" in $$source)) {
             this["customPingUrl"] = "";
         }
+        if (!("spikeAction" in $$source)) {
+            this["spikeAction"] = SpikeAction.$zero;
+        }
+        if (!("spikeDeltaMs" in $$source)) {
+            this["spikeDeltaMs"] = 0;
+        }
+        if (!("spikeRatio" in $$source)) {
+            this["spikeRatio"] = 0;
+        }
         if (!("seed" in $$source)) {
             this["seed"] = 0;
         }
@@ -670,6 +729,71 @@ export class Settings {
     static createFrom($$source: any = {}): Settings {
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         return new Settings($$parsedSource as Partial<Settings>);
+    }
+}
+
+/**
+ * SpikeAction controls how VALTIS reacts when a sudden latency spike is detected.
+ */
+export enum SpikeAction {
+    /**
+     * The Go zero value for the underlying type of the enum.
+     */
+    $zero = "",
+
+    /**
+     * Default: run 1 quick confirmation probe and mark result
+     */
+    SpikeActionRecheck = "recheck",
+
+    /**
+     * Mark spike immediately without extra traffic
+     */
+    SpikeActionMark = "mark_only",
+
+    /**
+     * Ignore latency spikes
+     */
+    SpikeActionOff = "off",
+};
+
+/**
+ * SpikeActionInfo describes a ping spike handling mode for Settings and (i) info dialogs.
+ */
+export class SpikeActionInfo {
+    "id": SpikeAction;
+    "name": string;
+    "recommended": boolean;
+    "summary": string;
+    "details": string;
+
+    /** Creates a new SpikeActionInfo instance. */
+    constructor($$source: Partial<SpikeActionInfo> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = SpikeAction.$zero;
+        }
+        if (!("name" in $$source)) {
+            this["name"] = "";
+        }
+        if (!("recommended" in $$source)) {
+            this["recommended"] = false;
+        }
+        if (!("summary" in $$source)) {
+            this["summary"] = "";
+        }
+        if (!("details" in $$source)) {
+            this["details"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new SpikeActionInfo instance from a string or object.
+     */
+    static createFrom($$source: any = {}): SpikeActionInfo {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new SpikeActionInfo($$parsedSource as Partial<SpikeActionInfo>);
     }
 }
 
