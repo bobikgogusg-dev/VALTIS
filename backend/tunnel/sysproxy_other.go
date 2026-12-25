@@ -1,9 +1,10 @@
-//go:build !windows
+//go:build !windows && !darwin && !linux
 
 package tunnel
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 )
 
@@ -83,6 +84,12 @@ func (m *SystemProxyManager) IsApplied() (bool, string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.applied, m.appliedAddr
+}
+
+func (m *SystemProxyManager) VerifyLive(expectedAddr string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.applied && strings.EqualFold(strings.TrimSpace(m.appliedAddr), strings.TrimSpace(expectedAddr))
 }
 
 func ReadSystemProxyState() (bool, string, error) {

@@ -17,13 +17,13 @@ var ClientIdentityPresets = []ClientIdentityPreset{
 	{
 		ID:          "valtis",
 		Label:       "VALTIS (по умолчанию)",
-		UserAgent:   "Valtis/1.2.1 (sing-box; v2rayN; HiddifyNext)",
+		UserAgent:   "Valtis/1.3.0 (sing-box; v2rayN; HiddifyNext)",
 		Description: "Родной User-Agent VALTIS с совместимостью для sing-box/v2rayN/Hiddify панелей",
 	},
 	{
 		ID:          "happ",
 		Label:       "Happ",
-		UserAgent:   "Happ/2.4.0/Windows",
+		UserAgent:   "Happ/4.7.2/Windows",
 		Description: "Маскируется под Happ для панелей с выдачей Happ-специфичных подписок и заголовков",
 	},
 	{
@@ -66,7 +66,7 @@ func ResolveClientUserAgent(mode, customName string) (ua string, strict bool) {
 	case "", "valtis":
 		return ClientIdentityPresets[0].UserAgent, false
 	case "happ":
-		return "Happ/2.4.0/Windows", true
+		return "Happ/4.7.2/Windows", true
 	case "hiddify":
 		return "HiddifyNext/2.5.7 (Windows)", true
 	case "v2rayn":

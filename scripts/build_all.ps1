@@ -22,7 +22,7 @@ Set-Location $RepoRoot
 
 $tags = "production,with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,wv2runtime.browser,badlinkname"
 $testTags = "with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,badlinkname"
-$appVersion = "1.2.1"
+$appVersion = "1.3.0"
 $gitCommit = (git rev-parse --short HEAD 2>$null)
 if ([string]::IsNullOrWhiteSpace($gitCommit)) { $gitCommit = "dev" }
 $gitCommitUnix = (git show -s --format=%ct HEAD 2>$null)

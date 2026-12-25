@@ -31,7 +31,7 @@
 
 ### Request Headers Sent by VALTIS
 - `User-Agent`: resolved from `ClientSettings.ClientIdentityMode` + `CustomClientName`:
-  - `valtis` (default): `Valtis/1.2.1 (sing-box; v2rayN; HiddifyNext)` (with automatic UA fallback list on HTML decoy)
+  - `valtis` (default): `Valtis/1.3.0 (sing-box; v2rayN; HiddifyNext)` (with automatic UA fallback list on HTML decoy)
   - `happ`: `Happ/2.4.0/Windows` (strict)
   - `hiddify`: `HiddifyNext/2.5.7 (Windows)` (strict)
   - `v2rayn`: `v2rayN/7.10` (strict)
@@ -47,7 +47,8 @@
 | Header / Body Directive | Purpose | Notes |
 |---|---|---|
 | `profile-title` | Subscription display title | Supports `base64:` prefix and URL-encoding |
-| `subscription-userinfo` | `upload=..; download=..; total=..; expire=..` | Quota bar & expiry date |
+| `subscription-userinfo` | `upload=..; download=..; total=..; expire=..` | Main quota bar & expiry date |
+| `traffic-bar-title`, `x-traffic-title`, `traffic-bar-1..3`, `x-valtis-bar-1..3`, `x-lte-userinfo` | **Author-customizable quota bars (up to 3)** | Pipe syntax `Label\|Used\|Total` (e.g. `LTE\|75MB\|15GB`) or `name=LTE; upload=0; download=...; total=...`; lines like `LTE: 75 МБ / 15,0 ГБ` in description also auto-promote up to 3 visual bars (4th+ stay in description) |
 | `announce`, `profile-description`, `subscription-description`, `description`, `x-description`, `notice` | **Unlimited subscription description** | Zero character cap; supports `\n`, multiline `#description:` + continuation `# ...` lines; UI shows 3-line clamp + Expand/Collapse |
 | `hide-server-ip`, `x-hide-server-ip`, `x-valtis-hide-ip`, `profile-hide-ip`, `x-hide-ip`, `hide-ip`, `hide-settings` | **Per-subscription Owner IP Lock** | Values `1`/`true`/`yes`/`on`/`locked` set `Subscription.HideServerIP = true`. Locks IP masking & raw export for THIS subscription only while leaving unlocked subscriptions freely toggleable |
 | `hide-server-ip-reason`, `x-valtis-hide-ip-reason`, `hide-ip-reason` | Custom owner explanation text | Shown inside the honest `(i)` dialog next to the lock badge |

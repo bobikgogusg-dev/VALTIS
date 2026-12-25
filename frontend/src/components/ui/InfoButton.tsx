@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { Info, X } from 'lucide-react'
+import { X } from 'lucide-react'
 import { Tooltip } from './Tooltip'
 
 interface InfoButtonProps {
@@ -42,16 +42,15 @@ export const InfoButton: React.FC<InfoButtonProps> = ({
 
   const toneClass =
     tone === 'warn'
-      ? 'text-[#F59E0B] border-[#F59E0B]/35 bg-[#F59E0B]/10 hover:bg-[#F59E0B]/20'
+      ? 'text-[#F59E0B] border-[#F59E0B]/45 bg-[#F59E0B]/10 hover:bg-[#F59E0B]/20'
       : tone === 'accent'
-        ? 'text-[#00FFFF] border-[#00FFFF]/35 bg-[#00FFFF]/10 hover:bg-[#00FFFF]/20'
-        : 'text-[#94A3B8] border-white/15 bg-white/[0.04] hover:text-[#F8FAFC] hover:border-white/30'
+        ? 'text-[#00FFFF] border-[#00FFFF]/45 bg-[#00FFFF]/10 hover:bg-[#00FFFF]/20'
+        : 'text-[#94A3B8] border-[#475569]/60 bg-white/[0.03] hover:text-[#F8FAFC] hover:border-[#94A3B8]'
 
-  const btnDim = size === 'sm' ? 'w-5 h-5' : 'w-4 h-4'
-  const iconDim = size === 'sm' ? 'w-3 h-3' : 'w-2.5 h-2.5'
+  const dimPx = size === 'sm' ? 20 : 17
 
   return (
-    <div ref={wrapRef} className="relative inline-flex items-center">
+    <div ref={wrapRef} className="relative inline-flex items-center shrink-0">
       <Tooltip content={hint || heading} side={side}>
         <button
           type="button"
@@ -61,9 +60,20 @@ export const InfoButton: React.FC<InfoButtonProps> = ({
             e.stopPropagation()
             setOpen((v) => !v)
           }}
-          className={`inline-flex items-center justify-center rounded-full border transition-colors shrink-0 ${btnDim} ${toneClass}`}
+          style={{ width: dimPx, height: dimPx }}
+          className={`inline-flex items-center justify-center rounded-full border transition-colors shrink-0 p-0 leading-none ${toneClass}`}
         >
-          <Info className={iconDim} strokeWidth={2} />
+          {/* Single crisp pixel-aligned geometric "i" glyph (no nested circle-in-circle distortion) */}
+          <svg
+            viewBox="0 0 16 16"
+            width={dimPx - 2}
+            height={dimPx - 2}
+            aria-hidden="true"
+            className="block shrink-0"
+          >
+            <circle cx="8" cy="4.6" r="1.15" fill="currentColor" />
+            <rect x="7.1" y="7.1" width="1.8" height="4.9" rx="0.9" fill="currentColor" />
+          </svg>
         </button>
       </Tooltip>
 

@@ -2,10 +2,12 @@ package core
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -13,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	utls "github.com/metacubex/utls"
 )
 
 var (
@@ -30,27 +34,44 @@ type QuickLink struct {
 	Kind  string `json:"kind"` // "web" | "support" | "telegram" | "announce" | "renew" | "link"
 }
 
+// MaxSubscriptionQuotaBars caps visual traffic quota bars rendered per subscription (extras stay in Description).
+const MaxSubscriptionQuotaBars = 3
+
+// SubscriptionQuotaBar represents one author-configured traffic/limit progress bar
+// (e.g., Main 455 GB / unlimited, LTE 75 MB / 15.0 GB, or a custom 3rd quota bar).
+type SubscriptionQuotaBar struct {
+	ID         string `json:"id"`
+	Label      string `json:"label"`                // Author-customizable title (e.g., "Основной", "LTE", "Игровой")
+	UsedBytes  int64  `json:"usedBytes"`            // Spent traffic in bytes
+	TotalBytes int64  `json:"totalBytes"`           // Limit in bytes (0 when Unlimited=true)
+	Unlimited  bool   `json:"unlimited,omitempty"`  // True when total is 0 / unlimited (∞)
+	Kind       string `json:"kind"`                 // "main" | "lte" | "custom"
+	UsedText   string `json:"usedText,omitempty"`   // Optional author display text (e.g., "75 МБ")
+	TotalText  string `json:"totalText,omitempty"`  // Optional author display text (e.g., "15,0 ГБ" or "∞")
+}
+
 // Subscription stores remote subscription metadata (Happ / Remnawave / Marzban / Hiddify headers) and UI pin/collapse state.
 type Subscription struct {
-	ID                 string      `json:"id"`
-	Name               string      `json:"name"`
-	URL                string      `json:"url"`
-	Description        string      `json:"description,omitempty"`
-	WebPageURL         string      `json:"webPageUrl,omitempty"`
-	SupportURL         string      `json:"supportUrl,omitempty"`
-	AnnounceURL        string      `json:"announceUrl,omitempty"`
-	QuickLinks         []QuickLink `json:"quickLinks,omitempty"`
-	Upload             int64       `json:"upload"`
-	Download           int64       `json:"download"`
-	Total              int64       `json:"total"`
-	Expire             int64       `json:"expire"`
-	UpdatedAt          int64       `json:"updatedAt"`
-	ProfileCount       int         `json:"profileCount"`
-	Pinned             bool        `json:"pinned,omitempty"`
-	Collapsed          bool        `json:"collapsed,omitempty"`
-	RoutingProfile     string      `json:"routingProfile,omitempty"`
-	HideServerIP       bool        `json:"hideServerIp,omitempty"`
-	HideServerIPReason string      `json:"hideServerIpReason,omitempty"`
+	ID                 string                 `json:"id"`
+	Name               string                 `json:"name"`
+	URL                string                 `json:"url"`
+	Description        string                 `json:"description,omitempty"`
+	WebPageURL         string                 `json:"webPageUrl,omitempty"`
+	SupportURL         string                 `json:"supportUrl,omitempty"`
+	AnnounceURL        string                 `json:"announceUrl,omitempty"`
+	QuickLinks         []QuickLink            `json:"quickLinks,omitempty"`
+	QuotaBars          []SubscriptionQuotaBar `json:"quotaBars,omitempty"`
+	Upload             int64                  `json:"upload"`
+	Download           int64                  `json:"download"`
+	Total              int64                  `json:"total"`
+	Expire             int64                  `json:"expire"`
+	UpdatedAt          int64                  `json:"updatedAt"`
+	ProfileCount       int                    `json:"profileCount"`
+	Pinned             bool                   `json:"pinned,omitempty"`
+	Collapsed          bool                   `json:"collapsed,omitempty"`
+	RoutingProfile     string                 `json:"routingProfile,omitempty"`
+	HideServerIP       bool                   `json:"hideServerIp,omitempty"`
+	HideServerIPReason string                 `json:"hideServerIpReason,omitempty"`
 }
 
 // FetchOptions controls HWID, User-Agent spoofing, and optional active-tunnel proxy routing
@@ -173,17 +194,18 @@ func FetchSubscription(subURL string, opts FetchOptions) (*Subscription, []Profi
 }
 
 // FetchSubscriptionContext downloads a remote subscription URL honoring cancellation via ctx.
-// When opts.ProxyURL is set (active VPN tunnel), requests stay strictly inside the tunnel and NEVER
-// silently fall back to direct ISP dialing (prevents leaking the user's real IP and subscription token).
+// Uses Chrome uTLS fingerprint on direct HTTPS requests (prevents Cloudflare/anti-bot HTTP 503 on Go TLS),
+// retries transient 503/502/429 responses cleanly, and when opts.ProxyURL is set (active VPN tunnel),
+// stays strictly inside the tunnel without leaking the user's real IP.
 func FetchSubscriptionContext(ctx context.Context, subURL string, opts FetchOptions) (*Subscription, []Profile, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	uaList := []string{
-		"Valtis/1.2.1 (sing-box; v2rayN; HiddifyNext)",
-		"Happ/2.4.0/Windows",
-		"v2rayN/7.10 (Valtis/1.2.1)",
-		"HiddifyNext/2.5.7 (Valtis/1.2.1)",
+		"Happ/4.7.2/Windows",
+		"Valtis/1.3.0 (sing-box; v2rayN; HiddifyNext)",
+		"v2rayN/7.10",
+		"HiddifyNext/2.5.7 (Windows)",
 	}
 	if custom := strings.TrimSpace(opts.UserAgent); custom != "" {
 		if opts.StrictUserAgent {
@@ -195,7 +217,7 @@ func FetchSubscriptionContext(ctx context.Context, subURL string, opts FetchOpti
 
 	seen := map[string]bool{}
 	var lastErr error
-	for _, ua := range uaList {
+	for idx, ua := range uaList {
 		if ctx.Err() != nil {
 			return nil, nil, ctx.Err()
 		}
@@ -203,15 +225,29 @@ func FetchSubscriptionContext(ctx context.Context, subURL string, opts FetchOpti
 			continue
 		}
 		seen[ua] = true
-		sub, profs, err := fetchSubOnce(ctx, subURL, ua, opts)
+		// First try Chrome uTLS fingerprint on public HTTPS, falling back to standard TLS if needed.
+		sub, profs, err := fetchSubOnce(ctx, subURL, ua, opts, true)
 		if err == nil {
 			return sub, profs, nil
 		}
+		if strings.Contains(err.Error(), "HTTP 503") || strings.Contains(err.Error(), "HTTP 502") || strings.Contains(err.Error(), "HTTP 429") || strings.Contains(err.Error(), "utls") {
+			// Brief jittered retry with standard TLS / next UA to survive Cloudflare transient 503 or WAF challenge
+			select {
+			case <-ctx.Done():
+				return nil, nil, ctx.Err()
+			case <-time.After(time.Duration(250+idx*150) * time.Millisecond):
+			}
+			if sub2, profs2, err2 := fetchSubOnce(ctx, subURL, ua, opts, false); err2 == nil {
+				return sub2, profs2, nil
+			} else {
+				err = err2
+			}
+		}
 		lastErr = err
-		if strings.HasPrefix(err.Error(), "Ошибка сети:") || errors.Is(err, ErrHomepageURL) {
+		if errors.Is(err, ErrHomepageURL) {
 			break
 		}
-		if !errors.Is(err, ErrHTMLSubscriptionResponse) && strings.Contains(err.Error(), "HTTP 403") {
+		if strings.HasPrefix(err.Error(), "Ошибка сети:") && idx >= 1 {
 			break
 		}
 	}
@@ -221,7 +257,41 @@ func FetchSubscriptionContext(ctx context.Context, subURL string, opts FetchOpti
 	return nil, nil, lastErr
 }
 
-func buildSubscriptionHTTPTransport(proxyRaw string) (*http.Transport, error) {
+func dialUTLSChromeHTTP11(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	rawConn, err := (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	spec, err := utls.UTLSIdToSpec(utls.HelloChrome_Auto)
+	if err != nil {
+		_ = rawConn.Close()
+		return nil, err
+	}
+	for _, ext := range spec.Extensions {
+		if alpn, ok := ext.(*utls.ALPNExtension); ok {
+			alpn.AlpnProtocols = []string{"http/1.1"}
+		}
+	}
+	uConn := utls.UClient(rawConn, &utls.Config{
+		ServerName: host,
+		MinVersion: tls.VersionTLS12,
+	}, utls.HelloCustom)
+	if err := uConn.ApplyPreset(&spec); err != nil {
+		_ = rawConn.Close()
+		return nil, err
+	}
+	if err := uConn.HandshakeContext(ctx); err != nil {
+		_ = rawConn.Close()
+		return nil, fmt.Errorf("utls handshake: %w", err)
+	}
+	return uConn, nil
+}
+
+func buildSubscriptionHTTPTransport(proxyRaw string, useChromeUTLS bool, targetHost string) (*http.Transport, error) {
 	tr := &http.Transport{
 		DialContext: (&net.Dialer{
 			Timeout:   10 * time.Second,
@@ -238,11 +308,22 @@ func buildSubscriptionHTTPTransport(proxyRaw string) (*http.Transport, error) {
 			return nil, fmt.Errorf("некорректный адрес локального VPN-прокси %q (прямой обход заблокирован)", p)
 		}
 		tr.Proxy = http.ProxyURL(pu)
+		return tr, nil
+	}
+	// On direct public HTTPS requests (including when an external TUN adapter like Happ is active),
+	// use Chrome uTLS ClientHello so Cloudflare/DDoS-Guard panels never reject Go's default TLS with HTTP 503.
+	lh := strings.ToLower(strings.TrimSpace(targetHost))
+	isLocal := lh == "127.0.0.1" || lh == "localhost" || lh == "::1" || net.ParseIP(lh) != nil
+	if useChromeUTLS && !isLocal {
+		tr.ForceAttemptHTTP2 = false
+		tr.DialTLSContext = dialUTLSChromeHTTP11
+	} else {
+		tr.Proxy = http.ProxyFromEnvironment
 	}
 	return tr, nil
 }
 
-func fetchSubOnce(ctx context.Context, subURL, ua string, opts FetchOptions) (*Subscription, []Profile, error) {
+func fetchSubOnce(ctx context.Context, subURL, ua string, opts FetchOptions, useChromeUTLS bool) (*Subscription, []Profile, error) {
 	origURL, perr := url.Parse(strings.TrimSpace(subURL))
 	if perr != nil || origURL.Host == "" {
 		return nil, nil, fmt.Errorf("некорректный URL подписки")
@@ -254,7 +335,7 @@ func fetchSubOnce(ctx context.Context, subURL, ua string, opts FetchOptions) (*S
 			return nil, nil, errors.New("незащищенная подписка http:// заблокирована (используйте https://)")
 		}
 	}
-	tr, terr := buildSubscriptionHTTPTransport(opts.ProxyURL)
+	tr, terr := buildSubscriptionHTTPTransport(opts.ProxyURL, useChromeUTLS && strings.EqualFold(origURL.Scheme, "https"), origURL.Hostname())
 	if terr != nil {
 		return nil, nil, terr
 	}
@@ -522,6 +603,266 @@ func parseSubMetadata(h http.Header, rawBody string, sub *Subscription) {
 	if len(links) > 0 {
 		sub.QuickLinks = links
 	}
+
+	// 4. Author-customizable Subscription Traffic Quota Bars (up to MaxSubscriptionQuotaBars = 3)
+	// Supports:
+	//   - Main bar from `subscription-userinfo` with optional custom title (`traffic-bar-title`, `x-traffic-title`)
+	//   - Extra author bars via HTTP headers or `#` directives: `traffic-bar-1..3`, `x-valtis-bar-1..3`, `x-lte-userinfo`, `lte-userinfo`
+	//   - Automatic promotion of quota lines in description (e.g. `LTE: 75 МБ / 15,0 ГБ`) up to 3 total visual bars;
+	//     any 4th+ quota line stays cleanly inside Description text.
+	sub.QuotaBars = parseSubQuotaBars(h, bodyMeta, sub)
+}
+
+var (
+	quotaLineRe = regexp.MustCompile(`(?i)^\s*(?:[^\p{L}\p{N}]*\s*)?([\p{L}\p{N}][\p{L}\p{N}\s._+-]{0,28}?)\s*:\s*([0-9]+(?:[.,][0-9]+)?)\s*(TB|GB|MB|KB|B|ТБ|ГБ|МБ|КБ|Б)\s*/\s*(?:(∞|inf|unlimited|безлимит)|([0-9]+(?:[.,][0-9]+)?)\s*(TB|GB|MB|KB|B|ТБ|ГБ|МБ|КБ|Б))\s*$`)
+	byteTokenRe = regexp.MustCompile(`(?i)^\s*([0-9]+(?:[.,][0-9]+)?)\s*(TB|GB|MB|KB|B|ТБ|ГБ|МБ|КБ|Б)?\s*$`)
+)
+
+func parseHumanBytes(raw string) (int64, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, false
+	}
+	m := byteTokenRe.FindStringSubmatch(s)
+	if len(m) < 2 {
+		return 0, false
+	}
+	numStr := strings.ReplaceAll(m[1], ",", ".")
+	val, err := strconv.ParseFloat(numStr, 64)
+	if err != nil || math.IsNaN(val) || math.IsInf(val, 0) || val < 0 {
+		return 0, false
+	}
+	unit := strings.ToUpper(strings.TrimSpace(m[2]))
+	var mul float64 = 1
+	switch unit {
+	case "KB", "КБ":
+		mul = 1024
+	case "MB", "МБ":
+		mul = 1024 * 1024
+	case "GB", "ГБ":
+		mul = 1024 * 1024 * 1024
+	case "TB", "ТБ":
+		mul = 1024 * 1024 * 1024 * 1024
+	}
+	return int64(math.Round(val * mul)), true
+}
+
+func isUnlimitedToken(s string) bool {
+	l := strings.ToLower(strings.TrimSpace(s))
+	return l == "" || l == "0" || l == "∞" || l == "inf" || l == "unlimited" || l == "безлимит"
+}
+
+func inferQuotaKind(label string, idx int) string {
+	l := strings.ToLower(strings.TrimSpace(label))
+	if strings.Contains(l, "lte") || strings.Contains(l, "моб") || strings.Contains(l, "4g") || strings.Contains(l, "5g") || strings.Contains(l, "белые") {
+		return "lte"
+	}
+	if idx == 0 {
+		return "main"
+	}
+	return "custom"
+}
+
+func parseQuotaBarDirective(id, raw, defaultLabel string, idx int) (SubscriptionQuotaBar, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return SubscriptionQuotaBar{}, false
+	}
+	// Format A: pipe-separated `Label|Used|Total` (e.g. `LTE|75MB|15GB` or `Основной|455GB|∞`)
+	if strings.Contains(s, "|") {
+		parts := strings.Split(s, "|")
+		if len(parts) >= 3 {
+			label := sanitizeMetadataText(parts[0], 48)
+			if label == "" {
+				label = defaultLabel
+			}
+			usedStr := strings.TrimSpace(parts[1])
+			totalStr := strings.TrimSpace(parts[2])
+			used, okU := parseHumanBytes(usedStr)
+			if !okU {
+				return SubscriptionQuotaBar{}, false
+			}
+			unlim := isUnlimitedToken(totalStr)
+			var total int64
+			if !unlim {
+				if tb, okT := parseHumanBytes(totalStr); okT && tb > 0 {
+					total = tb
+				} else {
+					unlim = true
+				}
+			}
+			tText := totalStr
+			if unlim {
+				tText = "∞"
+			}
+			return SubscriptionQuotaBar{
+				ID:         id,
+				Label:      label,
+				UsedBytes:  used,
+				TotalBytes: total,
+				Unlimited:  unlim,
+				Kind:       inferQuotaKind(label, idx),
+				UsedText:   usedStr,
+				TotalText:  tText,
+			}, true
+		}
+	}
+	// Format B: key=value; semicolon syntax (`name=LTE; upload=0; download=78643200; total=16106127360`)
+	if strings.Contains(s, "=") {
+		var up, down, total int64
+		name := defaultLabel
+		found := false
+		for _, part := range strings.Split(s, ";") {
+			kv := strings.SplitN(strings.TrimSpace(part), "=", 2)
+			if len(kv) != 2 {
+				continue
+			}
+			k := strings.ToLower(strings.TrimSpace(kv[0]))
+			v := strings.TrimSpace(kv[1])
+			switch k {
+			case "name", "title", "label":
+				if clean := sanitizeMetadataText(v, 48); clean != "" {
+					name = clean
+				}
+			case "upload":
+				if n, ok := parseHumanBytes(v); ok {
+					up = n
+					found = true
+				}
+			case "download", "used":
+				if n, ok := parseHumanBytes(v); ok {
+					down = n
+					found = true
+				}
+			case "total", "limit":
+				if isUnlimitedToken(v) {
+					total = 0
+					found = true
+				} else if n, ok := parseHumanBytes(v); ok {
+					total = n
+					found = true
+				}
+			}
+		}
+		if found {
+			return SubscriptionQuotaBar{
+				ID:         id,
+				Label:      name,
+				UsedBytes:  up + down,
+				TotalBytes: total,
+				Unlimited:  total <= 0,
+				Kind:       inferQuotaKind(name, idx),
+			}, true
+		}
+	}
+	return SubscriptionQuotaBar{}, false
+}
+
+func parseSubQuotaBars(h http.Header, bodyMeta map[string]string, sub *Subscription) []SubscriptionQuotaBar {
+	pick := func(keys ...string) string {
+		for _, k := range keys {
+			if v := decodeSubMetaValue(h.Get(k)); v != "" {
+				return v
+			}
+			if v := decodeSubMetaValue(bodyMeta[strings.ToLower(k)]); v != "" {
+				return v
+			}
+		}
+		return ""
+	}
+
+	bars := make([]SubscriptionQuotaBar, 0, MaxSubscriptionQuotaBars)
+	seenLabels := map[string]bool{}
+	addBar := func(bar SubscriptionQuotaBar) {
+		if len(bars) >= MaxSubscriptionQuotaBars {
+			return
+		}
+		lk := strings.ToLower(strings.TrimSpace(bar.Label))
+		if lk != "" && seenLabels[lk] {
+			return
+		}
+		if lk != "" {
+			seenLabels[lk] = true
+		}
+		bars = append(bars, bar)
+	}
+
+	// Bar 1: explicit `traffic-bar-1` OR built from standard `subscription-userinfo`
+	if raw1 := pick("traffic-bar-1", "x-valtis-bar-1", "x-traffic-bar-1"); raw1 != "" {
+		if b, ok := parseQuotaBarDirective("bar-1", raw1, "Основной", 0); ok {
+			addBar(b)
+		}
+	}
+	if len(bars) == 0 && (sub.Upload > 0 || sub.Download > 0 || sub.Total > 0 || strings.TrimSpace(h.Get("subscription-userinfo")) != "") {
+		title := sanitizeMetadataText(pick("traffic-bar-title", "x-traffic-title", "x-valtis-bar-1-title"), 48)
+		used := sub.Upload + sub.Download
+		addBar(SubscriptionQuotaBar{
+			ID:         "main",
+			Label:      title,
+			UsedBytes:  used,
+			TotalBytes: sub.Total,
+			Unlimited:  sub.Total <= 0,
+			Kind:       "main",
+		})
+	}
+
+	// Bar 2: explicit LTE / custom bar header
+	if raw2 := pick("traffic-bar-2", "x-valtis-bar-2", "x-traffic-bar-2", "x-lte-userinfo", "lte-userinfo", "x-valtis-lte"); raw2 != "" {
+		if b, ok := parseQuotaBarDirective("bar-2", raw2, "LTE", 1); ok {
+			addBar(b)
+		}
+	}
+
+	// Bar 3: explicit 3rd custom bar header
+	if raw3 := pick("traffic-bar-3", "x-valtis-bar-3", "x-traffic-bar-3"); raw3 != "" {
+		if b, ok := parseQuotaBarDirective("bar-3", raw3, "Лимит", 2); ok {
+			addBar(b)
+		}
+	}
+
+	// Smart auto-extraction from description lines (e.g., `LTE: 75 МБ / 15,0 ГБ`) up to 3 total visual bars.
+	// Any 4th+ quota line naturally remains inside sub.Description untouched.
+	if len(bars) < MaxSubscriptionQuotaBars && sub.Description != "" {
+		for i, rawLine := range strings.Split(sub.Description, "\n") {
+			if len(bars) >= MaxSubscriptionQuotaBars {
+				break
+			}
+			m := quotaLineRe.FindStringSubmatch(strings.TrimSpace(rawLine))
+			if len(m) < 7 {
+				continue
+			}
+			label := sanitizeMetadataText(m[1], 32)
+			usedText := strings.TrimSpace(m[2] + " " + m[3])
+			usedBytes, okU := parseHumanBytes(usedText)
+			if !okU || label == "" {
+				continue
+			}
+			unlim := strings.TrimSpace(m[4]) != ""
+			var totalBytes int64
+			totalText := "∞"
+			if !unlim {
+				totalText = strings.TrimSpace(m[5] + " " + m[6])
+				if tb, okT := parseHumanBytes(totalText); okT && tb > 0 {
+					totalBytes = tb
+				} else {
+					unlim = true
+					totalText = "∞"
+				}
+			}
+			addBar(SubscriptionQuotaBar{
+				ID:         fmt.Sprintf("desc-bar-%d", i+1),
+				Label:      label,
+				UsedBytes:  usedBytes,
+				TotalBytes: totalBytes,
+				Unlimited:  unlim,
+				Kind:       inferQuotaKind(label, len(bars)),
+				UsedText:   usedText,
+				TotalText:  totalText,
+			})
+		}
+	}
+
+	return bars
 }
 
 func parseSubUserInfo(header string, sub *Subscription) {

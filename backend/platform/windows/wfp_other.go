@@ -2,12 +2,17 @@
 
 package winplatform
 
-import "errors"
+import (
+	"errors"
+	"os"
+)
 
-// IsElevated reports false on non-Windows platforms.
-func IsElevated() bool { return false }
+// IsElevated reports true when running with root privileges (UID 0) on Unix/macOS/Linux.
+func IsElevated() bool {
+	return os.Geteuid() == 0
+}
 
-// WFPFirewallBackend is a non-Windows stub returning an explicit unsupported error.
+// WFPFirewallBackend is a Windows-only WFP stub on non-Windows platforms.
 type WFPFirewallBackend struct{}
 
 func NewWFPFirewallBackend() *WFPFirewallBackend { return &WFPFirewallBackend{} }

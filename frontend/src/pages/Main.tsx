@@ -105,6 +105,7 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
   const [shield, setShield] = useState<ShieldSummary | null>(null)
   const [svcCheck, setSvcCheck] = useState<ServiceCheckReport | null>(null)
   const [checkingSvc, setCheckingSvc] = useState(false)
+  const [extWarnNotified, setExtWarnNotified] = useState(false)
 
   const handleCheckServices = async () => {
     setCheckingSvc(true)
@@ -136,6 +137,15 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
         if (cs) setCustomSnap(cs)
         if (ts) setTunnelStatus(ts)
         setExtWarn(ew)
+        if (ew?.detected && !extWarnNotified) {
+          setExtWarnNotified(true)
+          pushToast({
+            kind: 'warn',
+            title: 'Обнаружен другой VPN',
+            message: ew.message || 'Отключите активный сторонний VPN-клиент, чтобы избежать конфликта туннеля.',
+            action: { label: 'Диагностика', onClick: () => onOpenAdvanced('tunnel') },
+          })
+        }
         if (sh) setShield(sh)
         if (subSt && subSt.state !== 'idle') {
           setSubHealthText(lang === 'en' ? subSt.summaryEn : subSt.summaryRu)
@@ -177,7 +187,8 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
   const connState = status?.state || 'IDLE'
   const isConnected = connState === 'CONNECTED'
   const isConnecting = connState === 'CONNECTING' || connState === 'RECONNECTING' || busy
-  const activeError = error || serverError || metrics?.lastError || ''
+  // Keep connection errors on the left panel; subscription/import errors render cleanly inside ServerList (zero duplicate red boxes)
+  const activeError = error || metrics?.lastError || ''
 
   const handleToggle = async () => {
     if (isConnected) {

@@ -2,9 +2,9 @@
 
 **English** | [Русский](README.ru.md) | [User Guide A-Z](docs/guide/README.md) | [For AI Agents (`llms.txt`)](llms.txt)
 
-Open-source Windows VPN client built on **Wails v3 + Go + React/TypeScript** with an embedded **sing-box 1.14** core (including native **AnyTLS**), bundled **Xray-core** sidecar (XHTTP + ML-KEM-768 + shared batch prober), native **Wintun TUN** Windows service, WFP Kill Switch, deterministic smart routing (`.srs` rule-sets, Multi-Hop, split tunneling, anti-spyware blocking), **8-mode honest Ping & Availability engine** (Cloudflare 204 default, Cloudflare Trace POP, Google gstatic, Dual Real, Custom Cloudflare Worker, 1-click Availability, Protocol Handshake, TCP), live traffic counters (+ up to 3 custom counters), background subscription refresh while VPN is connected, and the unified wave-adaptive **`VALTIS-Aegis`** protocol (`valtis-aegis://`).
+Open-source cross-platform desktop VPN client (**Windows, Linux, macOS + Headless CLI**) built on **Wails v3 + Go + React/TypeScript** with an embedded **sing-box 1.14** core (including native **AnyTLS**), bundled **Xray-core** sidecar (XHTTP + ML-KEM-768 + shared batch prober), native **Wintun TUN** Windows service / Linux `CAP_NET_ADMIN` TUN / macOS `networksetup` & `utun`, WFP Kill Switch, deterministic smart routing (`.srs` rule-sets, Multi-Hop, split tunneling, anti-spyware blocking), **8-mode honest Ping & Availability engine** + ping spike auto-recheck, live traffic counters (+ up to 3 custom counters), background subscription refresh while VPN is connected, and the unified wave-adaptive **`VALTIS-Aegis`** protocol (`valtis-aegis://`).
 
-> **Platform scope:** Desktop-first (Windows x64, ARM64, x86). **iOS is explicitly excluded.**
+> **Platform scope:** Windows (`x64`, `ARM64`, `x86` 32-bit), Linux (`x64`, `ARM64` via `.deb`, `.rpm`, `.AppImage`, `.tar.gz`), macOS (`Apple Silicon`, `Intel`, `Universal` via `.dmg`, `.pkg`), plus headless `valtis-cli` (`linux-386`, `linux-armv7`, `freebsd-amd64`, servers). **iOS is explicitly excluded.**
 
 ## Documentation Hub (Humans vs AI Agents)
 
@@ -131,7 +131,7 @@ Official Windows installers (`VALTIS-*-x64.msi`, `arm64.msi`, `x86.msi`) are nat
 
 ```powershell
 # Always verify SHA-256 against SHA256SUMS.txt
-Get-FileHash .\VALTIS-1.2.1-x64.msi -Algorithm SHA256
+Get-FileHash .\VALTIS-1.3.0-x64.msi -Algorithm SHA256
 
 # For SignPath-signed releases, verify Authenticode status is Valid
 Get-AuthenticodeSignature .\ValtisNext.exe

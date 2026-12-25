@@ -748,6 +748,7 @@ func (s *CoreService) ImportProfiles(raw string) ([]Profile, error) {
 		sub, profs, err := FetchSubscription(unwrapped, opts)
 		if err != nil {
 			s.engine.AppendLog("ERR", "Ошибка подписки: "+err.Error())
+			s.NotifyUser("error", "Ошибка загрузки подписки", err.Error())
 			return nil, err
 		}
 		s.replaceSubscriptionProfiles(*sub, profs)
@@ -760,6 +761,7 @@ func (s *CoreService) ImportProfiles(raw string) ([]Profile, error) {
 	parsed, err := ParseSubscription(unwrapped)
 	if err != nil {
 		s.engine.AppendLog("ERR", "Ошибка разбора ключа: "+err.Error())
+		s.NotifyUser("error", "Ошибка импорта ключа", err.Error())
 		return nil, err
 	}
 	s.upsertProfiles(parsed)

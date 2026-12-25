@@ -51,7 +51,7 @@ func TestV119PerSubIPLockUnlimitedDescAndClientSpoof(t *testing.T) {
 	if _, err := svc.ImportProfiles(srvLocked.URL + "/sub/1"); err != nil {
 		t.Fatalf("Import locked sub failed: %v", err)
 	}
-	if ua, _ := lastUA.Load().(string); ua != "Happ/2.4.0/Windows" {
+	if ua, _ := lastUA.Load().(string); ua != "Happ/4.7.2/Windows" {
 		t.Fatalf("expected spoofed Happ User-Agent, got %q", ua)
 	}
 	if hw, _ := lastHWID.Load().(string); hw == "" {

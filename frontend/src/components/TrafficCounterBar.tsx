@@ -102,6 +102,12 @@ export const TrafficCounterBar: React.FC<TrafficCounterBarProps> = ({ connected 
   const maxCustom = data?.maxCustom || 3
   const canAddMore = customList.length < maxCustom
 
+  const hasLiveTraffic = useMemo(() => {
+    const down = data?.downHistoryBps || []
+    const up = data?.upHistoryBps || []
+    return down.some((v) => v > 0) || up.some((v) => v > 0)
+  }, [data?.downHistoryBps, data?.upHistoryBps])
+
   const downPoints = useMemo(() => buildSparklinePoints(data?.downHistoryBps || [], 96, 22), [data?.downHistoryBps])
   const upPoints = useMemo(() => buildSparklinePoints(data?.upHistoryBps || [], 96, 22), [data?.upHistoryBps])
 
@@ -196,16 +202,23 @@ export const TrafficCounterBar: React.FC<TrafficCounterBarProps> = ({ connected 
             </span>
           </div>
 
-          {/* Mini Live Sparkline (hidden on ultra-narrow windows) */}
+          {/* Mini Live Sparkline (hidden on ultra-narrow windows; clean muted dashed baseline when idle) */}
           <svg
             width="96"
             height="22"
             viewBox="0 0 96 22"
             aria-hidden="true"
-            className="hidden lg:block shrink-0 rounded bg-black/35 border border-white/[0.06] px-0.5"
+            className="hidden lg:block shrink-0 rounded bg-[#0E131B] border border-white/[0.08] px-0.5"
           >
-            <polyline fill="none" stroke="#00FFFF" strokeWidth="1.35" strokeLinejoin="round" points={downPoints} />
-            <polyline fill="none" stroke="#34D399" strokeWidth="1.15" strokeLinejoin="round" strokeOpacity="0.8" points={upPoints} />
+            <line x1="2" y1="11" x2="94" y2="11" stroke="rgba(148,163,184,0.12)" strokeWidth="0.7" strokeDasharray="2 3" />
+            {hasLiveTraffic ? (
+              <>
+                <polyline fill="none" stroke="#00FFFF" strokeWidth="1.35" strokeLinejoin="round" points={downPoints} />
+                <polyline fill="none" stroke="#34D399" strokeWidth="1.15" strokeLinejoin="round" strokeOpacity="0.8" points={upPoints} />
+              </>
+            ) : (
+              <line x1="4" y1="18" x2="92" y2="18" stroke="rgba(100,116,139,0.35)" strokeWidth="1" strokeDasharray="3 3" />
+            )}
           </svg>
 
           {/* Cumulative Lifetime Total */}

@@ -1833,6 +1833,7 @@ export class Subscription {
     "supportUrl"?: string;
     "announceUrl"?: string;
     "quickLinks"?: QuickLink[];
+    "quotaBars"?: SubscriptionQuotaBar[];
     "upload": number;
     "download": number;
     "total": number;
@@ -1883,11 +1884,87 @@ export class Subscription {
      */
     static createFrom($$source: any = {}): Subscription {
         const $$createField7_0 = $$createType27;
+        const $$createField8_0 = $$createType29;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("quickLinks" in $$parsedSource) {
             $$parsedSource["quickLinks"] = $$createField7_0($$parsedSource["quickLinks"]);
         }
+        if ("quotaBars" in $$parsedSource) {
+            $$parsedSource["quotaBars"] = $$createField8_0($$parsedSource["quotaBars"]);
+        }
         return new Subscription($$parsedSource as Partial<Subscription>);
+    }
+}
+
+/**
+ * SubscriptionQuotaBar represents one author-configured traffic/limit progress bar
+ * (e.g., Main 455 GB / unlimited, LTE 75 MB / 15.0 GB, or a custom 3rd quota bar).
+ */
+export class SubscriptionQuotaBar {
+    "id": string;
+
+    /**
+     * Author-customizable title (e.g., "Основной", "LTE", "Игровой")
+     */
+    "label": string;
+
+    /**
+     * Spent traffic in bytes
+     */
+    "usedBytes": number;
+
+    /**
+     * Limit in bytes (0 when Unlimited=true)
+     */
+    "totalBytes": number;
+
+    /**
+     * True when total is 0 / unlimited (∞)
+     */
+    "unlimited"?: boolean;
+
+    /**
+     * "main" | "lte" | "custom"
+     */
+    "kind": string;
+
+    /**
+     * Optional author display text (e.g., "75 МБ")
+     */
+    "usedText"?: string;
+
+    /**
+     * Optional author display text (e.g., "15,0 ГБ" or "∞")
+     */
+    "totalText"?: string;
+
+    /** Creates a new SubscriptionQuotaBar instance. */
+    constructor($$source: Partial<SubscriptionQuotaBar> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = "";
+        }
+        if (!("label" in $$source)) {
+            this["label"] = "";
+        }
+        if (!("usedBytes" in $$source)) {
+            this["usedBytes"] = 0;
+        }
+        if (!("totalBytes" in $$source)) {
+            this["totalBytes"] = 0;
+        }
+        if (!("kind" in $$source)) {
+            this["kind"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new SubscriptionQuotaBar instance from a string or object.
+     */
+    static createFrom($$source: any = {}): SubscriptionQuotaBar {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new SubscriptionQuotaBar($$parsedSource as Partial<SubscriptionQuotaBar>);
     }
 }
 
@@ -1994,9 +2071,9 @@ export class TrafficCountersState {
      * Creates a new TrafficCountersState instance from a string or object.
      */
     static createFrom($$source: any = {}): TrafficCountersState {
-        const $$createField8_0 = $$createType29;
-        const $$createField9_0 = $$createType30;
-        const $$createField10_0 = $$createType30;
+        const $$createField8_0 = $$createType31;
+        const $$createField9_0 = $$createType32;
+        const $$createField10_0 = $$createType32;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("custom" in $$parsedSource) {
             $$parsedSource["custom"] = $$createField8_0($$parsedSource["custom"]);
@@ -2050,7 +2127,7 @@ export class TrafficSnapshot {
      * Creates a new TrafficSnapshot instance from a string or object.
      */
     static createFrom($$source: any = {}): TrafficSnapshot {
-        const $$createField5_0 = $$createType32;
+        const $$createField5_0 = $$createType34;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("connections" in $$parsedSource) {
             $$parsedSource["connections"] = $$createField5_0($$parsedSource["connections"]);
@@ -2102,7 +2179,7 @@ export class VPN9StepReport {
      * Creates a new VPN9StepReport instance from a string or object.
      */
     static createFrom($$source: any = {}): VPN9StepReport {
-        const $$createField8_0 = $$createType34;
+        const $$createField8_0 = $$createType36;
         const $$createField9_0 = $$createType2;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("steps" in $$parsedSource) {
@@ -2180,10 +2257,12 @@ const $$createType24 = ServiceProbeItem.createFrom;
 const $$createType25 = $Create.Array($$createType24);
 const $$createType26 = QuickLink.createFrom;
 const $$createType27 = $Create.Array($$createType26);
-const $$createType28 = CustomTrafficCounter.createFrom;
+const $$createType28 = SubscriptionQuotaBar.createFrom;
 const $$createType29 = $Create.Array($$createType28);
-const $$createType30 = $Create.Array($Create.Any);
-const $$createType31 = ActiveConnection.createFrom;
-const $$createType32 = $Create.Array($$createType31);
-const $$createType33 = DiagStepResult.createFrom;
+const $$createType30 = CustomTrafficCounter.createFrom;
+const $$createType31 = $Create.Array($$createType30);
+const $$createType32 = $Create.Array($Create.Any);
+const $$createType33 = ActiveConnection.createFrom;
 const $$createType34 = $Create.Array($$createType33);
+const $$createType35 = DiagStepResult.createFrom;
+const $$createType36 = $Create.Array($$createType35);

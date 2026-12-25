@@ -42,6 +42,7 @@ export {
     SingBoxEngine,
     SplitTunnelState,
     Subscription,
+    SubscriptionQuotaBar,
     TUNServiceInfo,
     TrafficCountersState,
     TrafficSnapshot,

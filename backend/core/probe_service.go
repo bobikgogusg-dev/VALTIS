@@ -296,6 +296,7 @@ func (s *CoreService) StartQuickPingWithMode(modeRaw string, force bool, runToke
 		startedAt := time.Now()
 		var doneMu sync.Mutex
 		done := 0
+		okCount := 0
 
 		handleResult := func(qr probe.QuickResult) {
 			_ = s.probeOrch.RecordQuickResult(qr)
@@ -308,6 +309,9 @@ func (s *CoreService) StartQuickPingWithMode(modeRaw string, force bool, runToke
 			}
 			doneMu.Lock()
 			done++
+			if qr.Status == probe.QuickStatusOK || qr.Status == probe.QuickStatusDegraded {
+				okCount++
+			}
 			curDone := done
 			doneMu.Unlock()
 
@@ -390,7 +394,11 @@ func (s *CoreService) StartQuickPingWithMode(modeRaw string, force bool, runToke
 		cancelled := ctx.Err() != nil
 		doneMu.Lock()
 		finalDone := done
+		finalOK := okCount
 		doneMu.Unlock()
+		if !cancelled && total > 0 && finalOK == 0 {
+			s.NotifyUser("warning", "Локации не ответили", fmt.Sprintf("Ни один из %d узлов не прошел проверку (%s). Проверьте сеть или отключите другой VPN.", total, mode))
+		}
 		s.mu.Lock()
 		isCurrentBatch := s.quickBatchSeq == batchID
 		if isCurrentBatch {

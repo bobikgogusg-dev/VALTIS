@@ -79,6 +79,19 @@ func FindXrayBinary() string {
 			filepath.Join(dir, "core", binName),
 			filepath.Join(dir, binName),
 		)
+		if runtime.GOOS == "darwin" {
+			// Standard macOS .app bundle layout: Contents/MacOS/ValtisNext -> Contents/Resources/core/xray
+			candidates = append(candidates,
+				filepath.Join(dir, "..", "Resources", "core", binName),
+				filepath.Join(dir, "..", "Resources", binName),
+			)
+		} else if runtime.GOOS == "linux" {
+			// Standard Linux .deb/.rpm/.AppImage package layouts
+			candidates = append(candidates,
+				filepath.Join(dir, "..", "lib", "valtis", "core", binName),
+				"/usr/lib/valtis/core/"+binName,
+			)
+		}
 	}
 	if allowDevXrayLookup {
 		if wd, err := os.Getwd(); err == nil {

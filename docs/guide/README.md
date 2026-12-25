@@ -12,16 +12,19 @@ Concise, plain-language handbook covering installation, fast first connection, L
 
 ---
 
-## 1. Installing on Windows
+## 1. Installing on Windows, Linux & macOS
 
-1. Download the native Windows Installer **`VALTIS-1.2.1-x64.msi`** (or `arm64.msi` / `x86.msi`).
-2. Run the `.msi`: installed directly by Microsoft `msiexec.exe` with custom installation path selection and zero `%TEMP%` self-extractors.
-3. The installer registers the **`ValtisNext`** Windows Service (LocalSystem). You then launch VALTIS as a standard user **without UAC prompts**, with full system Wintun TUN (`valtis-tun0`) and WFP Kill Switch ready out of the box.
-4. Portable ZIP/folder users can install the TUN service later via **Settings -> Tunnel -> Install TUN Service**, or run in zero-admin **Mixed** mode.
+- **Windows (`x64`, `ARM64`, `x86` 32-bit):** Run **`VALTIS-1.3.0-x64.msi`** (or `arm64.msi` / `x86.msi`). Installed natively by `msiexec.exe` with the `ValtisNext` TUN service so you launch without UAC prompts.
+- **Linux (`x64`, `ARM64`):**
+  - Ubuntu / Debian / Mint / Pop!_OS: `sudo apt install ./VALTIS-1.3.0-linux-amd64.deb` (automatically sets `cap_net_admin` for rootless TUN)
+  - Fedora / RHEL / openSUSE: `sudo dnf install ./VALTIS-1.3.0-linux-amd64.rpm`
+  - Any Linux (Arch / Manjaro / SteamOS): `chmod +x VALTIS-1.3.0-linux-amd64.AppImage && ./VALTIS-1.3.0-linux-amd64.AppImage`
+- **macOS (`Apple Silicon`, `Intel`, `Universal`):** Open **`VALTIS-1.3.0-macos-universal.dmg`** and drag `VALTIS.app` to Applications (or run the `.pkg` installer). Without a paid Apple Developer ID, open first time via **Right-Click -> Open** or `xattr -dr com.apple.quarantine /Applications/VALTIS.app`.
+- **Headless CLI (32-bit Linux, ARMv7, FreeBSD, Servers):** Extract `VALTIS-1.3.0-cli-headless-all.tar.gz` and run `./valtis-cli connect <uri>` or `./valtis-cli ping <sub-url>`.
 
 Verify file integrity before running:
 ```powershell
-Get-FileHash .\VALTIS-1.2.1-x64.msi -Algorithm SHA256
+Get-FileHash .\VALTIS-1.3.0-x64.msi -Algorithm SHA256
 ```
 
 ---

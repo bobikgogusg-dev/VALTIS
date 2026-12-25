@@ -1,6 +1,6 @@
-# VALTIS 1.1 (v1.2.1)
+# VALTIS 1.1 (v1.3.0)
 
-> Open-source Windows desktop VPN client (Wails v3 + Go + React/TypeScript) with embedded sing-box 1.14, bundled Xray-core sidecar (with shared multi-inbound batch prober), LocalSystem Wintun TUN + WFP Kill Switch Windows Service, deterministic smart routing, 8-mode honest Ping & Availability engine (Cloudflare 204 default + top-down order + custom Cloudflare Worker), and the unified 5-gear wave-adaptive VALTIS-Aegis protocol (XHTTP + REALITY + ML-KEM-768 + Vision + AnyTLS + CDN + RU-Bridge).
+> Open-source cross-platform desktop VPN client (Windows x64/ARM64/x86, Linux x64/ARM64, macOS Apple Silicon/Intel/Universal + Headless CLI for 32-bit Linux/ARMv7/FreeBSD) built on Wails v3 + Go + React/TypeScript with embedded sing-box 1.14, bundled Xray-core sidecar, native OS proxy/TUN engines, 8-mode honest Ping & Availability + spike auto-recheck, and VALTIS-Aegis 5-gear protocol.
 
 ## Documentation Tracks
 
@@ -38,7 +38,10 @@
 - `backend/core/traffic_counters.go`: Persistent DPAPI cumulative traffic totals + up to 3 user-named custom counters
 - `backend/core/urltest.go` + `backend/core/xray_batch_probe.go` + `backend/probe/ping_modes.go` + `backend/probe/spike.go`: 8-mode Ping & Availability engine (Top-5 honest Cloudflare/gstatic/dual/Worker + Availability-Only + Handshake + TCP), shared 16-node Xray batch sidecar, configurable execution order (`top_down` default), ping spike detection & auto-recheck (`recheck`/`mark_only`/`off`), route deduplication, and `debug.FreeOSMemory()` release
 - `backend/protocols/aegis/`: Unified 5-gear protocol implementation (`config.go`, `outbound.go`, `interop.go`, `features.go`, `shaper.go`, `wave.go`)
-- `backend/platform/windows/`: SCM service (`scm_windows.go`), Named Pipe IPC (`ipc_windows.go`), Wintun TUN host (`tun_host.go`), WFP Kill Switch (`wfp_windows.go`), DPI display clamp (`display_windows.go`)
+- `cmd/valtis-cli/main.go`: Zero-CGO headless CLI (`version`, `parse`, `ping`, `connect`) for 32-bit Linux, ARMv7, FreeBSD, and servers
+- `scripts/package_linux.sh` + `scripts/package_macos.sh` + `scripts/ensure_xray_unix.sh` + `scripts/build_cli.ps1`: Native multi-OS installer packagers (`.deb`, `.rpm`, `.AppImage`, `.tar.gz`, `.dmg`, `.pkg`, `.msi`)
+- `backend/platform/windows/`: SCM service (`scm_windows.go`), Named Pipe IPC (`ipc_windows.go`), Wintun TUN host (`tun_host.go`), WFP Kill Switch (`wfp_windows.go`), DPI display clamp (`display_windows.go`), plus Unix `/proc` & `ps` process list and `osascript`/`notify-send` notifications (`*_other.go`)
+- `backend/tunnel/sysproxy_darwin.go` + `backend/tunnel/sysproxy_linux.go`: Native macOS `networksetup` and Linux GNOME `gsettings` / KDE `kwriteconfig` system proxy engines with live verification & snapshot restore
 
 ## Build & Verification Commands
 - Go vet + tests: `go vet -tags with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,badlinkname ./backend/... && go test -count=1 -tags with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,badlinkname -ldflags "-checklinkname=0" ./backend/...`

@@ -1,7 +1,7 @@
 # VALTIS Architecture & Invariant Specification (AI Agent Reference)
 
 > Target audience: AI coding agents, security auditors, and automated maintainers.
-> Version: `1.2.1` | Platform scope: Windows Desktop (`amd64`, `arm64`, `386`). **iOS is excluded.**
+> Version: `1.3.0` | Platform scope: Windows (`amd64`, `arm64`, `386`), Linux (`amd64`, `arm64`), macOS (`arm64`, `amd64`, `universal`), plus Headless CLI (`linux/386`, `linux/armv7`, `freebsd/amd64`). **iOS is excluded.**
 
 ## 1. Authoritative Architecture & Process Topology
 

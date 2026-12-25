@@ -50,6 +50,7 @@ import type {
   Profile,
   QuickLink,
   Subscription,
+  SubscriptionQuotaBar,
 } from '../../wailsjs/valtis-next/backend/core/models'
 import type { ProbeResult } from '../../wailsjs/valtis-next/backend/probe/models'
 import { Health } from '../../wailsjs/valtis-next/backend/probe/models'
@@ -62,6 +63,12 @@ import { PingTest } from './PingTest'
 import { QRModal } from './QRModal'
 import { RawJSONModal } from './RawJSONModal'
 import { COUNTRIES, ServerIcon, stripFlagEmojis } from './ServerIcon'
+import {
+  SubscriptionQuotaBars,
+  readTrafficDisplayStyle,
+  saveTrafficDisplayStyle,
+  type TrafficDisplayStyle,
+} from './SubscriptionQuotaBars'
 import { TrafficCounterBar } from './TrafficCounterBar'
 import { ContextMenu, type ContextMenuItem } from './ui/ContextMenu'
 import { TactileButton } from './ui/Controls'
@@ -249,6 +256,14 @@ export const ServerList: React.FC<ServerListProps> = ({
   // Inline rename state (triggered from right-click ContextMenu -> Переименовать)
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
+  const [trafficStyle, setTrafficStyle] = useState<TrafficDisplayStyle>(() => readTrafficDisplayStyle())
+
+  const handleCycleTrafficStyle = () => {
+    const order: TrafficDisplayStyle[] = ['happ', 'cards', 'compact', 'minimal']
+    const next = order[(order.indexOf(trafficStyle) + 1) % order.length]
+    setTrafficStyle(next)
+    saveTrafficDisplayStyle(next)
+  }
 
   // Unified right-click context menu state (V4.3)
   const [ctxMenu, setCtxMenu] = useState<{ open: boolean; x: number; y: number; items: ContextMenuItem[] }>({
@@ -341,8 +356,11 @@ export const ServerList: React.FC<ServerListProps> = ({
     id: string
     title: string
     subtitle: string
+    expireText: string
+    updatedAt: number
     description: string
     quickLinks: QuickLink[]
+    quotaBars: SubscriptionQuotaBar[]
     pinned: boolean
     collapsed: boolean
     isManual: boolean
@@ -354,12 +372,6 @@ export const ServerList: React.FC<ServerListProps> = ({
     checkedCount: number
     items: Profile[]
     hasActive: boolean
-  }
-
-  const formatTrafficShort = (used: number, total: number): string => {
-    if (!total || total <= 0) return ''
-    const gb = (b: number) => (b / (1024 * 1024 * 1024)).toFixed(b >= 10 * 1024 * 1024 * 1024 ? 0 : 1)
-    return `${gb(used)} / ${gb(total)} ГБ`
   }
 
   const renderQuickLinkIcon = (kind: string) => {
@@ -417,16 +429,43 @@ export const ServerList: React.FC<ServerListProps> = ({
 
     const list: SubSection[] = subscriptions.map((s) => {
       const metaParts: string[] = []
+      let expireText = ''
       if (s.expire && s.expire > 0) {
         const dt = new Date(s.expire * 1000)
-        metaParts.push(`до ${dt.toLocaleDateString('ru-RU')}`)
+        expireText = `до ${dt.toLocaleDateString('ru-RU')}`
+        metaParts.push(expireText)
       }
-      const trafficStr = formatTrafficShort((s.upload || 0) + (s.download || 0), s.total || 0)
-      if (trafficStr) metaParts.push(trafficStr)
+      if (s.updatedAt && s.updatedAt > 0) {
+        try {
+          const udt = new Date(s.updatedAt * 1000)
+          metaParts.push(
+            udt.toLocaleString('ru-RU', {
+              day: '2-digit',
+              month: '2-digit',
+              year: 'numeric',
+              hour: '2-digit',
+              minute: '2-digit',
+            }),
+          )
+        } catch {}
+      }
       if (metaParts.length === 0 && s.url) {
         try {
           metaParts.push(new URL(s.url).host)
         } catch {}
+      }
+      let quotaBars: SubscriptionQuotaBar[] = Array.isArray(s.quotaBars) ? s.quotaBars.slice(0, 3) : []
+      if (quotaBars.length === 0 && ((s.upload || 0) > 0 || (s.download || 0) > 0 || (s.total || 0) > 0)) {
+        quotaBars = [
+          {
+            id: 'main',
+            label: '',
+            usedBytes: (s.upload || 0) + (s.download || 0),
+            totalBytes: s.total || 0,
+            unlimited: !s.total || s.total <= 0,
+            kind: 'main',
+          },
+        ]
       }
       const working = workingBySub[s.id] || 0
       const dead = deadBySub[s.id] || 0
@@ -434,8 +473,11 @@ export const ServerList: React.FC<ServerListProps> = ({
         id: s.id,
         title: s.name || metaParts[0] || 'Подписка',
         subtitle: metaParts.join(' · '),
+        expireText,
+        updatedAt: s.updatedAt || 0,
         description: (s.description || '').trim(),
         quickLinks: Array.isArray(s.quickLinks) ? s.quickLinks : [],
+        quotaBars,
         pinned: Boolean(s.pinned),
         collapsed: Boolean(s.collapsed),
         isManual: false,
@@ -457,8 +499,11 @@ export const ServerList: React.FC<ServerListProps> = ({
         id: '__manual__',
         title: 'Отдельные ключи',
         subtitle: 'Добавлены вручную',
+        expireText: '',
+        updatedAt: 0,
         description: '',
         quickLinks: [],
+        quotaBars: [],
         pinned: Boolean(manualPinned),
         collapsed: Boolean(manualCollapsed),
         isManual: true,
@@ -1200,7 +1245,7 @@ export const ServerList: React.FC<ServerListProps> = ({
       {showAdd && (
         <div className="shrink-0 px-4 py-3 border-b border-[#262626] bg-[#141414] space-y-2 vt-modal-enter">
           <div className="text-[11px] text-[#8A8A8A]">
-            Вставьте ссылку подписки (`https://.../sub/...`, `happ://add/...`, `v2raytun://...`) или прямой ключ (`valtis-aegis://`, `vless://`, `anytls://`, `vmess://`, `trojan://`, `ss://`, `hy2://`, `wg://`).
+            Вставьте ссылку подписки (https://.../sub/..., happ://add/..., v2raytun://...) или прямой ключ (valtis-aegis://, vless://, anytls://, vmess://, trojan://, ss://, hy2://, wg://).
           </div>
           <textarea
             rows={3}
@@ -1522,6 +1567,18 @@ export const ServerList: React.FC<ServerListProps> = ({
                       )}
                     </div>
                   </div>
+
+                  {sec.quotaBars.length > 0 && (
+                    <SubscriptionQuotaBars
+                      bars={sec.quotaBars}
+                      styleMode={trafficStyle}
+                      onCycleStyle={handleCycleTrafficStyle}
+                      primaryLink={sec.quickLinks.find((q) => q.kind === 'telegram') || sec.quickLinks[0]}
+                      onOpenLink={(url) => void OpenExternalURL(url)}
+                      expireText={sec.expireText}
+                      updatedAt={sec.updatedAt}
+                    />
+                  )}
 
                   {(sec.description || sec.quickLinks.length > 0) && (
                     <div className="pl-6 space-y-1.5 pt-1 border-t border-[#262626]">

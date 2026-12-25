@@ -12,16 +12,19 @@
 
 ---
 
-## 1. Установка на Windows (без проблем с антивирусами)
+## 1. Установка на Windows, Linux и macOS
 
-1. Скачайте нативный установщик **`VALTIS-1.2.1-x64.msi`** (или `arm64.msi` / `x86.msi` под ваш процессор).
-2. Запустите `.msi`: его ставит встроенная служба Windows (`msiexec.exe`), ничего не распаковывается в `%TEMP%`, можно выбрать любую папку установки.
-3. Установщик сам зарегистрирует системную службу **`ValtisNext`** (LocalSystem). После этого вы запускаете VALTIS как обычную программу **без прав администратора**, а системный TUN-адаптер (`valtis-tun0`) и WFP Kill Switch работают сразу.
-4. Если пользуетесь портативной папкой (`.exe` без MSI), откройте **Настройки -> Туннель -> Установить TUN-службу** (1 раз подтвердить UAC) либо используйте режим **Mixed** (работает вообще без прав админа).
+- **Windows (`x64`, `ARM64`, `x86` 32-bit):** запустите нативный **`VALTIS-1.3.0-x64.msi`** (или `arm64.msi` / `x86.msi`). Ставится встроенной службой `msiexec.exe`, автоматически регистрирует службу **`ValtisNext`** для TUN без прав администратора.
+- **Linux (`x64` и `ARM64`):**
+  - Ubuntu / Debian / Mint / Pop!_OS / Kali: `sudo apt install ./VALTIS-1.3.0-linux-amd64.deb` (сразу выдает `cap_net_admin` для TUN без `sudo`)
+  - Fedora / RHEL / openSUSE: `sudo dnf install ./VALTIS-1.3.0-linux-amd64.rpm`
+  - Arch / Manjaro / SteamOS / любой Linux: `chmod +x VALTIS-1.3.0-linux-amd64.AppImage && ./VALTIS-1.3.0-linux-amd64.AppImage`
+- **macOS (`Apple Silicon M1-M4`, `Intel`, `Universal`):** откройте **`VALTIS-1.3.0-macos-universal.dmg`** и перетащите `VALTIS.app` в «Программы» (или запустите `.pkg`). При первом запуске без платного Apple Developer ID нажмите **ПКМ -> Открыть** (или в терминале: `xattr -dr com.apple.quarantine /Applications/VALTIS.app`).
+- **Консольный CLI (`linux-x86-32`, `linux-armv7`, `freebsd-x64`, серверы):** распакуйте архив `cli-headless` и запускайте `./valtis-cli ping <ссылка>` или `./valtis-cli connect <ссылка>`.
 
-> **Про Windows SmartScreen:** пока открытый проект ждет выпуск сертификата SignPath Foundation, Windows может показать экран «Неизвестный издатель» для свежего релиза. Всегда сверяйте SHA-256 файла с `SHA256SUMS.txt`:
+> **Про SmartScreen на Windows:** пока открытый проект ждет одобрения сертификата SignPath Foundation, Windows может показать «Неизвестный издатель». Всегда сверяйте SHA-256 с `SHA256SUMS.txt`:
 > ```powershell
-> Get-FileHash .\VALTIS-1.2.1-x64.msi -Algorithm SHA256
+> Get-FileHash .\VALTIS-1.3.0-x64.msi -Algorithm SHA256
 > ```
 
 ---
