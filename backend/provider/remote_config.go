@@ -252,13 +252,40 @@ func (m *Manager) ApplyRawJSON(raw []byte, pinnedPubKey, source, configURL strin
 	m.mu.Unlock()
 
 	if cachePath != "" {
-		_ = os.MkdirAll(filepath.Dir(cachePath), 0o700)
-		_ = os.WriteFile(cachePath, raw, 0o600)
+		writeAtomicProvider(cachePath, raw)
 		if strings.TrimSpace(pinnedPubKey) != "" {
-			_ = os.WriteFile(cachePath+".pin", []byte(strings.TrimSpace(pinnedPubKey)), 0o600)
+			writeAtomicProvider(cachePath+".pin", []byte(strings.TrimSpace(pinnedPubKey)))
 		}
 	}
 	return m.State(), nil
+}
+
+func writeAtomicProvider(path string, data []byte) {
+	dir := filepath.Dir(path)
+	_ = os.MkdirAll(dir, 0o700)
+	f, err := os.CreateTemp(dir, ".prov-tmp-*")
+	if err != nil {
+		return
+	}
+	tmp := f.Name()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return
+	}
+	_ = os.Chmod(tmp, 0o600)
+	if os.Rename(tmp, path) != nil {
+		_ = os.Remove(tmp)
+	}
 }
 
 // LoadFromCache restores a previously verified RemoteConfig from local disk cache.

@@ -511,3 +511,115 @@ func TestRedTeamSecurityHardeningRegressions(t *testing.T) {
 		t.Fatalf("ConfigureRUEUBridge failed: %+v err=%v", brCfg, err)
 	}
 }
+
+type failingProxyStore struct {
+	failWrite bool
+}
+
+func (f *failingProxyStore) Read() (tunnel.ProxySnapshot, error) { return tunnel.ProxySnapshot{}, nil }
+func (f *failingProxyStore) Write(snap tunnel.ProxySnapshot) error {
+	if f.failWrite {
+		return errors.New("wininet registry denied")
+	}
+	return nil
+}
+
+func TestGPTAuditServerSwitchNoSelfPortConflictAndFailClosedSysProxyAndPEArch(t *testing.T) {
+	// 1. Server switch while ALREADY connected preserves exact ports (zero self-port conflict)
+	//    AND keeps WFP Kill Switch armed (zero StateIdle drop mid-switch).
+	eng := NewSingBoxEngine(state.NewStateService())
+	svc := NewCoreService(eng)
+	_ = svc.AttachStorage(filepath.Join(t.TempDir(), "switch_state.json"))
+
+	tcfg := tunnel.DefaultConfig()
+	tcfg.Mode = tunnel.ModeSOCKS5
+	tcfg.SOCKS5Port = 29761
+	if _, err := svc.UpdateTunnelConfig(tcfg); err != nil {
+		t.Fatalf("UpdateTunnelConfig failed: %v", err)
+	}
+
+	var sawIdleDuringSwitch bool
+	var switching bool
+	eng.AddStateHook(func(st state.ConnectionState, _ RuntimeConfig) error {
+		if switching && st == state.StateIdle {
+			sawIdleDuringSwitch = true
+		}
+		return nil
+	})
+
+	if _, err := svc.StartProfile("ss://YWVzLTI1Ni1nY206c2VjcmV0@127.0.0.1:8388#Node-A"); err != nil {
+		t.Fatalf("StartProfile(Node-A) failed: %v", err)
+	}
+	defer func() { _ = svc.Stop() }()
+
+	switching = true
+	if _, err := svc.StartProfile("ss://YWVzLTI1Ni1nY206c2VjcmV0@127.0.0.1:8389#Node-B"); err != nil {
+		t.Fatalf("StartProfile(Node-B) while connected failed: %v", err)
+	}
+	switching = false
+	if sawIdleDuringSwitch {
+		t.Fatal("server switch while connected MUST NOT fire StateIdle and drop Kill Switch")
+	}
+	if gotPort := svc.GetTunnelStatus().Config.SOCKS5Port; gotPort != 29761 {
+		t.Fatalf("server switch suffered self-port-conflict and mutated port: got %d, want 29761", gotPort)
+	}
+	_ = svc.Stop()
+
+	// 2. System Proxy ApplyPostStart failure MUST be fail-closed (never report CONNECTED)
+	eng2 := NewSingBoxEngine(state.NewStateService())
+	svc2 := NewCoreService(eng2)
+	svc2.mu.Lock()
+	svc2.tunnelEng = tunnel.NewEngine("", &failingProxyStore{failWrite: true})
+	svc2.tunnelConfigured = true
+	svc2.mu.Unlock()
+	spCfg := tunnel.DefaultConfig()
+	spCfg.Mode = tunnel.ModeSystemProxy
+	spCfg.HTTPPort = 29762
+	_, _ = svc2.UpdateTunnelConfig(spCfg)
+	if _, err := svc2.StartProfile("ss://YWVzLTI1Ni1nY206c2VjcmV0@127.0.0.1:8388#FailClosedSysProxy"); err == nil {
+		t.Fatal("expected StartProfile to FAIL when WinINET ApplyPostStart fails")
+	}
+	if st, _ := svc2.GetState(); st.State == state.StateConnected {
+		t.Fatalf("fail-closed violation: state became CONNECTED despite WinINET proxy failure")
+	}
+
+	// 3. Unreadable/corrupt DPAPI store MUST be backed up and NEVER silently overwritten
+	corruptDir := t.TempDir()
+	corruptPath := filepath.Join(corruptDir, "valtis_next_data.json")
+	origBytes := []byte("VALTIS_DPAPI_V1:AAAA_INVALID_OTHER_USER_BLOB")
+	if err := os.WriteFile(corruptPath, origBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svc3 := NewCoreService(NewSingBoxEngine(state.NewStateService()))
+	if err := svc3.AttachStorage(corruptPath); err == nil {
+		t.Fatal("expected AttachStorage to report error on unreadable DPAPI blob")
+	}
+	st3 := svc3.GetSettings()
+	st3.KillSwitch = true
+	svc3.UpdateSettings(st3)
+	afterBytes, err := os.ReadFile(corruptPath)
+	if err != nil || string(afterBytes) != string(origBytes) {
+		t.Fatalf("unreadable storage file was silently overwritten! got %q", string(afterBytes))
+	}
+	baks, _ := filepath.Glob(corruptPath + ".unreadable-*.bak")
+	if len(baks) == 0 {
+		t.Fatal("expected backup file .unreadable-*.bak to be preserved")
+	}
+
+	// 4. PE Machine Architecture Verification catches mismatched arch and accepts matching arch
+	fakePE := make([]byte, 128)
+	fakePE[0], fakePE[1] = 'M', 'Z'
+	fakePE[60] = 64 // e_lfanew = 64
+	fakePE[64], fakePE[65] = 'P', 'E'
+	fakePE[68], fakePE[69] = 0x64, 0x86 // AMD64 (0x8664)
+	pePath := filepath.Join(t.TempDir(), "test.dll")
+	if err := WriteFileAtomic(pePath, fakePE, 0o600); err != nil {
+		t.Fatalf("WriteFileAtomic failed: %v", err)
+	}
+	if err := verifyPEArchAgainst(pePath, peMachineAMD64); err != nil {
+		t.Fatalf("expected AMD64 PE to match AMD64: %v", err)
+	}
+	if err := verifyPEArchAgainst(pePath, peMachineARM64); err == nil {
+		t.Fatal("expected AMD64 PE to fail verification against ARM64")
+	}
+}

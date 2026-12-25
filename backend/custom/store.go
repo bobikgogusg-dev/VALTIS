@@ -291,11 +291,42 @@ func (s *Store) loadAllLocked() {
 	}
 }
 
+func writeAtomicCustom(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".custom-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	_ = os.Chmod(tmp, 0o600)
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
 func (s *Store) saveOverridesLocked() error {
 	if s.dir == "" {
 		return nil
 	}
-	_ = os.MkdirAll(s.dir, 0o700)
 	payload := struct {
 		Overrides map[string]LocationOverride `json:"overrides"`
 		Groups    []string                    `json:"groups"`
@@ -307,29 +338,27 @@ func (s *Store) saveOverridesLocked() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.overridesPath(), b, 0o600)
+	return writeAtomicCustom(s.overridesPath(), b)
 }
 
 func (s *Store) saveOrderLocked() error {
 	if s.dir == "" {
 		return nil
 	}
-	_ = os.MkdirAll(s.dir, 0o700)
 	b, err := json.MarshalIndent(s.order, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.orderPath(), b, 0o600)
+	return writeAtomicCustom(s.orderPath(), b)
 }
 
 func (s *Store) saveDeletedLocked() error {
 	if s.dir == "" {
 		return nil
 	}
-	_ = os.MkdirAll(s.dir, 0o700)
 	b, err := json.MarshalIndent(s.deleted, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.deletedPath(), b, 0o600)
+	return writeAtomicCustom(s.deletedPath(), b)
 }

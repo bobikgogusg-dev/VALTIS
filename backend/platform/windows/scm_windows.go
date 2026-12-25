@@ -57,13 +57,16 @@ func InstallWindowsService(cfg ServiceConfig) error {
 	if existing, err := m.OpenService(cfg.Name); err == nil {
 		defer existing.Close()
 		curCfg, cerr := existing.Config()
-		if cerr == nil {
-			curCfg.BinaryPathName = fmt.Sprintf(`"%s" --service`, cfg.ExePath)
-			curCfg.DisplayName = cfg.DisplayName
-			curCfg.Description = cfg.Description
-			curCfg.StartType = mgr.StartAutomatic
-			curCfg.ServiceStartName = "LocalSystem"
-			_ = existing.UpdateConfig(curCfg)
+		if cerr != nil {
+			return fmt.Errorf("scm query existing service config: %w", cerr)
+		}
+		curCfg.BinaryPathName = fmt.Sprintf(`"%s" --service`, cfg.ExePath)
+		curCfg.DisplayName = cfg.DisplayName
+		curCfg.Description = cfg.Description
+		curCfg.StartType = mgr.StartAutomatic
+		curCfg.ServiceStartName = "LocalSystem"
+		if uerr := existing.UpdateConfig(curCfg); uerr != nil {
+			return fmt.Errorf("scm update existing service config: %w", uerr)
 		}
 		return nil
 	}
@@ -119,14 +122,14 @@ func InstallAndStartWindowsService(cfg ServiceConfig) error {
 	}
 
 	runner := NewServiceTUNRunner(DefaultPipePath)
-	deadline := time.Now().Add(6 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if runner.IsAvailable() {
 			return nil
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	return nil
+	return fmt.Errorf("служба %s запущена, но IPC-канал %s не ответил за 10с", cfg.Name, DefaultPipePath)
 }
 
 // StopAndUninstallWindowsService stops any active TUN/WFP session, stops the SCM service, and deletes it.

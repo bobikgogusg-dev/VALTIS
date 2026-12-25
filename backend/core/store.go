@@ -2,8 +2,10 @@ package core
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"valtis-next/backend/automation"
 	"valtis-next/backend/autoswitch"
@@ -53,17 +55,37 @@ func (s *CoreService) loadFromDisk() error {
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
 		return err
+	}
+	if len(raw) == 0 {
+		return nil
+	}
+	preserveUnreadable := func(reason string, cause error) error {
+		bakPath := fmt.Sprintf("%s.unreadable-%d.bak", path, time.Now().UTC().Unix())
+		_ = WriteFileAtomic(bakPath, raw, 0o600)
+		msg := fmt.Sprintf("не удалось расшифровать/прочитать %s (%s: %v); резервная копия сохранена в %s (перезапись заблокирована)",
+			filepath.Base(path), reason, cause, filepath.Base(bakPath))
+		s.mu.Lock()
+		s.storageReadOnlyErr = msg
+		s.mu.Unlock()
+		if s.engine != nil {
+			s.engine.AppendLog("ERR", "[STORAGE] "+msg)
+		}
+		return fmt.Errorf("storage: %s", msg)
 	}
 	b, err := unprotectStorageBytes(raw)
 	if err != nil {
-		return err
+		return preserveUnreadable("DPAPI / другой пользователь Windows", err)
 	}
 	var d persistedData
 	if err := json.Unmarshal(b, &d); err != nil {
-		return err
+		return preserveUnreadable("поврежденный JSON", err)
 	}
 	s.mu.Lock()
+	s.storageReadOnlyErr = ""
 	defer s.mu.Unlock()
 	if d.Subscriptions != nil {
 		s.subscriptions = d.Subscriptions
@@ -149,7 +171,7 @@ func (s *CoreService) loadFromDisk() error {
 }
 
 func (s *CoreService) saveToDiskLocked() {
-	if s.storagePath == "" {
+	if s.storagePath == "" || s.storageReadOnlyErr != "" {
 		return
 	}
 	ptCopy := s.packetTuning
@@ -231,9 +253,7 @@ func (s *CoreService) saveToDiskLocked() {
 	if enc, eerr := protectStorageBytes(b); eerr == nil && len(enc) > 0 {
 		toWrite = enc
 	}
-	_ = os.MkdirAll(filepath.Dir(s.storagePath), 0o700)
-	tmp := s.storagePath + ".tmp"
-	if err := os.WriteFile(tmp, toWrite, 0o600); err == nil {
-		_ = os.Rename(tmp, s.storagePath)
+	if err := WriteFileAtomic(s.storagePath, toWrite, 0o600); err != nil && s.engine != nil {
+		s.engine.AppendLog("ERR", "[STORAGE] atomic save failed: "+err.Error())
 	}
 }

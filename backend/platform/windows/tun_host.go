@@ -31,11 +31,12 @@ type TUNHost interface {
 
 // SingBoxTUNHost executes an embedded sing-box core with Wintun TUN privileges under LocalSystem.
 type SingBoxTUNHost struct {
-	mu         sync.Mutex
-	inst       *box.Box
-	cancel     context.CancelFunc
-	trafficMgr *trafficcontrol.Manager
-	iface      string
+	mu          sync.Mutex
+	inst        *box.Box
+	cancel      context.CancelFunc
+	trafficMgr  *trafficcontrol.Manager
+	iface       string
+	closingDone chan struct{}
 }
 
 // NewSingBoxTUNHost constructs a real sing-box TUN host for the ValtisNext Windows Service.
@@ -69,16 +70,16 @@ func checkWintunDLLPresent() error {
 		return nil
 	}
 	dir := filepath.Dir(exe)
-	candidates := []string{
-		filepath.Join(dir, "wintun.dll"),
-		filepath.Join(os.Getenv("SystemRoot"), "System32", "wintun.dll"),
+	// Strictly prefer bundled wintun.dll next to ValtisNext.exe and verify PE machine architecture matches GOARCH.
+	bundled := filepath.Join(dir, "wintun.dll")
+	if st, serr := os.Stat(bundled); serr == nil && !st.IsDir() && st.Size() > 0 {
+		return core.VerifyPEArchMatch(bundled)
 	}
-	for _, p := range candidates {
-		if st, serr := os.Stat(p); serr == nil && !st.IsDir() && st.Size() > 0 {
-			return nil
-		}
+	sysPath := filepath.Join(os.Getenv("SystemRoot"), "System32", "wintun.dll")
+	if st, serr := os.Stat(sysPath); serr == nil && !st.IsDir() && st.Size() > 0 {
+		return core.VerifyPEArchMatch(sysPath)
 	}
-	return fmt.Errorf("wintun.dll not found next to %s (reinstall VALTIS via VALTIS-Setup)", exe)
+	return fmt.Errorf("wintun.dll не найден рядом с %s (переустановите VALTIS через MSI-установщик)", exe)
 }
 
 // StartTUN replaces any active TUN instance with a fresh sing-box TUN adapter from rawJSON.
@@ -86,7 +87,9 @@ func (h *SingBoxTUNHost) StartTUN(rawJSON []byte) (string, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	h.stopLocked()
+	if err := h.stopLocked(); err != nil {
+		return "", err
+	}
 
 	if err := checkWintunDLLPresent(); err != nil {
 		return "", err
@@ -150,11 +153,21 @@ func (h *SingBoxTUNHost) StartTUN(rawJSON []byte) (string, error) {
 func (h *SingBoxTUNHost) StopTUN() error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.stopLocked()
-	return nil
+	return h.stopLocked()
 }
 
-func (h *SingBoxTUNHost) stopLocked() {
+func (h *SingBoxTUNHost) stopLocked() error {
+	// If a previous close is still winding down Wintun, wait for it and clear completed ownership before proceeding.
+	if prev := h.closingDone; prev != nil {
+		select {
+		case <-prev:
+			h.closingDone = nil
+			h.inst = nil
+			h.iface = ""
+		case <-time.After(8 * time.Second):
+			return errors.New("tun-host busy: previous valtis-tun0 adapter is still shutting down")
+		}
+	}
 	if h.trafficMgr != nil {
 		h.trafficMgr.CloseAllConnections()
 		h.trafficMgr = nil
@@ -165,18 +178,25 @@ func (h *SingBoxTUNHost) stopLocked() {
 	}
 	if h.inst != nil {
 		inst := h.inst
-		h.inst = nil
 		done := make(chan struct{})
+		h.closingDone = done
 		go func() {
 			_ = inst.Close()
 			close(done)
 		}()
 		select {
 		case <-done:
-		case <-time.After(3 * time.Second):
+			h.closingDone = nil
+			h.inst = nil
+			h.iface = ""
+		case <-time.After(8 * time.Second):
+			// Keep ownership marked busy until inst.Close() finishes so StartTUN cannot create a duplicate valtis-tun0!
+			return errors.New("tun-host stop timed out waiting for Wintun adapter release")
 		}
+	} else {
+		h.iface = ""
 	}
-	h.iface = ""
+	return nil
 }
 
 // TUNStatus reports whether the privileged Wintun adapter is currently running.

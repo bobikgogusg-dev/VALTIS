@@ -51,12 +51,12 @@ func AllModes() []ModeInfo {
 		},
 		{
 			ID:                ModeTProxy,
-			Name:              "TProxy (прозрачный прокси)",
+			Name:              "TProxy (Linux / локальный mixed на Windows)",
 			ShortLabel:        "TProxy",
-			Description:       "Прозрачный перехват TCP/UDP через WFP Redirect (Windows) или iptables/nftables (Linux) без виртуального TUN-интерфейса.",
-			RequiresAdmin:     true,
+			Description:       "На Linux: прозрачный перехват TCP/UDP через iptables/nftables. На Windows: локальный mixed-порт без перехвата ОС (для всей ОС выберите TUN).",
+			RequiresAdmin:     false,
 			KillSwitchSupport: KillSwitchPartial,
-			Warning:           "Kill Switch в TProxy покрывает перенаправленный TCP/UDP трафик, но не ICMP/raw-пакеты.",
+			Warning:           "На Windows TProxy НЕ перехватывает системный трафик автоматически (только приложения, направленные на порт TProxy). Для полной защиты ОС используйте TUN.",
 		},
 		{
 			ID:                ModeSOCKS5,

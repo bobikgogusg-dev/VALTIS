@@ -233,16 +233,18 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
       : 'bg-[#64748B]'
 
   return (
-    <div className="flex-1 grid grid-cols-[348px_1fr] min-h-0 overflow-hidden bg-[#090B0E] vt-page-enter">
-      {/* Left 3D/2D Connection Control Stage */}
-      <aside className="border-r border-white/[0.08] flex flex-col justify-between min-h-0 overflow-y-auto bg-[#0B0E13] p-4 gap-3">
+    <div className="flex-1 grid grid-cols-1 grid-rows-[auto_minmax(0,1fr)] md:grid-rows-1 md:grid-cols-[276px_minmax(0,1fr)] lg:grid-cols-[312px_minmax(0,1fr)] xl:grid-cols-[348px_minmax(0,1fr)] min-h-0 overflow-hidden bg-[#090B0E] vt-page-enter">
+      {/* Left 3D/2D Connection Control Stage (reflows cleanly above ServerList on <768px split-screen) */}
+      <aside className="border-b md:border-b-0 md:border-r border-white/[0.08] flex flex-col justify-between min-h-0 max-h-[42vh] md:max-h-none overflow-y-auto bg-[#0B0E13] p-3 lg:p-4 gap-2.5 lg:gap-3">
         {/* 1. Compact Bordered Collapsible 3D / 2D Self-Hosted Route Map */}
-        <RouteMapStage
-          countryCode={activeProfile?.country}
-          serverName={activeName}
-          latencyText={activeLatency}
-          state={connState}
-        />
+        <div className="hidden md:block">
+          <RouteMapStage
+            countryCode={activeProfile?.country}
+            serverName={activeName}
+            latencyText={activeLatency}
+            state={connState}
+          />
+        </div>
 
         {/* 2. Sculpted 3D Connect Actuator + Concise Active Node Pill */}
         <div className="shrink-0 flex flex-col items-center text-center py-0.5">

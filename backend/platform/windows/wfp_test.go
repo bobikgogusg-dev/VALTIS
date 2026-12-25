@@ -325,3 +325,26 @@ func TestWFPMultiHopPermitsChainEntryIP(t *testing.T) {
 		t.Fatalf("Multi-Hop WFP must permit ChainEntryOutbound server IP: got %v, want %v", spy.ops, want)
 	}
 }
+
+func TestClampWindowToWorkAreaAcrossResolutionsAndDPI(t *testing.T) {
+	cases := []struct {
+		name         string
+		workW, workH int
+	}{
+		{"1280x720@100%", 1280, 680},
+		{"1366x768@125%", 1093, 574},
+		{"1920x1080@150%", 1280, 680},
+		{"2560x1440@150%", 1707, 912},
+		{"3840x2160@200%", 1920, 1032},
+		{"compact-700x500", 700, 500},
+	}
+	for _, tc := range cases {
+		w, h, minW, minH := clampWindowToWorkArea(tc.workW, tc.workH, 1100, 720, 680, 480)
+		if w > tc.workW || h > tc.workH {
+			t.Fatalf("%s: window %dx%d exceeds work area %dx%d", tc.name, w, h, tc.workW, tc.workH)
+		}
+		if minW > w || minH > h {
+			t.Fatalf("%s: min size %dx%d exceeds initial window %dx%d", tc.name, minW, minH, w, h)
+		}
+	}
+}

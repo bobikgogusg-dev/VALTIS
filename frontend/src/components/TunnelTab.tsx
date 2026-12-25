@@ -200,7 +200,7 @@ export const TunnelTab: React.FC = () => {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="vt-panel vt-modal-enter w-full max-w-md rounded-xl p-5 space-y-4"
+            className="vt-panel vt-modal-enter w-full max-w-md max-h-[calc(100vh-2rem)] overflow-y-auto rounded-xl p-5 space-y-4"
           >
             <div className="flex items-center gap-2 text-[#FBBF24] text-sm font-semibold">
               <AlertTriangle className="w-4 h-4 shrink-0" strokeWidth={1.6} />

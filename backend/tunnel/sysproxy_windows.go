@@ -20,8 +20,11 @@ const (
 	perConnFlags            = 1  // INTERNET_PER_CONN_FLAGS
 	perConnProxyServer      = 2  // INTERNET_PER_CONN_PROXY_SERVER
 	perConnProxyBypass      = 3  // INTERNET_PER_CONN_PROXY_BYPASS
+	perConnAutoConfigURL    = 4  // INTERNET_PER_CONN_AUTOCONFIG_URL
 	proxyTypeDirect         = 1  // PROXY_TYPE_DIRECT
 	proxyTypeProxy          = 2  // PROXY_TYPE_PROXY
+	proxyTypeAutoProxyURL   = 4  // PROXY_TYPE_AUTO_PROXY_URL
+	proxyTypeAutoDetect     = 8  // PROXY_TYPE_AUTO_DETECT
 	defaultProxyBypassLocal = "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;<local>"
 )
 
@@ -40,11 +43,14 @@ type internetPerConnOptionList struct {
 	Options     *internetPerConnOption
 }
 
-// ProxySnapshot captures pre-existing Windows WinINET proxy settings for exact restoration.
+// ProxySnapshot captures pre-existing Windows WinINET proxy settings (including PAC & Auto-Detect) for exact restoration.
 type ProxySnapshot struct {
-	Enable   uint32
-	Server   string
-	Override string
+	Enable        uint32
+	Server        string
+	Override      string
+	AutoConfigURL string
+	AutoDetect    bool
+	RawFlags      uint32
 }
 
 // SystemProxyStore abstracts OS proxy settings so unit tests never mutate host registry.
@@ -72,6 +78,13 @@ func (windowsWinInetStore) Read() (ProxySnapshot, error) {
 	if v, _, err := k.GetStringValue("ProxyOverride"); err == nil {
 		snap.Override = v
 	}
+	if v, _, err := k.GetStringValue("AutoConfigURL"); err == nil {
+		snap.AutoConfigURL = v
+	}
+	if flags, ok := queryWinInetFlags(); ok {
+		snap.RawFlags = flags
+		snap.AutoDetect = (flags & proxyTypeAutoDetect) != 0
+	}
 	return snap, nil
 }
 
@@ -80,35 +93,88 @@ func (windowsWinInetStore) Write(snap ProxySnapshot) error {
 	// atomically updates Connections\DefaultConnectionSettings (picked up instantly by Chrome/Edge/WinHTTP).
 	perConnErr := applyWinInetPerConnection(snap)
 
-	// 2. Also sync registry keys for legacy readers and notify WinINET.
+	// 2. Also sync registry keys (including AutoConfigURL) for legacy readers and notify WinINET.
 	k, regErr := registry.OpenKey(registry.CURRENT_USER, winInetRegPath, registry.SET_VALUE)
 	if regErr == nil {
 		defer k.Close()
-		_ = k.SetDWordValue("ProxyEnable", snap.Enable)
-		_ = k.SetStringValue("ProxyServer", snap.Server)
-		_ = k.SetStringValue("ProxyOverride", snap.Override)
-		notifyWinInetChange()
-		return nil
+		var writeErr error
+		if err := k.SetDWordValue("ProxyEnable", snap.Enable); err != nil {
+			writeErr = err
+		}
+		if err := k.SetStringValue("ProxyServer", snap.Server); err != nil && writeErr == nil {
+			writeErr = err
+		}
+		if err := k.SetStringValue("ProxyOverride", snap.Override); err != nil && writeErr == nil {
+			writeErr = err
+		}
+		if strings.TrimSpace(snap.AutoConfigURL) != "" {
+			if err := k.SetStringValue("AutoConfigURL", snap.AutoConfigURL); err != nil && writeErr == nil {
+				writeErr = err
+			}
+		} else {
+			_ = k.DeleteValue("AutoConfigURL")
+		}
+		if writeErr == nil || perConnErr == nil {
+			notifyWinInetChange()
+			return nil
+		}
+		return fmt.Errorf("wininet proxy update failed (api=%v, reg=%w)", perConnErr, writeErr)
 	}
 	if perConnErr == nil {
 		notifyWinInetChange()
 		return nil
 	}
-	return regErr
+	return fmt.Errorf("wininet proxy update failed (api=%v, reg=%w)", perConnErr, regErr)
 }
 
 var (
-	wininetDLL        = windows.NewLazySystemDLL("wininet.dll")
-	procInternetSetOp = wininetDLL.NewProc("InternetSetOptionW")
+	wininetDLL          = windows.NewLazySystemDLL("wininet.dll")
+	procInternetSetOp   = wininetDLL.NewProc("InternetSetOptionW")
+	procInternetQueryOp = wininetDLL.NewProc("InternetQueryOptionW")
 )
+
+func queryWinInetFlags() (uint32, bool) {
+	if procInternetQueryOp.Find() != nil {
+		return 0, false
+	}
+	opts := [1]internetPerConnOption{
+		{Option: perConnFlags},
+	}
+	list := internetPerConnOptionList{
+		Size:        uint32(unsafe.Sizeof(internetPerConnOptionList{})),
+		Connection:  nil,
+		OptionCount: 1,
+		Options:     &opts[0],
+	}
+	sz := list.Size
+	ret, _, _ := procInternetQueryOp.Call(
+		0,
+		uintptr(internetOptionPerConn),
+		uintptr(unsafe.Pointer(&list)),
+		uintptr(unsafe.Pointer(&sz)),
+	)
+	if ret == 0 {
+		return 0, false
+	}
+	return uint32(opts[0].Value), true
+}
 
 func applyWinInetPerConnection(snap ProxySnapshot) error {
 	if procInternetSetOp.Find() != nil {
 		return fmt.Errorf("wininet InternetSetOptionW unavailable")
 	}
-	flags := uint32(proxyTypeDirect)
-	if snap.Enable != 0 && snap.Server != "" {
-		flags = proxyTypeDirect | proxyTypeProxy
+	flags := snap.RawFlags
+	if flags == 0 {
+		flags = proxyTypeDirect
+		if snap.Enable != 0 && snap.Server != "" {
+			flags |= proxyTypeProxy
+		}
+		if strings.TrimSpace(snap.AutoConfigURL) != "" {
+			flags |= proxyTypeAutoProxyURL
+		}
+		if snap.AutoDetect {
+			flags |= proxyTypeAutoDetect
+		}
 	}
 	srvPtr, err := windows.UTF16PtrFromString(snap.Server)
 	if err != nil {
@@ -118,11 +184,16 @@ func applyWinInetPerConnection(snap ProxySnapshot) error {
 	if err != nil {
 		return err
 	}
+	pacPtr, err := windows.UTF16PtrFromString(snap.AutoConfigURL)
+	if err != nil {
+		return err
+	}
 
-	opts := [3]internetPerConnOption{
+	opts := [4]internetPerConnOption{
 		{Option: perConnFlags, Value: uintptr(flags)},
 		{Option: perConnProxyServer, Value: uintptr(unsafe.Pointer(srvPtr))},
 		{Option: perConnProxyBypass, Value: uintptr(unsafe.Pointer(bypassPtr))},
+		{Option: perConnAutoConfigURL, Value: uintptr(unsafe.Pointer(pacPtr))},
 	}
 	list := internetPerConnOptionList{
 		Size:        uint32(unsafe.Sizeof(internetPerConnOptionList{})),
@@ -176,15 +247,17 @@ func (m *SystemProxyManager) Apply(proxyAddr string) error {
 
 	if !m.hasSnapshot {
 		snap, err := m.store.Read()
-		if err == nil {
-			m.snapshot = snap
+		if err != nil {
+			return fmt.Errorf("tunnel: failed to snapshot existing Windows system proxy (refusing to overwrite): %w", err)
 		}
+		m.snapshot = snap
 		m.hasSnapshot = true
 	}
 	next := ProxySnapshot{
 		Enable:   1,
 		Server:   proxyAddr,
 		Override: defaultProxyBypassLocal,
+		RawFlags: proxyTypeDirect | proxyTypeProxy,
 	}
 	if err := m.store.Write(next); err != nil {
 		return fmt.Errorf("tunnel: failed to apply Windows system proxy: %w", err)

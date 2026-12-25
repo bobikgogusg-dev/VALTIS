@@ -25,7 +25,7 @@ import (
 
 // Build metadata injected via reproducible -ldflags at release time.
 var (
-	version   = "1.1.7"
+	version   = "1.1.8"
 	commit    = "dev"
 	buildDate = ""
 )
@@ -134,7 +134,13 @@ func main() {
 	engine := core.NewSingBoxEngine(stateSvc)
 	engine.SetRemoteTUNRunner(winplatform.NewServiceTUNRunner(winplatform.DefaultPipePath))
 	coreSvc := core.NewCoreService(engine)
-	_ = coreSvc.AttachStorage(filepath.Join(appDir, "valtis_next_data.json"))
+	if serr := coreSvc.AttachStorage(filepath.Join(appDir, "valtis_next_data.json")); serr != nil {
+		log.Printf("VALTIS_NEXT storage load warning: %v", serr)
+	}
+	engine.SetCrashHandler(func(reason string) {
+		coreSvc.CleanupTunnelOnExit()
+		coreSvc.NotifyUser("error", "Соединение прервано", reason)
+	})
 	core.AttachTUNServiceHooks(coreSvc, winplatform.IsElevated, winplatform.TriggerElevatedServiceInstall)
 	coreSvc.EnableUnprivilegedDesktopDefaults()
 	core.AttachProcessLister(coreSvc, func() []core.RunningProcess {
@@ -275,12 +281,13 @@ func main() {
 		}()
 	}
 
+	winW, winH, minW, minH := winplatform.ComputeClampedWindowSize(1100, 720, 680, 480)
 	win := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:            brandTitle + " 1.1",
-		Width:            1100,
-		Height:           730,
-		MinWidth:         880,
-		MinHeight:        600,
+		Width:            winW,
+		Height:           winH,
+		MinWidth:         minW,
+		MinHeight:        minH,
 		BackgroundColour: application.NewRGB(9, 11, 14),
 		URL:              "/",
 	})

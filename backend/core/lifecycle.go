@@ -61,6 +61,7 @@ type SingBoxEngine struct {
 	remoteActive bool
 	reloading    bool
 	xraySidecar  *XraySidecar
+	onCrash      func(reason string)
 	lastCfg      RuntimeConfig
 	startedAt    time.Time
 	metrics      Metrics
@@ -173,6 +174,33 @@ func (a engineLogAdapter) WriteMessage(level sblog.Level, message string) {
 	a.engine.AppendLog("sing-box/"+lvl, message)
 }
 
+// SetCrashHandler registers a callback invoked if a critical child sidecar (e.g. xray.exe) dies unexpectedly.
+func (e *SingBoxEngine) SetCrashHandler(fn func(reason string)) {
+	e.mu.Lock()
+	e.onCrash = fn
+	e.mu.Unlock()
+}
+
+func (e *SingBoxEngine) handleXrayUnexpectedExit(sc *XraySidecar, errText string) {
+	msg := "ядро Xray-core неожиданно завершилось"
+	if errText != "" {
+		msg += ": " + errText
+	}
+	e.mu.Lock()
+	if e.xraySidecar != sc {
+		e.mu.Unlock()
+		return
+	}
+	e.appendLogLocked("ERR", "[XRAY-WATCHDOG] "+msg)
+	e.stopLocked()
+	e.metrics.LastError = msg
+	cb := e.onCrash
+	e.mu.Unlock()
+	if cb != nil {
+		cb(msg)
+	}
+}
+
 // Start launches the embedded sing-box core with the supplied RuntimeConfig.
 func (e *SingBoxEngine) Start(cfg RuntimeConfig) error {
 	e.mu.Lock()
@@ -252,6 +280,12 @@ func (e *SingBoxEngine) Start(cfg RuntimeConfig) error {
 		}
 		e.remoteActive = true
 		e.xraySidecar = launchedXray
+		if launchedXray != nil {
+			scRef := launchedXray
+			scRef.WatchExit(func(errText string) {
+				e.handleXrayUnexpectedExit(scRef, errText)
+			})
+		}
 		e.lastCfg = cfg
 		e.startedAt = time.Now().UTC()
 		e.lastUpBytes = 0
@@ -333,6 +367,12 @@ func (e *SingBoxEngine) Start(cfg RuntimeConfig) error {
 	e.inst = inst
 	e.cancel = cancel
 	e.xraySidecar = launchedXray
+	if launchedXray != nil {
+		scRef := launchedXray
+		scRef.WatchExit(func(errText string) {
+			e.handleXrayUnexpectedExit(scRef, errText)
+		})
+	}
 	tm := trafficcontrol.NewManager()
 	if r := inst.Router(); r != nil {
 		r.AppendTracker(tm)

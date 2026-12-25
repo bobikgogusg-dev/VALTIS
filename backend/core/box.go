@@ -326,6 +326,10 @@ func BuildSingBoxJSON(cfg RuntimeConfig) ([]byte, error) {
 						cidr := ip4.String() + "/32"
 						excludeCIDRs = append(excludeCIDRs, cidr)
 						xrayDirectRules = append(xrayDirectRules, map[string]any{"ip_cidr": []string{cidr}, "outbound": "direct"})
+					} else if len(ip) == net.IPv6len {
+						cidr := ip.String() + "/128"
+						excludeCIDRs = append(excludeCIDRs, cidr)
+						xrayDirectRules = append(xrayDirectRules, map[string]any{"ip_cidr": []string{cidr}, "outbound": "direct"})
 					}
 				}
 			}

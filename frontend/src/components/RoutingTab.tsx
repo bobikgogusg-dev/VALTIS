@@ -367,7 +367,7 @@ export const RoutingTab: React.FC = () => {
         {/* User rules editor */}
         <section className="vt-panel rounded-xl p-4 space-y-3">
           <div className="text-sm font-semibold text-valtis-mint">Пользовательские правила (user-rules.json)</div>
-          <div className="grid grid-cols-[120px_1fr_95px_auto] gap-1.5">
+          <div className="grid grid-cols-1 sm:grid-cols-[120px_minmax(0,1fr)_95px_auto] gap-1.5">
             <select
               value={ruleType}
               onChange={(e) => setRuleType(e.target.value as RuleType)}

@@ -102,7 +102,7 @@ Open-source VPN-клиент для Windows на базе **Wails v3 + Go + Reac
 powershell -ExecutionPolicy Bypass -File .\scripts\build_all.ps1 -Arch amd64
 
 # Проверка хеша перед запуском
-Get-FileHash .\VALTIS-1.1.7-x64.msi -Algorithm SHA256
+Get-FileHash .\VALTIS-1.1.8-x64.msi -Algorithm SHA256
 ```
 
 ## Лицензия

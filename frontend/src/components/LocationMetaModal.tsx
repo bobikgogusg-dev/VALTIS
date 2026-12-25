@@ -64,20 +64,20 @@ export const LocationMetaModal: React.FC<LocationMetaModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label="Редактирование локации"
-        className="vt-panel vt-modal-enter w-full max-w-md rounded-xl overflow-hidden"
+        className="vt-panel vt-modal-enter w-full max-w-md max-h-[calc(100vh-2rem)] flex flex-col rounded-xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-4 py-3 border-b border-valtis-cyan/15 flex items-center justify-between bg-black/40">
+        <div className="shrink-0 px-4 py-3 border-b border-valtis-cyan/15 flex items-center justify-between bg-black/40">
           <div className="min-w-0">
             <div className="text-[10px] font-mono text-valtis-cyan uppercase">Переименование, теги и группа</div>
             <div className="text-sm font-semibold text-white truncate">{stripFlagEmojis(profile.name)}</div>
           </div>
-          <button type="button" onClick={onClose} className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10">
+          <button type="button" onClick={onClose} aria-label="Закрыть" className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10">
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="p-4 space-y-3 text-xs">
+        <div className="p-4 space-y-3 text-xs overflow-y-auto">
           <label className="block space-y-1">
             <span className="text-slate-400">Локальное имя (сохраняется при обновлении подписки)</span>
             <input

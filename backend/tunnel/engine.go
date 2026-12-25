@@ -113,8 +113,31 @@ func (e *Engine) saveLocked() {
 	if err != nil {
 		return
 	}
-	_ = os.MkdirAll(filepath.Dir(e.storagePath), 0o700)
-	_ = os.WriteFile(e.storagePath, b, 0o600)
+	dir := filepath.Dir(e.storagePath)
+	_ = os.MkdirAll(dir, 0o700)
+	f, err := os.CreateTemp(dir, ".tunnel-cfg-*")
+	if err != nil {
+		return
+	}
+	tmp := f.Name()
+	if _, err := f.Write(b); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return
+	}
+	_ = os.Chmod(tmp, 0o600)
+	if err := os.Rename(tmp, e.storagePath); err != nil {
+		_ = os.Remove(tmp)
+	}
 }
 
 // Config returns a copy of the persisted TunnelConfig.

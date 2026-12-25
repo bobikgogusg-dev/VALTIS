@@ -206,11 +206,11 @@ export const ProbeDetailsModal: React.FC<ProbeDetailsModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label="Детали проверки локации"
-        className="vt-panel vt-modal-enter w-full max-w-lg rounded-xl overflow-hidden"
+        className="vt-panel vt-modal-enter w-full max-w-lg max-h-[calc(100vh-2rem)] flex flex-col rounded-xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-4 py-3 border-b border-valtis-cyan/15 flex items-center justify-between gap-2 bg-black/40">
+        <div className="shrink-0 px-4 py-3 border-b border-valtis-cyan/15 flex items-center justify-between gap-2 bg-black/40">
           <div className="min-w-0">
             <div className="flex items-center gap-2 text-xs font-mono text-valtis-cyan uppercase tracking-wider">
               <span>Full Probe Details</span>
@@ -271,7 +271,7 @@ export const ProbeDetailsModal: React.FC<ProbeDetailsModalProps> = ({
         )}
 
         {/* Body */}
-        <div className="p-4 space-y-3 text-xs">
+        <div className="p-4 space-y-3 text-xs overflow-y-auto flex-1">
           {/* Warning banners */}
           {icmpAdminSkipped && (
             <div className="rounded-xl border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200 flex items-center gap-2">

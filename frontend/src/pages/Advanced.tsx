@@ -419,9 +419,38 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab }) => {
   const isLocked = (k: string) => Boolean(lockedMap[k])
 
   return (
-    <div className="flex-1 min-h-0 flex overflow-hidden bg-[#090B0E] vt-page-enter">
-      {/* Left Fixed Precision Sidebar */}
-      <aside className="w-[220px] shrink-0 border-r border-white/[0.08] bg-[#0D1016] overflow-y-auto py-3 px-2.5 space-y-4">
+    <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden bg-[#090B0E] vt-page-enter">
+      {/* Compact Horizontal Tab Strip on <768px split-screen */}
+      <nav
+        aria-label="Разделы настроек"
+        className="md:hidden shrink-0 border-b border-white/[0.08] bg-[#0D1016] px-2.5 py-2 flex items-center gap-1.5 overflow-x-auto"
+      >
+        {SIDEBAR_GROUPS.flatMap((grp) => grp.items).map((item) => {
+          const Icon = item.icon
+          const active = tab === item.id
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setTab(item.id)}
+              className={`vt-btn shrink-0 px-2.5 py-1.5 rounded-lg text-[11px] ${
+                active
+                  ? 'bg-[#171C24] text-[#F8FAFC] font-medium border border-valtis-cyan/35'
+                  : 'text-[#94A3B8] hover:text-[#F8FAFC] bg-transparent border border-white/[0.06]'
+              }`}
+            >
+              <Icon
+                className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-valtis-cyan' : 'text-[#64748B]'}`}
+                strokeWidth={1.6}
+              />
+              <span>{item.label}</span>
+            </button>
+          )
+        })}
+      </nav>
+
+      {/* Left Precision Sidebar (Desktop md+) */}
+      <aside className="hidden md:block w-[196px] lg:w-[220px] shrink-0 border-r border-white/[0.08] bg-[#0D1016] overflow-y-auto py-3 px-2.5 space-y-4">
         {SIDEBAR_GROUPS.map((grp) => (
           <div key={grp.group} className="space-y-0.5">
             <div className="px-2.5 pb-1 text-[10px] font-mono uppercase tracking-wider text-[#64748B]">
@@ -454,7 +483,7 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab }) => {
       </aside>
 
       {/* Right Scrollable Settings Content Pane */}
-      <main className="flex-1 min-w-0 overflow-y-auto bg-[#090B0E] px-6 py-5">
+      <main className="flex-1 min-w-0 overflow-y-auto bg-[#090B0E] px-4 md:px-6 py-4 md:py-5">
         <div className="max-w-3xl mx-auto">
           {tab === 'connections' && <ConnectionsTab />}
           {tab === 'security' && (

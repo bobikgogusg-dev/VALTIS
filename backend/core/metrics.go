@@ -147,7 +147,9 @@ type KillSwitchStatusProvider interface {
 // CoreService is bound into Wails v3 so React dispatches commands and reads snapshots from Go.
 type CoreService struct {
 	mu                 sync.RWMutex
+	connectMu          sync.Mutex
 	engine             *SingBoxEngine
+	storageReadOnlyErr string
 	subscriptions      []Subscription
 	profiles           []Profile
 	activeProfileID    string
@@ -429,35 +431,31 @@ func (s *CoreService) DeleteSubscription(subID string) ([]Profile, error) {
 
 // StartProfile parses a URI (or matches an existing profile ID) and starts the embedded sing-box core.
 func (s *CoreService) StartProfile(uriOrID string) (Metrics, error) {
-	return s.startProfileInternal(uriOrID, false)
+	s.connectMu.Lock()
+	defer s.connectMu.Unlock()
+	return s.startProfileLocked(uriOrID, false)
 }
 
 // reloadActiveProfile cleanly restarts the currently active profile through the full TunnelEngine
-// lifecycle (preserving TUN / ValtisNext service, Xray sidecar, SRS rules, Multi-Hop, and Proxy Guard)
+// lifecycle (preserving TUN / ValtisNext service, Xray sidecar, SRS rules, Multi-Hop, WFP Kill Switch, and Proxy Guard)
 // without emitting spurious disconnect/connect notifications.
 func (s *CoreService) reloadActiveProfile() error {
+	s.connectMu.Lock()
+	defer s.connectMu.Unlock()
 	if s.engine == nil || s.engine.Status().State != state.StateConnected {
 		return nil
 	}
 	s.mu.RLock()
 	activeID := s.activeProfileID
-	tEng := s.tunnelEng
 	s.mu.RUnlock()
 	if strings.TrimSpace(activeID) == "" {
 		return nil
 	}
-	// Keep WFP Kill Switch ARMED across reload / autopilot gear-shift so zero packets leak in clear!
-	s.engine.BeginReload()
-	defer s.engine.EndReload()
-	if tEng != nil {
-		_ = tEng.Stop()
-	}
-	_ = s.engine.Stop()
-	_, err := s.startProfileInternal(activeID, true)
+	_, err := s.startProfileLocked(activeID, true)
 	return err
 }
 
-func (s *CoreService) startProfileInternal(uriOrID string, silent bool) (Metrics, error) {
+func (s *CoreService) startProfileLocked(uriOrID string, silent bool) (Metrics, error) {
 	trimmed := strings.TrimSpace(uriOrID)
 	if trimmed == "" {
 		return s.GetMetrics(), errors.New("core: empty profile uri or id")
@@ -520,15 +518,28 @@ func (s *CoreService) startProfileInternal(uriOrID string, silent bool) (Metrics
 	useTunnelEngine := tConfigured && tEng != nil
 	effectiveMode := cfgSettings.Mode
 	effectiveKillSwitch := cfgSettings.KillSwitch
+
+	// If already connected (server switch / hot-reload / wake reconnect), keep WFP Kill Switch ARMED
+	// while stopping the previous core BEFORE Prepare() so VALTIS never conflicts with its own open ports!
+	wasConnected := s.engine != nil && s.engine.Status().State == state.StateConnected
+	if wasConnected {
+		s.engine.BeginReload()
+		defer s.engine.EndReload()
+		if useTunnelEngine {
+			_ = tEng.Stop()
+		}
+		_ = s.engine.Stop()
+	}
+
 	if useTunnelEngine {
 		eff, inb, terr := tEng.Prepare(chosen.ID, cfgSettings.KillSwitch)
-		// Auto-resolve ALL busy local proxy ports cleanly (e.g. when both SOCKS5 and HTTP ports are occupied by another app).
+		// Auto-resolve ALL busy local proxy ports cleanly WITHOUT recursively re-entering StartProfile!
 		for attempt := 0; attempt < 3 && terr != nil; attempt++ {
 			var ce *tunnel.ConflictError
 			if !errors.As(terr, &ce) || ce.Kind != "port" || ce.SuggestedPort <= 0 {
 				break
 			}
-			if _, aerr := s.ApplySuggestedFreePort(); aerr != nil {
+			if _, aerr := s.applySuggestedFreePortNoReload(); aerr != nil {
 				break
 			}
 			eff, inb, terr = tEng.Prepare(chosen.ID, cfgSettings.KillSwitch)
@@ -608,7 +619,13 @@ func (s *CoreService) startProfileInternal(uriOrID string, silent bool) (Metrics
 	}
 	if useTunnelEngine {
 		if err := tEng.ApplyPostStart(preparedTunnel, effectiveKillSwitch); err != nil {
-			s.engine.AppendLog("WARN", "System proxy warning: "+err.Error())
+			// Fail-closed: NEVER report CONNECTED when OS System Proxy failed to apply!
+			_ = tEng.Stop()
+			s.engine.EndReload()
+			_ = s.engine.Stop()
+			s.engine.AppendLog("ERR", "[SHIELD] Fail-closed abort: failed to apply Windows System Proxy: "+err.Error())
+			s.NotifyUser("error", "Ошибка системного прокси", "Не удалось применить системный прокси Windows: "+err.Error())
+			return s.GetMetrics(), err
 		}
 	}
 	s.engine.AppendLog("INFO", fmt.Sprintf("[SHIELD] Active (mode=%s, handshake=%v, anti16kb=%v, fragment=%s, ks=%v)",
@@ -639,6 +656,8 @@ func (s *CoreService) startProfileInternal(uriOrID string, silent bool) (Metrics
 // Stop halts the active tunnel cleanly, restores Windows System Proxy BEFORE closing listeners,
 // and tears down WFP filters cleanly (ON/OFF transition guard).
 func (s *CoreService) Stop() error {
+	s.connectMu.Lock()
+	defer s.connectMu.Unlock()
 	s.stopAegisAutopilot()
 	wasActive := s.engine.Status().State != state.StateIdle
 	s.mu.Lock()

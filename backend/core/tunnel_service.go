@@ -35,13 +35,14 @@ func checkWintunBesideExe() bool {
 	if err != nil {
 		return false
 	}
-	for _, p := range []string{
-		filepath.Join(filepath.Dir(exe), "wintun.dll"),
-		filepath.Join(os.Getenv("SystemRoot"), "System32", "wintun.dll"),
-	} {
-		if st, serr := os.Stat(p); serr == nil && !st.IsDir() && st.Size() > 0 {
-			return true
-		}
+	// Prefer bundled wintun.dll next to ValtisNext.exe and verify its PE architecture matches GOARCH.
+	bundled := filepath.Join(filepath.Dir(exe), "wintun.dll")
+	if st, serr := os.Stat(bundled); serr == nil && !st.IsDir() && st.Size() > 0 {
+		return VerifyPEArchMatch(bundled) == nil
+	}
+	sysPath := filepath.Join(os.Getenv("SystemRoot"), "System32", "wintun.dll")
+	if st, serr := os.Stat(sysPath); serr == nil && !st.IsDir() && st.Size() > 0 {
+		return VerifyPEArchMatch(sysPath) == nil
 	}
 	return false
 }
@@ -92,7 +93,11 @@ func (s *CoreService) InstallTUNService() (TUNServiceInfo, error) {
 	if err := fn(); err != nil {
 		return s.GetTUNServiceStatus(), err
 	}
-	// Automatically switch to TUN mode once the LocalSystem service is live!
+	// Switch to TUN mode ONLY after confirming the LocalSystem IPC pipe & matching wintun.dll are truly ready.
+	st := s.GetTUNServiceStatus()
+	if !st.CanUseTUN {
+		return st, errors.New("служба ValtisNext установлена, но TUN-адаптер еще не готов (" + st.Message + ")")
+	}
 	_, _ = s.SetTunnelMode(string(tunnel.ModeTUN))
 	return s.GetTUNServiceStatus(), nil
 }
@@ -150,11 +155,9 @@ func (s *CoreService) EnableUnprivilegedDesktopDefaults() {
 		}
 		_, _ = eng.UpdateConfig(def)
 		s.tunnelConfigured = true
-	} else if canTUN && cur.Mode == tunnel.ModeMixed && !cur.Mixed.EnableTUN && cur.SOCKS5Port == 20808 && cur.HTTPPort == 20809 {
-		// Upgrade previous unprivileged auto-default cleanly to real TUN now that ValtisNext service is active.
-		cur.Mode = tunnel.ModeTUN
-		_, _ = eng.UpdateConfig(cur)
 	} else if cur.Mode == tunnel.ModeMixed && !cur.Mixed.EnableTUN {
+		// Respect the user's persisted tunnel mode choice (never silently overwrite Mixed -> TUN on restart);
+		// only repair occupied legacy proxy ports cleanly.
 		changed := false
 		listen := cur.EffectiveListenAddr()
 		if cur.Mixed.EnableSOCKS5 && tunnel.CheckPortFree(listen, cur.SOCKS5Port) != nil {
@@ -182,8 +185,8 @@ func (s *CoreService) GetTunnelStatus() tunnel.TunnelStatus {
 	return eng.Status()
 }
 
-// UpdateTunnelConfig updates the 6-mode tunnel configuration and hot-reloads sing-box if connected.
-func (s *CoreService) UpdateTunnelConfig(cfg tunnel.TunnelConfig) (tunnel.TunnelStatus, error) {
+// updateTunnelConfigNoReload persists TunnelConfig without triggering a nested StartProfile reload.
+func (s *CoreService) updateTunnelConfigNoReload(cfg tunnel.TunnelConfig) (tunnel.TunnelStatus, error) {
 	s.mu.Lock()
 	s.ensureTunnelEngineLocked()
 	eng := s.tunnelEng
@@ -202,16 +205,23 @@ func (s *CoreService) UpdateTunnelConfig(cfg tunnel.TunnelConfig) (tunnel.Tunnel
 		s.settings.Mode = "proxy"
 	}
 	s.saveToDiskLocked()
-	activeID := s.activeProfileID
 	s.mu.Unlock()
+	return eng.Status(), nil
+}
 
-	// Hot reload active connection if already connected (no app restart required!)
-	if s.engine.Status().State == state.StateConnected && activeID != "" {
-		if _, rerr := s.StartProfile(activeID); rerr != nil {
-			return eng.Status(), rerr
+// UpdateTunnelConfig updates the 6-mode tunnel configuration and hot-reloads sing-box if connected.
+func (s *CoreService) UpdateTunnelConfig(cfg tunnel.TunnelConfig) (tunnel.TunnelStatus, error) {
+	st, err := s.updateTunnelConfigNoReload(cfg)
+	if err != nil {
+		return st, err
+	}
+	// Hot reload active connection safely through serialized reloadActiveProfile (preserves Kill Switch, zero self-port conflict!)
+	if s.engine != nil && s.engine.Status().State == state.StateConnected {
+		if rerr := s.reloadActiveProfile(); rerr != nil {
+			return s.GetTunnelStatus(), rerr
 		}
 	}
-	return eng.Status(), nil
+	return s.GetTunnelStatus(), nil
 }
 
 // SetTunnelMode is a convenience helper for Quick Settings and conflict-resolution buttons.
@@ -244,8 +254,8 @@ func (s *CoreService) SetProfileTunnelMode(profileID, mode string) (tunnel.Tunne
 	return st, nil
 }
 
-// ApplySuggestedFreePort applies the free port suggested by a port-conflict error to the EXACT busy inbound.
-func (s *CoreService) ApplySuggestedFreePort() (tunnel.TunnelStatus, error) {
+// applySuggestedFreePortNoReload resolves a busy port conflict inline during StartProfile without recursion.
+func (s *CoreService) applySuggestedFreePortNoReload() (tunnel.TunnelStatus, error) {
 	st := s.GetTunnelStatus()
 	if st.SuggestedPort <= 0 {
 		return st, nil
@@ -274,7 +284,21 @@ func (s *CoreService) ApplySuggestedFreePort() (tunnel.TunnelStatus, error) {
 			}
 		}
 	}
-	return s.UpdateTunnelConfig(cfg)
+	return s.updateTunnelConfigNoReload(cfg)
+}
+
+// ApplySuggestedFreePort applies the free port suggested by a port-conflict error to the EXACT busy inbound.
+func (s *CoreService) ApplySuggestedFreePort() (tunnel.TunnelStatus, error) {
+	st, err := s.applySuggestedFreePortNoReload()
+	if err != nil {
+		return st, err
+	}
+	if s.engine != nil && s.engine.Status().State == state.StateConnected {
+		if rerr := s.reloadActiveProfile(); rerr != nil {
+			return s.GetTunnelStatus(), rerr
+		}
+	}
+	return s.GetTunnelStatus(), nil
 }
 
 // CleanupTunnelOnExit guarantees Windows WinINET System Proxy settings are restored on shutdown.

@@ -65,7 +65,8 @@ func RequiresXrayCore(p Profile) bool {
 	return false
 }
 
-// FindXrayBinary locates the bundled official xray.exe next to the executable or in repo build assets.
+// FindXrayBinary locates the bundled official xray.exe next to the executable (strictly verified for PE arch).
+// In production builds, untrusted CWD and PATH directories are NEVER searched to block executable hijacking.
 func FindXrayBinary() string {
 	binName := "xray"
 	if runtime.GOOS == "windows" {
@@ -79,28 +80,34 @@ func FindXrayBinary() string {
 			filepath.Join(dir, binName),
 		)
 	}
-	if wd, err := os.Getwd(); err == nil {
-		cur := wd
-		for i := 0; i < 4; i++ {
-			candidates = append(candidates,
-				filepath.Join(cur, "build", "windows", "xray", runtime.GOARCH, binName),
-				filepath.Join(cur, "core", binName),
-				filepath.Join(cur, "bin", "core", binName),
-			)
-			parent := filepath.Dir(cur)
-			if parent == cur {
-				break
+	if allowDevXrayLookup {
+		if wd, err := os.Getwd(); err == nil {
+			cur := wd
+			for i := 0; i < 4; i++ {
+				candidates = append(candidates,
+					filepath.Join(cur, "build", "windows", "xray", runtime.GOARCH, binName),
+					filepath.Join(cur, "core", binName),
+					filepath.Join(cur, "bin", "core", binName),
+				)
+				parent := filepath.Dir(cur)
+				if parent == cur {
+					break
+				}
+				cur = parent
 			}
-			cur = parent
 		}
 	}
 	for _, c := range candidates {
 		if st, err := os.Stat(c); err == nil && !st.IsDir() && st.Size() > 0 {
-			return c
+			if VerifyPEArchMatch(c) == nil {
+				return c
+			}
 		}
 	}
-	if p, err := exec.LookPath(binName); err == nil {
-		return p
+	if allowDevXrayLookup {
+		if p, err := exec.LookPath(binName); err == nil && VerifyPEArchMatch(p) == nil {
+			return p
+		}
 	}
 	return ""
 }
@@ -323,7 +330,9 @@ type XraySidecar struct {
 	binPath  string
 	user     string
 	pass     string
-	exitedCh chan error
+	done     chan struct{}
+	waitErr  error
+	stopping bool
 	stderr   bytes.Buffer
 }
 
@@ -365,8 +374,8 @@ func StartXraySidecar(p Profile) (*XraySidecar, error) {
 	hideChildWindow(cmd)
 	cmd.Stdin = bytes.NewReader(cfgBytes)
 
-	exitedCh := make(chan error, 1)
-	sc := &XraySidecar{cmd: cmd, port: port, binPath: bin, user: user, pass: pass, exitedCh: exitedCh}
+	doneCh := make(chan struct{})
+	sc := &XraySidecar{cmd: cmd, port: port, binPath: bin, user: user, pass: pass, done: doneCh}
 	cmd.Stdout = io.Discard
 	cmd.Stderr = &sc.stderr
 
@@ -374,14 +383,18 @@ func StartXraySidecar(p Profile) (*XraySidecar, error) {
 		return nil, fmt.Errorf("xray start failed: %w", err)
 	}
 	go func() {
-		exitedCh <- cmd.Wait()
+		werr := cmd.Wait()
+		sc.mu.Lock()
+		sc.waitErr = werr
+		sc.mu.Unlock()
+		close(doneCh)
 	}()
 
 	deadline := time.Now().Add(4 * time.Second)
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
 	for time.Now().Before(deadline) {
 		select {
-		case <-exitedCh:
+		case <-doneCh:
 			errText := strings.TrimSpace(sc.stderr.String())
 			if len(errText) > 260 {
 				errText = errText[len(errText)-260:]
@@ -453,16 +466,49 @@ func (s *XraySidecar) PID() int {
 	return 0
 }
 
+// WatchExit monitors the child xray.exe process after startup and invokes onUnexpected
+// if xray crashes or is killed externally (never fires on intentional Stop()).
+func (s *XraySidecar) WatchExit(onUnexpected func(stderrText string)) {
+	if s == nil || onUnexpected == nil {
+		return
+	}
+	s.mu.Lock()
+	ch := s.done
+	s.mu.Unlock()
+	if ch == nil {
+		return
+	}
+	go func() {
+		<-ch
+		s.mu.Lock()
+		intentional := s.stopping
+		s.cmd = nil
+		err := s.waitErr
+		errText := strings.TrimSpace(s.stderr.String())
+		s.mu.Unlock()
+		if intentional {
+			return
+		}
+		if len(errText) > 220 {
+			errText = errText[len(errText)-220:]
+		}
+		if errText == "" && err != nil {
+			errText = err.Error()
+		}
+		onUnexpected(errText)
+	}()
+}
+
 // Stop terminates the child xray.exe process cleanly.
 func (s *XraySidecar) Stop() {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
+	s.stopping = true
 	cmd := s.cmd
-	doneCh := s.exitedCh
+	doneCh := s.done
 	s.cmd = nil
-	s.exitedCh = nil
 	s.mu.Unlock()
 	if cmd != nil && cmd.Process != nil {
 		_ = cmd.Process.Kill()

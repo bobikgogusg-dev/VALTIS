@@ -9,9 +9,12 @@ import (
 
 // ProxySnapshot captures pre-existing OS proxy settings.
 type ProxySnapshot struct {
-	Enable   uint32
-	Server   string
-	Override string
+	Enable        uint32
+	Server        string
+	Override      string
+	AutoConfigURL string
+	AutoDetect    bool
+	RawFlags      uint32
 }
 
 // SystemProxyStore abstracts OS proxy settings.

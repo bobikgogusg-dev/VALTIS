@@ -58,8 +58,8 @@ export const LANShareModal: React.FC<LANShareModalProps> = ({ open, onClose }) =
         if (e.target === e.currentTarget) onClose()
       }}
     >
-      <div className="w-full max-w-lg rounded-xl border border-[#262626] bg-[#111318] shadow-2xl overflow-hidden">
-        <div className="flex items-center justify-between px-4 py-3 border-b border-[#22252D]">
+      <div className="w-full max-w-lg max-h-[calc(100vh-2rem)] flex flex-col rounded-xl border border-[#262626] bg-[#111318] shadow-2xl overflow-hidden">
+        <div className="shrink-0 flex items-center justify-between px-4 py-3 border-b border-[#22252D]">
           <div className="flex items-center gap-2">
             <Wifi className="w-4 h-4 text-[#00FFFF]" strokeWidth={1.7} />
             <h3 className="text-sm font-semibold text-[#EDEDED]">Раздача VPN по Wi-Fi / LAN</h3>
@@ -74,7 +74,7 @@ export const LANShareModal: React.FC<LANShareModalProps> = ({ open, onClose }) =
           </button>
         </div>
 
-        <div className="p-4 space-y-3.5 text-xs">
+        <div className="p-4 space-y-3.5 text-xs overflow-y-auto">
           <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#0B0E13] border border-white/[0.08]">
             <div>
               <div className="text-[#F8FAFC] font-medium">Разрешить подключения из Wi-Fi / LAN</div>

@@ -213,9 +213,21 @@ func (e *Engine) SetUserRules(rules []Rule) error {
 	defer e.mu.Unlock()
 	e.userRules = append([]Rule(nil), rules...)
 	if e.userRulesPath != "" {
-		_ = os.MkdirAll(filepath.Dir(e.userRulesPath), 0o700)
+		dir := filepath.Dir(e.userRulesPath)
+		_ = os.MkdirAll(dir, 0o700)
 		if data, err := json.MarshalIndent(e.userRules, "", "  "); err == nil {
-			_ = os.WriteFile(e.userRulesPath, data, 0o600)
+			if f, ferr := os.CreateTemp(dir, ".rules-tmp-*"); ferr == nil {
+				tmpPath := f.Name()
+				if _, werr := f.Write(data); werr == nil && f.Sync() == nil && f.Close() == nil {
+					_ = os.Chmod(tmpPath, 0o600)
+					if os.Rename(tmpPath, e.userRulesPath) != nil {
+						_ = os.Remove(tmpPath)
+					}
+				} else {
+					_ = f.Close()
+					_ = os.Remove(tmpPath)
+				}
+			}
 		}
 	}
 	e.rebuildActiveRuleSetLocked()

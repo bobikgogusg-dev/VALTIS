@@ -106,9 +106,8 @@ func (s *CoreService) UpdateSplitTunnel(next SplitTunnelState) (SplitTunnelState
 	}
 	s.settings.SplitProcesses = append([]string(nil), clean...)
 	if path := s.splitTunnelPathLocked(); path != "" {
-		_ = os.MkdirAll(filepath.Dir(path), 0o700)
 		if data, err := json.MarshalIndent(s.splitState, "", "  "); err == nil {
-			_ = os.WriteFile(path, data, 0o600)
+			_ = WriteFileAtomic(path, data, 0o600)
 		}
 	}
 	s.saveToDiskLocked()

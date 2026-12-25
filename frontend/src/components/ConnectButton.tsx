@@ -31,7 +31,7 @@ export const ConnectButton: React.FC<ConnectButtonProps> = ({ state, busy, hasEr
           data-state={dataState}
           aria-label={isConnected ? 'Отключить VPN' : 'Подключить VPN'}
           aria-busy={isConnecting}
-          className="vt-actuator-housing w-[152px] h-[152px] flex items-center justify-center disabled:cursor-wait"
+          className="vt-actuator-housing w-[128px] h-[128px] lg:w-[152px] lg:h-[152px] flex items-center justify-center disabled:cursor-wait"
         >
         {/* Outer SVG Precision Dial + Kinetic State Rings */}
         <svg
@@ -108,7 +108,7 @@ export const ConnectButton: React.FC<ConnectButtonProps> = ({ state, busy, hasEr
 
         {/* Inner Sculpted Tactile Cap */}
         <div
-          className={`vt-actuator-cap w-[114px] h-[114px] flex flex-col items-center justify-center gap-1.5 ${
+          className={`vt-actuator-cap w-[96px] h-[96px] lg:w-[114px] lg:h-[114px] flex flex-col items-center justify-center gap-1 lg:gap-1.5 ${
             isConnected
               ? 'border-[#10B981]/45'
               : isConnecting

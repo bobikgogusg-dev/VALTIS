@@ -126,8 +126,8 @@ export const QRModal: React.FC<QRModalProps> = ({ open, initialMode, profile, on
         if (e.target === e.currentTarget) onClose()
       }}
     >
-      <div className="w-full max-w-md rounded-xl border border-[#262626] bg-[#111318] shadow-2xl overflow-hidden">
-        <div className="flex items-center justify-between px-4 py-3 border-b border-[#22252D]">
+      <div className="w-full max-w-md max-h-[calc(100vh-2rem)] flex flex-col rounded-xl border border-[#262626] bg-[#111318] shadow-2xl overflow-hidden">
+        <div className="shrink-0 flex items-center justify-between px-4 py-3 border-b border-[#22252D]">
           <div className="flex items-center gap-2">
             <QrCode className="w-4 h-4 text-[#00FFFF]" strokeWidth={1.7} />
             <h3 className="text-sm font-semibold text-[#EDEDED]">
@@ -144,7 +144,7 @@ export const QRModal: React.FC<QRModalProps> = ({ open, initialMode, profile, on
           </button>
         </div>
 
-        <div className="flex border-b border-[#22252D] px-4 pt-2 gap-1">
+        <div className="shrink-0 flex border-b border-[#22252D] px-4 pt-2 gap-1">
           <button
             type="button"
             onClick={() => {
@@ -187,7 +187,7 @@ export const QRModal: React.FC<QRModalProps> = ({ open, initialMode, profile, on
           </button>
         </div>
 
-        <div className="p-4 space-y-3">
+        <div className="p-4 space-y-3 overflow-y-auto flex-1">
           {tab === 'scan' && (
             <>
               <p className="text-xs text-[#94A3B8] leading-relaxed">

@@ -1109,10 +1109,10 @@ export const ServerList: React.FC<ServerListProps> = ({
 
       {/* Sticky Table Column Header */}
       {filtered.length > 0 && (
-        <div className="shrink-0 px-4 py-1.5 border-b border-[#262626] bg-[#0A0A0A] grid grid-cols-[1fr_132px_190px_52px] items-center gap-2 text-[10px] font-mono uppercase tracking-wider text-[#5A5A5A]">
-          <span className="pl-1">Сервер</span>
-          <span>Протокол</span>
-          <span className="text-right pr-2">Задержка</span>
+        <div className="shrink-0 px-3 lg:px-4 py-1.5 border-b border-[#262626] bg-[#0A0A0A] grid grid-cols-[minmax(0,1fr)_auto_36px] sm:grid-cols-[minmax(0,1fr)_124px_142px_44px] xl:grid-cols-[minmax(0,1fr)_148px_172px_52px] items-center gap-2 text-[10px] font-mono uppercase tracking-wider text-[#5A5A5A]">
+          <span className="pl-1 truncate">Сервер</span>
+          <span className="hidden sm:inline truncate">Протокол</span>
+          <span className="text-right pr-2 truncate">Задержка</span>
           <span />
         </div>
       )}
@@ -1153,15 +1153,15 @@ export const ServerList: React.FC<ServerListProps> = ({
         {initialLoading && profiles.length === 0 ? (
           <div aria-busy="true" aria-label="Загрузка списка серверов" className="divide-y divide-[#262626]">
             {[0, 1, 2, 3, 4].map((idx) => (
-              <div key={idx} className="px-4 py-3 grid grid-cols-[1fr_132px_190px_52px] items-center gap-2">
-                <div className="flex items-center gap-2.5">
+              <div key={idx} className="px-3 lg:px-4 py-3 grid grid-cols-[minmax(0,1fr)_auto_36px] sm:grid-cols-[minmax(0,1fr)_124px_142px_44px] xl:grid-cols-[minmax(0,1fr)_148px_172px_52px] items-center gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
                   <div className="w-6 h-4 rounded vt-skeleton shrink-0" />
-                  <div className="space-y-1.5 flex-1">
-                    <div className="h-3 w-36 rounded vt-skeleton" />
-                    <div className="h-2.5 w-24 rounded vt-skeleton" />
+                  <div className="space-y-1.5 flex-1 min-w-0">
+                    <div className="h-3 w-36 max-w-full rounded vt-skeleton" />
+                    <div className="h-2.5 w-24 max-w-full rounded vt-skeleton" />
                   </div>
                 </div>
-                <div className="h-3 w-20 rounded vt-skeleton" />
+                <div className="hidden sm:block h-3 w-20 rounded vt-skeleton" />
                 <div className="h-4 w-24 ml-auto rounded vt-skeleton" />
                 <div className="h-4 w-5 ml-auto rounded vt-skeleton" />
               </div>
@@ -1454,7 +1454,7 @@ export const ServerList: React.FC<ServerListProps> = ({
                                     }
                                   : undefined
                               }
-                              className={`relative group px-4 py-2 grid grid-cols-[1fr_132px_190px_52px] items-center gap-2 cursor-pointer transition-colors duration-150 ${
+                              className={`relative group px-3 lg:px-4 py-2 grid grid-cols-[minmax(0,1fr)_auto_36px] sm:grid-cols-[minmax(0,1fr)_124px_142px_44px] xl:grid-cols-[minmax(0,1fr)_148px_172px_52px] items-center gap-2 cursor-pointer transition-colors duration-150 ${
                                 isDead ? 'opacity-50' : ''
                               } ${
                                 active
@@ -1533,14 +1533,19 @@ export const ServerList: React.FC<ServerListProps> = ({
                                       )}
                                     </div>
                                   )}
-                                  <div className="text-[11px] font-mono text-[#5A5A5A] truncate">{p.address}</div>
+                                  <div className="text-[11px] font-mono text-[#5A5A5A] truncate flex items-center gap-1.5">
+                                    <span className="truncate">{p.address}</span>
+                                    <span className={`sm:hidden shrink-0 text-[10px] ${isAegisProfile(p) ? 'text-[#00FFFF]' : 'text-[#8A8A8A]'}`}>
+                                      · {formatProtocolLabel(p)}
+                                    </span>
+                                  </div>
                                 </div>
                               </div>
 
-                              {/* Col 2: Protocol with rich tooltip */}
+                              {/* Col 2: Protocol with rich tooltip (visible on sm+; folded inline on <640px) */}
                               <Tooltip content={protocolDescription(p)}>
                                 <div
-                                  className={`flex items-center gap-1.5 min-w-0 text-[11px] font-mono ${
+                                  className={`hidden sm:flex items-center gap-1.5 min-w-0 text-[11px] font-mono ${
                                     isAegisProfile(p) ? 'text-[#00FFFF]' : 'text-[#8A8A8A]'
                                   }`}
                                 >

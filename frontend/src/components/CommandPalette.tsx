@@ -337,7 +337,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           </kbd>
         </div>
 
-        <div className="max-h-[380px] overflow-y-auto py-1.5">
+        <div className="max-h-[min(380px,62vh)] overflow-y-auto py-1.5">
           {filtered.length === 0 ? (
             <div className="py-10 px-4 text-center text-xs text-[#8A8A8A]">
               Ничего не найдено по запросу &laquo;{query}&raquo;

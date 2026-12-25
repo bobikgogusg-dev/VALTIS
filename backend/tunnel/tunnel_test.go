@@ -336,3 +336,57 @@ func TestConflictDetectionPortTUNProviderAndPerProfileMode(t *testing.T) {
 		t.Fatalf("expected SystemProxy restored on switch to TProxy: %+v", eng3.Status())
 	}
 }
+
+type pacMemStore struct {
+	snap    ProxySnapshot
+	failRd  bool
+	writes  []ProxySnapshot
+}
+
+func (p *pacMemStore) Read() (ProxySnapshot, error) {
+	if p.failRd {
+		return ProxySnapshot{}, errors.New("registry read failed")
+	}
+	return p.snap, nil
+}
+func (p *pacMemStore) Write(s ProxySnapshot) error {
+	p.snap = s
+	p.writes = append(p.writes, s)
+	return nil
+}
+
+func TestSystemProxyPreservesPACAndAutoDetectAndFailsOnReadError(t *testing.T) {
+	// 1. Pre-existing corporate PAC + AutoDetect must be byte-for-byte restored on disconnect
+	orig := ProxySnapshot{
+		Enable:        0,
+		Server:        "",
+		Override:      "*.corp.local;<local>",
+		AutoConfigURL: "http://proxy.corp.local/wpad.pac",
+		AutoDetect:    true,
+		RawFlags:      1 | 4 | 8,
+	}
+	st := &pacMemStore{snap: orig}
+	mgr := NewSystemProxyManager(st)
+	if err := mgr.Apply("127.0.0.1:20809"); err != nil {
+		t.Fatalf("Apply failed: %v", err)
+	}
+	if st.snap.Enable != 1 || st.snap.Server != "127.0.0.1:20809" {
+		t.Fatalf("proxy not applied: %+v", st.snap)
+	}
+	if err := mgr.Restore(); err != nil {
+		t.Fatalf("Restore failed: %v", err)
+	}
+	if st.snap != orig {
+		t.Fatalf("PAC / AutoDetect not restored identically:\ngot:  %+v\nwant: %+v", st.snap, orig)
+	}
+
+	// 2. If initial Read fails, Apply must refuse to overwrite unknown OS proxy settings
+	stErr := &pacMemStore{failRd: true}
+	mgrErr := NewSystemProxyManager(stErr)
+	if err := mgrErr.Apply("127.0.0.1:20809"); err == nil {
+		t.Fatal("expected Apply to fail when initial proxy snapshot Read fails")
+	}
+	if len(stErr.writes) != 0 {
+		t.Fatalf("expected zero writes when snapshot Read failed, got %d", len(stErr.writes))
+	}
+}

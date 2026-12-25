@@ -14,7 +14,7 @@ import (
 	"valtis-next/backend/update"
 )
 
-const ClientVersion = "1.1.7"
+const ClientVersion = "1.1.8"
 
 func (s *CoreService) ensurePatchModules() {
 	s.mu.Lock()

@@ -44,10 +44,10 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   return (
     <footer
       role="contentinfo"
-      className="shrink-0 h-6 px-3 border-t border-white/[0.08] bg-[#0B0E13] grid grid-cols-[1fr_auto_1fr] items-center gap-2 text-[11px] font-mono text-[#64748B] select-none"
+      className="shrink-0 h-6 px-2.5 sm:px-3 border-t border-white/[0.08] bg-[#0B0E13] grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 text-[11px] font-mono text-[#64748B] select-none"
     >
       {/* Left: Version + Active Mode + Port */}
-      <div className="truncate">
+      <div className="min-w-0 truncate">
         VALTIS {version} · {tunnelMode}
         {tunnelPort ? ` ${tunnelPort}` : ''}
       </div>
@@ -64,7 +64,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
                 : 'border border-[#64748B] bg-transparent'
           }`}
         />
-        <span className={`truncate max-w-[340px] tabular-nums ${isConnected ? 'text-[#EDEDED]' : 'text-[#8A8A8A]'}`}>
+        <span className={`truncate max-w-[160px] sm:max-w-[240px] lg:max-w-[340px] tabular-nums ${isConnected ? 'text-[#EDEDED]' : 'text-[#8A8A8A]'}`}>
           {isConnected
             ? `Защищено${serverName ? ` · ${serverName}` : ''}${latencyText ? ` · ${latencyText}` : ''}`
             : isConnecting
@@ -74,7 +74,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       </div>
 
       {/* Right: Live Traffic Pill + Quick icons to Logs and Diagnostics */}
-      <div className="flex items-center justify-end gap-1.5">
+      <div className="min-w-0 flex items-center justify-end gap-1 sm:gap-1.5">
         {isConnected && onOpenConnections && (
           <Tooltip content="Открыть монитор активных соединений и живого трафика" side="top">
             <button

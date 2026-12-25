@@ -64,10 +64,10 @@ export const SpeedTestModal: React.FC<SpeedTestModalProps> = ({ open, onClose })
         role="dialog"
         aria-modal="true"
         aria-label="Тест скорости соединения"
-        className="vt-panel vt-modal-enter w-full max-w-xl rounded-xl overflow-hidden"
+        className="vt-panel vt-modal-enter w-full max-w-xl max-h-[calc(100vh-2rem)] flex flex-col rounded-xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-4 py-3 border-b border-valtis-cyan/15 flex items-center justify-between bg-black/40">
+        <div className="shrink-0 px-4 py-3 border-b border-valtis-cyan/15 flex items-center justify-between bg-black/40">
           <div className="flex items-center gap-2">
             <Gauge className="w-4 h-4 text-valtis-cyan" />
             <h3 className="text-sm font-semibold text-white">Full Speed Test (10 MB Down / 5 MB Up / 10 Ping)</h3>
@@ -92,13 +92,13 @@ export const SpeedTestModal: React.FC<SpeedTestModalProps> = ({ open, onClose })
                 <span>Запустить</span>
               </button>
             )}
-            <button type="button" onClick={onClose} className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10">
+            <button type="button" onClick={onClose} aria-label="Закрыть" className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10">
               <X className="w-4 h-4" />
             </button>
           </div>
         </div>
 
-        <div className="p-4 space-y-4 text-xs">
+        <div className="p-4 space-y-4 text-xs overflow-y-auto flex-1">
           {/* 3 Primary Metric Cards */}
           <div className="grid grid-cols-3 gap-2.5 font-mono">
             <div className="rounded-xl bg-black/55 border border-valtis-cyan/25 p-3">
