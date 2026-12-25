@@ -23,9 +23,10 @@ import {
   SetProfileIcon,
   SetProfileStyle,
   StartFullProbe,
-  StartQuickPingAll,
+  StartQuickPingWithMode,
   ToggleSubscriptionCollapse,
   ToggleSubscriptionPin,
+  UpdateProbeSettings,
 } from '../../wailsjs/valtis-next/backend/core/coreservice'
 import type { CardStyle, ProbeProgress, Profile, Subscription } from '../../wailsjs/valtis-next/backend/core/models'
 import type { DeviceInfo } from '../../wailsjs/valtis-next/backend/hwid/models'
@@ -45,6 +46,8 @@ export interface FullProbeProgress {
 }
 
 interface ProbePartialPayload {
+  batchId?: number
+  runToken?: string
   locationId?: string
   name?: string
   mode?: string
@@ -60,6 +63,9 @@ interface ProbePartialPayload {
     method?: LayerName
     methodLabel?: string
     endpointLabel?: string
+    quickMode?: string
+    availabilityOnly?: boolean
+    cloudflareColo?: string
     outboundUsed?: string
     tunActive?: boolean
     tcpFallbackOk?: boolean
@@ -81,6 +87,8 @@ interface ProbePartialPayload {
 }
 
 interface ProbeCompletePayload {
+  batchId?: number
+  runToken?: string
   locationId?: string
   mode?: string
   result?: ProbeResult
@@ -90,6 +98,8 @@ interface ProbeCompletePayload {
 }
 
 interface ProbeCancelledPayload {
+  batchId?: number
+  runToken?: string
   locationId?: string
   mode?: string
 }
@@ -110,6 +120,7 @@ interface ServersStore {
   speedTestingIds: Record<string, boolean>
   probeProgress: ProbeProgress | null
   probeSettings: ProbeSettings | null
+  activeRunToken: string
   lastQuickElapsedMs: number
   busyImport: boolean
   busyPing: boolean
@@ -129,6 +140,8 @@ interface ServersStore {
   toggleSubCollapse: (subId: string) => Promise<void>
   setAllSubsCollapsed: (collapsed: boolean) => Promise<void>
   startQuickPingAll: (force?: boolean) => Promise<void>
+  startQuickPingWithMode: (mode: string, force?: boolean) => Promise<void>
+  setQuickPingModeAndRun: (mode: string) => Promise<void>
   forceRefreshAll: () => Promise<void>
   cancelQuickPing: () => Promise<void>
   pingAll: () => Promise<void>
@@ -199,6 +212,7 @@ export const useServersStore = create<ServersStore>((set, get) => ({
   speedTestingIds: {},
   probeProgress: null,
   probeSettings: null,
+  activeRunToken: '',
   lastQuickElapsedMs: 0,
   busyImport: false,
   busyPing: false,
@@ -223,6 +237,8 @@ export const useServersStore = create<ServersStore>((set, get) => ({
 
         // 1. Streaming Quick Ping result (updates ONLY the single finished location!)
         if (data.mode === ProbeMode.ModeQuick && data.quickResult) {
+          const curTok = get().activeRunToken
+          if (curTok && data.runToken !== curTok) return
           const qr = data.quickResult
           // Never display bench-sourced results in live UI
           if (qr.cacheSource === CacheSource.CacheSourceBench) return
@@ -329,6 +345,9 @@ export const useServersStore = create<ServersStore>((set, get) => ({
                 latencyLayer: method,
                 methodLabel,
                 endpointLabel: qr.endpointLabel || '',
+                quickMode: qr.quickMode || '',
+                availabilityOnly: Boolean(qr.availabilityOnly),
+                cloudflareColo: qr.cloudflareColo || '',
                 outboundUsed: qr.outboundUsed || '',
                 tunActive: Boolean(qr.tunActive),
                 tcpFallbackOk: tcpFallback,
@@ -423,6 +442,8 @@ export const useServersStore = create<ServersStore>((set, get) => ({
         if (!data) return
 
         if (data.mode === ProbeMode.ModeQuick) {
+          const curTok = get().activeRunToken
+          if (curTok && data.runToken !== curTok) return
           set((s) => ({
             busyPing: false,
             refreshingIds: {},
@@ -473,6 +494,8 @@ export const useServersStore = create<ServersStore>((set, get) => ({
         const data = unwrapEventData<ProbeCancelledPayload>(ev)
         if (!data) return
         if (data.mode === ProbeMode.ModeQuick) {
+          const curTok = get().activeRunToken
+          if (curTok && data.runToken !== curTok) return
           set((s) => ({
             busyPing: false,
             refreshingIds: {},
@@ -684,28 +707,37 @@ export const useServersStore = create<ServersStore>((set, get) => ({
   },
 
   startQuickPingAll: async (force = true) => {
+    const curMode = get().probeSettings?.quickPingMode || ''
+    await get().startQuickPingWithMode(curMode, force)
+  },
+
+  startQuickPingWithMode: async (mode: string, force = true) => {
     const profs = get().profiles
     const total = profs.length
     if (total === 0) return
-    // Show skeleton on fresh run rather than displaying stale cached numbers (Gate #8)
     const refMap: Record<string, boolean> = {}
     if (force) {
       for (const p of profs) {
         refMap[p.id] = true
       }
     }
+    const runToken = `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
     set({
       busyPing: true,
       refreshingIds: refMap,
       error: '',
+      activeRunToken: runToken,
       probeProgress: { running: true, done: 0, total, currentName: '' },
     })
     try {
-      const prog = await StartQuickPingAll(force)
+      const targetMode = (mode || get().probeSettings?.quickPingMode || 'cloudflare_204').trim()
+      const prog = await StartQuickPingWithMode(targetMode, force, runToken)
+      if (get().activeRunToken !== runToken) return
       if (!prog.running) {
         set({ busyPing: false, refreshingIds: {}, probeProgress: prog })
       }
     } catch (e: unknown) {
+      if (get().activeRunToken !== runToken) return
       set({
         busyPing: false,
         refreshingIds: {},
@@ -713,6 +745,23 @@ export const useServersStore = create<ServersStore>((set, get) => ({
         error: e instanceof Error ? e.message : String(e),
       })
     }
+  },
+
+  setQuickPingModeAndRun: async (mode: string) => {
+    const clean = (mode || '').trim()
+    if (!clean) return
+    // Persisting user-selected latency mode keeps toolbar <select> and "Пинг" button 100% consistent
+    // (availability_only stays a convenient 1-click check when clicked from the dedicated button).
+    if (clean !== 'availability_only') {
+      try {
+        const cur = get().probeSettings || (await GetProbeSettings())
+        if (cur) {
+          const updated = await UpdateProbeSettings({ ...cur, quickPingMode: clean as ProbeSettings['quickPingMode'] })
+          if (updated) set({ probeSettings: updated })
+        }
+      } catch {}
+    }
+    await get().startQuickPingWithMode(clean, true)
   },
 
   forceRefreshAll: async () => {
@@ -724,10 +773,11 @@ export const useServersStore = create<ServersStore>((set, get) => ({
   },
 
   cancelQuickPing: async () => {
-    // Immediately release UI state (< 100ms target), then cancel Go context
+    // Immediately release UI state (< 100ms target) and invalidate active runToken so late events are dropped
     set((s) => ({
       busyPing: false,
       refreshingIds: {},
+      activeRunToken: `cancelled-${Date.now()}`,
       probeProgress: s.probeProgress ? { ...s.probeProgress, running: false } : null,
     }))
     try {

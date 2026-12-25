@@ -40,8 +40,12 @@ type QuickResult struct {
 	Target      string      `json:"target,omitempty"`
 	Method        LayerName   `json:"method,omitempty"`        // LayerProtocol for URLTest/VALTIS handshake, LayerTCP/LayerTLS for fallback
 	MethodLabel   string      `json:"methodLabel,omitempty"`   // Explicit human method label, e.g. "URLTest via VLESS"
-	EndpointLabel string      `json:"endpointLabel,omitempty"` // Winning probe endpoint: "cloudflare" | "gstatic" | "trace" | "ipify" | "provider"
-	OutboundUsed  string      `json:"outboundUsed,omitempty"`  // Explicit outbound tag exercised by URLTest (never "direct")
+	EndpointLabel    string      `json:"endpointLabel,omitempty"`    // Winning probe endpoint: "cloudflare" | "gstatic" | "trace" | "custom" | "provider"
+	EndpointKey      string      `json:"endpointKey,omitempty"`      // Canonical mode+endpoint fingerprint for exact cache invalidation
+	QuickMode        string      `json:"quickMode,omitempty"`        // Selected QuickPingMode ID
+	AvailabilityOnly bool        `json:"availabilityOnly,omitempty"` // True when run in fast Pass/Fail availability mode
+	CloudflareColo   string      `json:"cloudflareColo,omitempty"`   // Cloudflare edge POP (e.g. FRA, AMS, HEL) in trace mode
+	OutboundUsed     string      `json:"outboundUsed,omitempty"`     // Explicit outbound tag exercised by URLTest (never "direct")
 	TUNActive     bool        `json:"tunActive,omitempty"`     // True if an external TUN adapter (e.g. happ-xray) was active during probe
 	TCPFallbackOK bool        `json:"tcpFallbackOk,omitempty"` // True if URLTest failed but physical-NIC TCP/TLS succeeded (degraded, not dead)
 	Slow          bool        `json:"slow,omitempty"`          // True when latency >= 1000ms (e.g. Japan/distant relay)

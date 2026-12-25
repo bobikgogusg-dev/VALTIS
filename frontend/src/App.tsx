@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Component, type ErrorInfo, type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react'
 import { Events } from '@wailsio/runtime'
 import { ArrowLeft, Search, Settings, ShieldCheck } from 'lucide-react'
 import {
@@ -18,8 +18,64 @@ import { Toaster } from './components/Toaster'
 import { TactileButton } from './components/ui/Controls'
 import { Tooltip } from './components/ui/Tooltip'
 import { I18nProvider, useI18n } from './i18n'
-import { AdvancedPage } from './pages/Advanced'
 import { MainPage } from './pages/Main'
+
+const loadAdvancedPage = () =>
+  import('./pages/Advanced').then((m) => ({ default: m.AdvancedPage }))
+
+interface LazyErrorBoundaryProps {
+  onBack: () => void
+  onRetry: () => void
+  children: ReactNode
+}
+
+interface LazyErrorBoundaryState {
+  hasError: boolean
+}
+
+class LazyPageErrorBoundary extends Component<LazyErrorBoundaryProps, LazyErrorBoundaryState> {
+  state: LazyErrorBoundaryState = { hasError: false }
+
+  static getDerivedStateFromError(): Partial<LazyErrorBoundaryState> {
+    return { hasError: true }
+  }
+
+  componentDidCatch(_err: Error, _info: ErrorInfo) {}
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="flex-1 flex flex-col items-center justify-center gap-3 bg-[#090B0E] p-6 text-center">
+          <div className="text-sm font-medium text-[#F8FAFC]">Не удалось загрузить экран настроек</div>
+          <div className="text-xs text-[#94A3B8]">Попробуйте повторить загрузку или вернуться на главный экран.</div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                this.setState({ hasError: false })
+                this.props.onRetry()
+              }}
+              className="vt-btn vt-btn-accent px-3 py-1.5 text-xs rounded-lg"
+            >
+              Повторить
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                this.setState({ hasError: false })
+                this.props.onBack()
+              }}
+              className="vt-btn vt-btn-secondary px-3 py-1.5 text-xs rounded-lg"
+            >
+              На главную
+            </button>
+          </div>
+        </div>
+      )
+    }
+    return <div className="flex-1 flex flex-col min-h-0">{this.props.children}</div>
+  }
+}
 import { useConnectionStore } from './stores/useConnectionStore'
 import { useServersStore } from './stores/useServersStore'
 import { useSettingsStore } from './stores/useSettingsStore'
@@ -47,6 +103,8 @@ function mapBackendToastKind(kind?: string): ToastKind {
 function AppShell() {
   const [page, setPage] = useState<'main' | 'advanced'>('main')
   const [advancedInitialTab, setAdvancedInitialTab] = useState<string>('security')
+  const [advRetryKey, setAdvRetryKey] = useState(0)
+  const LazyAdvancedPage = useMemo(() => lazy(loadAdvancedPage), [advRetryKey])
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [confirmQuitOpen, setConfirmQuitOpen] = useState(false)
   const [tunnelStatus, setTunnelStatus] = useState<TunnelStatus | null>(null)
@@ -110,15 +168,35 @@ function AppShell() {
 
   useEffect(() => {
     const unsub = initProbeEvents()
-    void syncConn()
-    void syncServers()
-    void syncSettings()
+    let mountedSynced = false
+    const runInitialSync = () => {
+      if (mountedSynced) return
+      mountedSynced = true
+      void syncConn()
+      void syncServers()
+      void syncSettings()
+    }
+    let onMountVis: (() => void) | null = null
+    if (!document.hidden) {
+      runInitialSync()
+    } else {
+      onMountVis = () => {
+        if (!document.hidden) {
+          runInitialSync()
+          if (onMountVis) document.removeEventListener('visibilitychange', onMountVis)
+        }
+      }
+      document.addEventListener('visibilitychange', onMountVis)
+    }
     void GetNotificationSettings()
       .then((cfg) => {
         if (cfg) setSoundEffectsEnabled(Boolean(cfg.soundEffects))
       })
       .catch(() => {})
-    return () => unsub()
+    return () => {
+      if (onMountVis) document.removeEventListener('visibilitychange', onMountVis)
+      unsub()
+    }
   }, [initProbeEvents, syncConn, syncServers, syncSettings])
 
   useEffect(() => {
@@ -127,13 +205,22 @@ function AppShell() {
       .catch(() => {})
   }, [status?.state, page])
 
-  // Live traffic speed polling while connected (lightweight GetState+GetMetrics only, no Named Pipe poll)
+  // Live traffic speed polling while connected (pauses automatically when minimized/hidden in tray -> 0% idle CPU)
   useEffect(() => {
     if (!isConnected) return
-    const id = window.setInterval(() => {
+    const tick = () => {
+      if (document.hidden) return
       void syncLive()
-    }, 1500)
-    return () => window.clearInterval(id)
+    }
+    const onVis = () => {
+      if (!document.hidden) void syncLive()
+    }
+    const id = window.setInterval(tick, 1500)
+    document.addEventListener('visibilitychange', onVis)
+    return () => {
+      window.clearInterval(id)
+      document.removeEventListener('visibilitychange', onVis)
+    }
   }, [isConnected, syncLive])
 
   // Subscribe to backend notifications, tray navigation, and tray connect/disconnect refreshes
@@ -363,13 +450,26 @@ function AppShell() {
       {page === 'main' ? (
         <MainPage onOpenAdvanced={openAdvancedTab} />
       ) : (
-        <AdvancedPage initialTab={advancedInitialTab} onBack={() => setPage('main')} />
+        <LazyPageErrorBoundary
+          onBack={() => setPage('main')}
+          onRetry={() => setAdvRetryKey((k) => k + 1)}
+        >
+          <Suspense
+            fallback={
+              <div className="flex-1 flex items-center justify-center bg-[#090B0E] text-xs font-mono text-[#64748B]">
+                Загрузка настроек...
+              </div>
+            }
+          >
+            <LazyAdvancedPage key={advRetryKey} initialTab={advancedInitialTab} onBack={() => setPage('main')} />
+          </Suspense>
+        </LazyPageErrorBoundary>
       )}
 
       {/* V4.9 24px Persistent Status Bar */}
       <StatusBar
         brandLabel={displayBrandName}
-        version="1.1.9"
+        version="1.2.0"
         tunnelMode={tunnelModeUpper}
         tunnelPort={tunnelPortText}
         state={status?.state || 'IDLE'}

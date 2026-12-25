@@ -1281,6 +1281,8 @@ export class PacketTuningSnapshot {
  * ProbeProgress reports live batch-probe progress for the UI progress bar.
  */
 export class ProbeProgress {
+    "batchId"?: number;
+    "runToken"?: string;
     "running": boolean;
     "done": number;
     "total": number;
@@ -1310,10 +1312,10 @@ export class ProbeProgress {
      * Creates a new ProbeProgress instance from a string or object.
      */
     static createFrom($$source: any = {}): ProbeProgress {
-        const $$createField5_0 = $$createType2;
+        const $$createField7_0 = $$createType2;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("tunAdapters" in $$parsedSource) {
-            $$parsedSource["tunAdapters"] = $$createField5_0($$parsedSource["tunAdapters"]);
+            $$parsedSource["tunAdapters"] = $$createField7_0($$parsedSource["tunAdapters"]);
         }
         return new ProbeProgress($$parsedSource as Partial<ProbeProgress>);
     }

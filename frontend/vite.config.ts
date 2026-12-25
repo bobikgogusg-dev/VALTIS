@@ -9,5 +9,22 @@ export default defineConfig({
     port: Number(process.env.WAILS_VITE_PORT) || 9245,
     strictPort: true,
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes("node_modules/react") || id.includes("node_modules/scheduler")) {
+            return "vendor-react";
+          }
+          if (id.includes("node_modules/lucide-react")) {
+            return "vendor-icons";
+          }
+          if (id.includes("node_modules/zustand") || id.includes("@wailsio")) {
+            return "vendor-runtime";
+          }
+        },
+      },
+    },
+  },
   plugins: [react(), wails("./wailsjs")],
 });

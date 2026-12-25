@@ -20,6 +20,8 @@ const (
 
 // ProbePartialEvent streams each finished quick-ping location or full-probe layer to the UI immediately.
 type ProbePartialEvent struct {
+	BatchID     uint64       `json:"batchId,omitempty"`
+	RunToken    string       `json:"runToken,omitempty"`
 	LocationID  string       `json:"locationId"`
 	Name        string       `json:"name,omitempty"`
 	Mode        ProbeMode    `json:"mode"`
@@ -35,6 +37,8 @@ type ProbePartialEvent struct {
 
 // ProbeCompleteEvent signals completion of a quick batch or full single-location probe.
 type ProbeCompleteEvent struct {
+	BatchID     uint64       `json:"batchId,omitempty"`
+	RunToken    string       `json:"runToken,omitempty"`
 	LocationID  string       `json:"locationId,omitempty"`
 	Mode        ProbeMode    `json:"mode"`
 	FinalHealth Health       `json:"finalHealth,omitempty"`
@@ -47,6 +51,8 @@ type ProbeCompleteEvent struct {
 
 // ProbeCancelledEvent signals clean user cancellation (< 100ms); cancelled locations become unknown, not fail.
 type ProbeCancelledEvent struct {
+	BatchID    uint64    `json:"batchId,omitempty"`
+	RunToken   string    `json:"runToken,omitempty"`
 	LocationID string    `json:"locationId,omitempty"`
 	Mode       ProbeMode `json:"mode"`
 	Timestamp  time.Time `json:"timestamp"`

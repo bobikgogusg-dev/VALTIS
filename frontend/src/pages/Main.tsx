@@ -76,6 +76,7 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
     toggleSubCollapse,
     setAllSubsCollapsed,
     startQuickPingAll,
+    setQuickPingModeAndRun,
     forceRefreshAll,
     cancelQuickPing,
     startFullProbe,
@@ -498,7 +499,9 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
         onOpenProbeDetails={handleOpenProbeDetails}
         onImport={importRaw}
         onRefresh={refreshSubscription}
+        activePingMode={probeSettings?.quickPingMode || 'cloudflare_204'}
         onPingAll={() => startQuickPingAll(true)}
+        onPingWithMode={(mode) => setQuickPingModeAndRun(mode)}
         onForceRefreshPing={forceRefreshAll}
         onCancelPing={cancelQuickPing}
       />

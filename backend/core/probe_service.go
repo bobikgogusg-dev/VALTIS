@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +17,8 @@ import (
 
 // ProbeProgress reports live batch-probe progress for the UI progress bar.
 type ProbeProgress struct {
+	BatchID     uint64   `json:"batchId,omitempty"`
+	RunToken    string   `json:"runToken,omitempty"`
 	Running     bool     `json:"running"`
 	Done        int      `json:"done"`
 	Total       int      `json:"total"`
@@ -29,6 +32,9 @@ func (s *CoreService) ensureProbeEngine() {
 	defer s.mu.Unlock()
 	if s.probeOrch == nil {
 		cfg := probe.DefaultSettings()
+		if s.loadedProbeSettings != nil {
+			cfg = *s.loadedProbeSettings
+		}
 		cfg.Seed = s.settings.Seed
 		s.probeOrch = probe.NewOrchestrator(cfg)
 	}
@@ -108,13 +114,24 @@ func (s *CoreService) applyQuickLatency(qr probe.QuickResult) {
 	s.mu.Unlock()
 }
 
+// GetPingModeCatalog returns all 8 supported ping and availability modes with honest explanations and Top-5 badges.
+func (s *CoreService) GetPingModeCatalog() []probe.PingModeInfo {
+	return probe.PingModeCatalog()
+}
+
+// GetPingOrderCatalog returns all selectable batch ping execution orders (default: top_down).
+func (s *CoreService) GetPingOrderCatalog() []probe.PingOrderInfo {
+	return probe.PingOrderCatalog()
+}
+
 // GetProbeSettings returns active probe configuration.
 func (s *CoreService) GetProbeSettings() probe.Settings {
 	s.ensureProbeEngine()
 	return s.probeOrch.Settings()
 }
 
-// UpdateProbeSettings saves updated probe settings (interval, layers bitmask, data size, auto-disable).
+// UpdateProbeSettings saves updated probe settings (mode, order, custom Cloudflare URL, interval, layers bitmask, auto-disable)
+// and persists them atomically to DPAPI storage.
 func (s *CoreService) UpdateProbeSettings(cfg probe.Settings) probe.Settings {
 	s.ensureProbeEngine()
 	if s.providerMgr != nil {
@@ -132,7 +149,22 @@ func (s *CoreService) UpdateProbeSettings(cfg probe.Settings) probe.Settings {
 			cfg = cfg.ApplyProviderOverride(pcfg.PingEndpoint, allowICMP)
 		}
 	}
-	return s.probeOrch.UpdateSettings(cfg)
+	prev := s.probeOrch.Settings()
+	updated := s.probeOrch.UpdateSettings(cfg)
+	if prev.QuickPingMode != updated.QuickPingMode ||
+		prev.CustomPingURL != updated.CustomPingURL ||
+		prev.ProviderEndpoint != updated.ProviderEndpoint ||
+		prev.PingOrder != updated.PingOrder {
+		s.urlTestCache.Clear()
+		s.quickPinger.InvalidateAll()
+		s.probeOrch.InvalidateAll()
+	}
+	s.mu.Lock()
+	cp := updated
+	s.loadedProbeSettings = &cp
+	s.saveToDiskLocked()
+	s.mu.Unlock()
+	return updated
 }
 
 func (s *CoreService) resolveProviderPingEndpoint() string {
@@ -151,23 +183,54 @@ func (s *CoreService) resolveProviderPingEndpoint() string {
 	return ""
 }
 
-// StartQuickPingAll launches a non-blocking, cancellable parallel per-protocol Quick Ping (max 15 concurrent).
-// Uses real sing-box URLTest or native VALTIS protocol handshake with median-of-3 probes + jitter.
-// Streams probe:partial for every location as soon as it finishes; manual runs bypass cache (force=true).
+// StartQuickPingAll launches a non-blocking, cancellable batch ping using the user's persisted
+// QuickPingMode (default: cloudflare_204) and PingOrder (default: top_down).
 func (s *CoreService) StartQuickPingAll(force bool) ProbeProgress {
 	s.ensureProbeEngine()
+	return s.StartQuickPingWithMode(string(s.probeOrch.Settings().QuickPingMode), force, "")
+}
+
+// StartQuickPingWithMode launches a non-blocking, cancellable batch ping or availability check
+// using the specified mode and correlated client runToken (strictly prevents stale events from prior runs).
+func (s *CoreService) StartQuickPingWithMode(modeRaw string, force bool, runToken string) ProbeProgress {
+	s.ensureProbeEngine()
+	pSettings := s.probeOrch.Settings()
+	mode := probe.NormalizeQuickPingMode(modeRaw)
+	if strings.TrimSpace(modeRaw) == "" {
+		mode = pSettings.QuickPingMode
+	}
+	order := pSettings.PingOrder
+	customURL := pSettings.CustomPingURL
 	s.mu.Lock()
 	if s.quickCancel != nil {
 		s.quickCancel()
 		s.quickCancel = nil
 	}
+	s.quickBatchSeq++
+	batchID := s.quickBatchSeq
+	token := strings.TrimSpace(runToken)
+	if token == "" {
+		token = fmt.Sprintf("b-%d", batchID)
+	}
 	profs := append([]Profile(nil), s.profiles...)
+	lockedSubIDs := make(map[string]bool)
+	for _, sub := range s.subscriptions {
+		if sub.HideServerIP {
+			lockedSubIDs[sub.ID] = true
+		}
+	}
+	lockedIPs := make(map[string]bool)
+	for _, p := range profs {
+		if p.SubID != "" && lockedSubIDs[p.SubID] {
+			lockedIPs[p.ID] = true
+		}
+	}
 	reg := s.protoRegistry
 	seed := s.settings.Seed
 	if len(profs) == 0 {
-		s.probeProg = ProbeProgress{Running: false, Done: 0, Total: 0}
+		s.probeProg = ProbeProgress{BatchID: batchID, RunToken: token, Running: false, Done: 0, Total: 0}
 		s.mu.Unlock()
-		return ProbeProgress{}
+		return ProbeProgress{BatchID: batchID, RunToken: token}
 	}
 	if force {
 		s.quickPinger.InvalidateAll()
@@ -180,6 +243,8 @@ func (s *CoreService) StartQuickPingAll(force bool) ProbeProgress {
 	s.quickCancel = cancel
 	total := len(profs)
 	s.probeProg = ProbeProgress{
+		BatchID:     batchID,
+		RunToken:    token,
 		Running:     true,
 		Done:        0,
 		Total:       total,
@@ -195,7 +260,7 @@ func (s *CoreService) StartQuickPingAll(force bool) ProbeProgress {
 	var realProfs []Profile
 	var fallbackTargets []probe.TargetSpec
 	for _, p := range profs {
-		if shouldUseRealURLTest(p) {
+		if shouldUseRealURLTest(p) || mode == probe.QuickModeTCPOnly || mode == probe.QuickModeProtoHandshake {
 			realProfs = append(realProfs, p)
 		} else {
 			fallbackTargets = append(fallbackTargets, profileToProbeTarget(p, reg))
@@ -203,6 +268,7 @@ func (s *CoreService) StartQuickPingAll(force bool) ProbeProgress {
 	}
 
 	go func() {
+		defer debug.FreeOSMemory()
 		startedAt := time.Now()
 		var doneMu sync.Mutex
 		done := 0
@@ -222,15 +288,23 @@ func (s *CoreService) StartQuickPingAll(force bool) ProbeProgress {
 			doneMu.Unlock()
 
 			s.mu.Lock()
-			s.probeProg = ProbeProgress{
-				Running:     curDone < total && ctx.Err() == nil,
-				Done:        curDone,
-				Total:       total,
-				CurrentName: qr.Name,
-				TUNActive:   tunActive,
-				TUNAdapters: activeTUNs,
+			staleBatch := s.quickBatchSeq != batchID
+			if !staleBatch {
+				s.probeProg = ProbeProgress{
+					BatchID:     batchID,
+					RunToken:    token,
+					Running:     curDone < total && ctx.Err() == nil,
+					Done:        curDone,
+					Total:       total,
+					CurrentName: qr.Name,
+					TUNActive:   tunActive,
+					TUNAdapters: activeTUNs,
+				}
 			}
 			s.mu.Unlock()
+			if staleBatch {
+				return
+			}
 
 			layer := qr.Method
 			if layer == "" {
@@ -241,6 +315,8 @@ func (s *CoreService) StartQuickPingAll(force bool) ProbeProgress {
 				qrCopy.Target = ""
 			}
 			s.emitProbeEvent(probe.EventProbePartial, probe.ProbePartialEvent{
+				BatchID:     batchID,
+				RunToken:    token,
 				LocationID:  qr.LocationID,
 				Name:        qr.Name,
 				Mode:        probe.ModeQuick,
@@ -252,18 +328,30 @@ func (s *CoreService) StartQuickPingAll(force bool) ProbeProgress {
 			})
 		}
 
-		// 1. Real per-protocol ping: unified VALTIS-Aegis adaptive check or sing-box HTTP 204 URLTest (3s, 2x retry, 4-endpoint fallback)
+		// 1. Real per-protocol ping or fast availability check in configured PingOrder (default top-down)
 		if len(realProfs) > 0 {
+			timeout := DefaultURLTestTimeout
+			probesPerNode := DefaultURLTestProbes
+			retries := DefaultURLTestRetries
+			if mode == probe.QuickModeAvailability {
+				timeout = AvailabilityFastTimeout
+				probesPerNode = 1
+				retries = 0
+			}
 			RunRealProxyURLTestBatchWithOpts(ctx, realProfs, URLTestOptions{
 				Concurrency:      DefaultURLTestConcurrency,
-				Timeout:          DefaultURLTestTimeout,
-				Probes:           DefaultURLTestProbes,
-				Retries:          DefaultURLTestRetries,
+				Timeout:          timeout,
+				Probes:           probesPerNode,
+				Retries:          retries,
 				ProviderEndpoint: providerEP,
+				CustomPingURL:    customURL,
+				QuickMode:        mode,
+				PingOrder:        order,
 				Seed:             seed,
 				Registry:         reg,
 				Cache:            s.urlTestCache,
 				Force:            force,
+				LockedIPs:        lockedIPs,
 			}, handleResult)
 		}
 		// 2. TCP fallback for loopback/local test entries
@@ -278,25 +366,37 @@ func (s *CoreService) StartQuickPingAll(force bool) ProbeProgress {
 		finalDone := done
 		doneMu.Unlock()
 		s.mu.Lock()
-		s.probeProg = ProbeProgress{
-			Running:     false,
-			Done:        finalDone,
-			Total:       total,
-			TUNActive:   tunActive,
-			TUNAdapters: activeTUNs,
+		isCurrentBatch := s.quickBatchSeq == batchID
+		if isCurrentBatch {
+			s.probeProg = ProbeProgress{
+				BatchID:     batchID,
+				RunToken:    token,
+				Running:     false,
+				Done:        finalDone,
+				Total:       total,
+				TUNActive:   tunActive,
+				TUNAdapters: activeTUNs,
+			}
+			s.quickCancel = nil
 		}
-		s.quickCancel = nil
 		s.mu.Unlock()
+		if !isCurrentBatch {
+			return
+		}
 		s.triggerTrayRefresh()
 
 		if cancelled {
 			s.emitProbeEvent(probe.EventProbeCancelled, probe.ProbeCancelledEvent{
+				BatchID:   batchID,
+				RunToken:  token,
 				Mode:      probe.ModeQuick,
 				Timestamp: time.Now(),
 			})
 			return
 		}
 		s.emitProbeEvent(probe.EventProbeComplete, probe.ProbeCompleteEvent{
+			BatchID:   batchID,
+			RunToken:  token,
 			Mode:      probe.ModeQuick,
 			Done:      finalDone,
 			Total:     total,

@@ -201,6 +201,7 @@ type CoreService struct {
 	fullProber         *probe.FullProber
 	eventEmit          func(name string, data any)
 	quickCancel        context.CancelFunc
+	quickBatchSeq      uint64
 	fullCancels        map[string]context.CancelFunc
 	probeProg          ProbeProgress
 	probeEvents        []probe.HealthTransitionEvent
@@ -224,6 +225,7 @@ type CoreService struct {
 	aegisGearbox         *aegis.Gearbox
 	aegisInit              bool
 	loadedAegis            *aegis.Config
+	loadedProbeSettings    *probe.Settings
 	aegisAP                *aegisAutopilotState
 	trafficSampleMu        sync.Mutex
 	trafficSessionGen      uint64

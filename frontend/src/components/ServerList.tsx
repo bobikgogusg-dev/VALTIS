@@ -113,7 +113,9 @@ interface ServerListProps {
   onOpenProbeDetails: (profile: Profile) => void
   onImport: (raw: string) => Promise<boolean>
   onRefresh: () => Promise<void>
+  activePingMode?: string
   onPingAll: () => Promise<void>
+  onPingWithMode?: (mode: string) => Promise<void>
   onForceRefreshPing: () => Promise<void>
   onCancelPing: () => Promise<void>
 }
@@ -218,7 +220,9 @@ export const ServerList: React.FC<ServerListProps> = ({
   onOpenProbeDetails,
   onImport,
   onRefresh,
+  activePingMode = 'cloudflare_204',
   onPingAll,
+  onPingWithMode,
   onForceRefreshPing,
   onCancelPing,
 }) => {
@@ -851,7 +855,7 @@ export const ServerList: React.FC<ServerListProps> = ({
                 content={
                   profiles.length === 0
                     ? 'Недоступно: сначала добавьте хотя бы один сервер'
-                    : 'Проверить пинг всех локаций (реальный URLTest / handshake)'
+                    : 'Проверить пинг всех локаций (сверху вниз, честный URLTest через туннель)'
                 }
                 side="bottom"
               >
@@ -868,6 +872,64 @@ export const ServerList: React.FC<ServerListProps> = ({
                   </TactileButton>
                 </span>
               </Tooltip>
+
+              {onPingWithMode && (
+                <Tooltip
+                  content={
+                    profiles.length === 0
+                      ? 'Недоступно: список серверов пуст'
+                      : 'Быстрая проверка доступности (работает / не работает, 1 запрос через туннель, 1.8с)'
+                  }
+                  side="bottom"
+                >
+                  <span>
+                    <TactileButton
+                      variant="secondary"
+                      size="sm"
+                      disabled={profiles.length === 0}
+                      aria-label="Проверить доступность локаций"
+                      onClick={() => void onPingWithMode('availability_only')}
+                      icon={<Check className="w-3.5 h-3.5 text-[#22C55E]" strokeWidth={1.8} />}
+                    >
+                      <span className="hidden lg:inline">Доступность</span>
+                    </TactileButton>
+                  </span>
+                </Tooltip>
+              )}
+
+              {onPingWithMode && (
+                <div className="hidden xl:inline-flex items-center gap-1">
+                  <select
+                    aria-label="Быстрый выбор режима теста пинга"
+                    disabled={profiles.length === 0}
+                    value={activePingMode}
+                    onChange={(e) => void onPingWithMode(e.target.value)}
+                    className="h-7 px-2 rounded-lg bg-[#141922] border border-white/[0.08] text-[10px] font-mono text-[#CBD5E1] focus:outline-none focus:border-[#00FFFF]"
+                  >
+                    <option value="cloudflare_204">Топ #1 · CF 204</option>
+                    <option value="cloudflare_trace">Топ #2 · CF Trace</option>
+                    <option value="gstatic_204">Топ #3 · Google 204</option>
+                    <option value="dual_real">Топ #4 · CF+Google</option>
+                    <option value="custom_cloudflare">Топ #5 · Свой CF</option>
+                    <option value="availability_only">Только доступность</option>
+                    <option value="protocol_handshake">Handshake</option>
+                    <option value="tcp_only">TCP (может врать)</option>
+                  </select>
+                  <InfoButton
+                    heading="Топ-5 честных методов пинга и доступности"
+                    body={
+                      '1. CF 204 (по умолчанию): реальный HTTP 204 через туннель, самый быстрый и честный.\n' +
+                      '2. CF Trace: реальный HTTPS + показывает датацентр Cloudflare (FRA, AMS).\n' +
+                      '3. Google 204: проверяет выход на Google/YouTube.\n' +
+                      '4. CF+Google: двойная проверка, ноль ложных плюсов.\n' +
+                      '5. Свой CF Worker: ваш бесплатный URL без лимитов.\n' +
+                      '• Доступность: 1 быстрый запрос (1.8с), только «Доступна / Недоступна».\n' +
+                      '• Порядок по умолчанию: сверху вниз (меняется в Настройки -> Пинг и пробы).'
+                    }
+                    side="bottom"
+                  />
+                </div>
+              )}
 
               <Tooltip
                 content={

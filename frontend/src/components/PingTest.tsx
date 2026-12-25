@@ -108,9 +108,12 @@ function buildProbeTooltip(
 
   if (result.latencyMs >= 0 && (result.quickStatus === QuickStatus.QuickStatusOK || result.quickStatus === QuickStatus.QuickStatusDegraded || result.protocolWorking)) {
     const epPart = result.endpointLabel ? ` · endpoint: ${result.endpointLabel}` : ''
+    const coloPart = result.cloudflareColo ? ` · CF POP: ${result.cloudflareColo}` : ''
     const obPart = result.outboundUsed ? ` · outbound: ${result.outboundUsed}` : ''
-    lines.push(`Метод: ${methodLabel}${epPart}${obPart} -> ${target}`)
-    if (result.rawProbes && result.rawProbes.length > 0) {
+    lines.push(`Метод: ${methodLabel}${epPart}${coloPart}${obPart} -> ${target}`)
+    if (result.availabilityOnly) {
+      lines.push(`Режим «Только доступность»: узел работает (ответ за ${formatLatencyText(result)})`)
+    } else if (result.rawProbes && result.rawProbes.length > 0) {
       lines.push(
         `Пробы (${result.rawProbes.length}): [${result.rawProbes.map((p) => `${p}ms`).join(', ')}] · медиана ${formatLatencyText(result)} · jitter +/-${result.jitterMs || 0}ms`,
       )
@@ -242,17 +245,21 @@ export const PingTest: React.FC<PingTestProps> = ({
   const isUnknown = liveResult?.quickStatus === QuickStatus.QuickStatusUnknown
 
   const isTCPDegraded = Boolean(liveResult?.tcpFallbackOk && !isOK)
-  const isSlow = Boolean(isOK && (liveResult?.slow || (liveResult && liveResult.latencyMs >= 1000)))
+  const isAvailOnly = Boolean(liveResult?.availabilityOnly)
+  const isSlow = Boolean(isOK && !isAvailOnly && (liveResult?.slow || (liveResult && liveResult.latencyMs >= 1000)))
+  const cfColo = liveResult?.cloudflareColo || ''
   const endpointTag = liveResult?.endpointLabel && liveResult.endpointLabel !== 'native' ? liveResult.endpointLabel : ''
 
   const latencyColor = isStale
     ? 'text-[#5A5A5A]'
     : isOK
-      ? liveResult!.latencyMs > 300
-        ? 'text-[#EF4444]'
-        : liveResult!.latencyMs < 100
-          ? 'text-[#22C55E]'
-          : 'text-[#F59E0B]'
+      ? isAvailOnly
+        ? 'text-[#22C55E]'
+        : liveResult!.latencyMs > 300
+          ? 'text-[#EF4444]'
+          : liveResult!.latencyMs < 100
+            ? 'text-[#22C55E]'
+            : 'text-[#F59E0B]'
       : isTCPDegraded
         ? 'text-[#F59E0B]'
         : isTimeout
@@ -299,15 +306,24 @@ export const PingTest: React.FC<PingTestProps> = ({
         >
           <span className={`font-medium transition-opacity duration-200 ${latencyColor}`}>
             {isOK ? (
-              <>
-                {formatLatencyText(liveResult!)}{' '}
-                {isSlow && <span className="text-[10px] text-[#F59E0B]">(slow) </span>}
-                <span className="text-[10px] font-normal text-[#8A8A8A]">({endpointTag || methodLabel})</span>
-              </>
+              isAvailOnly ? (
+                <>
+                  <span>Доступна</span>{' '}
+                  <span className="text-[10px] font-normal text-[#8A8A8A]">(OK)</span>
+                </>
+              ) : (
+                <>
+                  {formatLatencyText(liveResult!)}{' '}
+                  {isSlow && <span className="text-[10px] text-[#F59E0B]">(slow) </span>}
+                  <span className="text-[10px] font-normal text-[#8A8A8A]">
+                    ({cfColo ? `CF:${cfColo}` : endpointTag || methodLabel})
+                  </span>
+                </>
+              )
             ) : isTCPDegraded ? (
               <span>TCP OK · timeout</span>
             ) : isTimeout ? (
-              <span>timeout (3s)</span>
+              <span>{isAvailOnly ? 'Недоступна' : 'timeout (3s)'}</span>
             ) : isUnknown ? (
               <span className="text-[#5A5A5A]">отменено</span>
             ) : (

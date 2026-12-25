@@ -36,9 +36,12 @@ type ProbeResult struct {
 	JitterMs         int           `json:"jitterMs,omitempty"`
 	RawProbes        []int         `json:"rawProbes,omitempty"`
 	LatencyLayer     LayerName     `json:"latencyLayer"`            // Explicit layer that produced LatencyMs (never ambiguous!)
-	MethodLabel      string        `json:"methodLabel,omitempty"`   // Human-readable probe method label (e.g. "URLTest via VLESS", "VALTIS-Aegis adaptive")
-	EndpointLabel    string        `json:"endpointLabel,omitempty"` // Winning probe endpoint: "cloudflare" | "gstatic" | "trace" | "ipify" | "provider"
-	OutboundUsed     string        `json:"outboundUsed,omitempty"`  // Outbound tag exercised during probe (never "direct")
+	MethodLabel      string        `json:"methodLabel,omitempty"`      // Human-readable probe method label (e.g. "CF 204 via VLESS", "VALTIS-Aegis adaptive")
+	EndpointLabel    string        `json:"endpointLabel,omitempty"`    // Winning probe endpoint: "cloudflare" | "gstatic" | "trace" | "custom" | "provider"
+	QuickMode        string        `json:"quickMode,omitempty"`        // Active QuickPingMode ID
+	AvailabilityOnly bool          `json:"availabilityOnly,omitempty"` // True when run in fast availability-only mode
+	CloudflareColo   string        `json:"cloudflareColo,omitempty"`   // Cloudflare POP code (e.g. FRA, AMS) from trace mode
+	OutboundUsed     string        `json:"outboundUsed,omitempty"`     // Outbound tag exercised during probe (never "direct")
 	TUNActive        bool          `json:"tunActive,omitempty"`     // True if an external TUN adapter (e.g. happ-xray) was active
 	TCPFallbackOK    bool          `json:"tcpFallbackOk,omitempty"` // True when TCP/TLS is reachable even though URLTest timed out
 	Slow             bool          `json:"slow,omitempty"`          // True when working latency >= 1000ms
@@ -560,6 +563,9 @@ func (o *Orchestrator) RecordQuickResult(qr QuickResult) ProbeResult {
 		LatencyLayer:     method,
 		MethodLabel:      methodLabel,
 		EndpointLabel:    qr.EndpointLabel,
+		QuickMode:        qr.QuickMode,
+		AvailabilityOnly: qr.AvailabilityOnly,
+		CloudflareColo:   qr.CloudflareColo,
 		OutboundUsed:     qr.OutboundUsed,
 		TUNActive:        qr.TUNActive,
 		TCPFallbackOK:    qr.TCPFallbackOK,

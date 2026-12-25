@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,7 +26,7 @@ import (
 
 // Build metadata injected via reproducible -ldflags at release time.
 var (
-	version   = "1.1.9"
+	version   = "1.2.0"
 	commit    = "dev"
 	buildDate = ""
 )
@@ -115,11 +116,13 @@ func main() {
 	}
 
 	if *runAsService || winplatform.IsRunningAsWindowsService() {
+		debug.SetMemoryLimit(192 << 20) // Soft 192 MiB RAM ceiling for LocalSystem TUN service
 		if err := winplatform.RunWindowsService(); err != nil {
 			log.Fatalf("VALTIS_NEXT SCM service error: %v", err)
 		}
 		return
 	}
+	debug.SetMemoryLimit(256 << 20) // Soft 256 MiB RAM ceiling for desktop Go + embedded sing-box core
 
 	appDir := resolveAppDataDir()
 	if f, err := os.OpenFile(filepath.Join(appDir, "startup.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {

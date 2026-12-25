@@ -14,14 +14,14 @@ Concise, plain-language handbook covering installation, fast first connection, L
 
 ## 1. Installing on Windows
 
-1. Download the native Windows Installer **`VALTIS-1.1.9-x64.msi`** (or `arm64.msi` / `x86.msi`).
+1. Download the native Windows Installer **`VALTIS-1.2.0-x64.msi`** (or `arm64.msi` / `x86.msi`).
 2. Run the `.msi`: installed directly by Microsoft `msiexec.exe` with custom installation path selection and zero `%TEMP%` self-extractors.
 3. The installer registers the **`ValtisNext`** Windows Service (LocalSystem). You then launch VALTIS as a standard user **without UAC prompts**, with full system Wintun TUN (`valtis-tun0`) and WFP Kill Switch ready out of the box.
 4. Portable ZIP/folder users can install the TUN service later via **Settings -> Tunnel -> Install TUN Service**, or run in zero-admin **Mixed** mode.
 
 Verify file integrity before running:
 ```powershell
-Get-FileHash .\VALTIS-1.1.9-x64.msi -Algorithm SHA256
+Get-FileHash .\VALTIS-1.2.0-x64.msi -Algorithm SHA256
 ```
 
 ---
@@ -30,7 +30,7 @@ Get-FileHash .\VALTIS-1.1.9-x64.msi -Algorithm SHA256
 
 1. Copy your subscription link (`https://...`, `happ://add/...`, `valtis://crypt/...`) or direct key (`valtis-aegis://`, `vless://`, `anytls://`, `hy2://`, `wg://`, etc.).
 2. Click **Paste from Clipboard** (or **+ Key** / **QR**).
-3. Click **Ping**: VALTIS runs real end-to-end tunnel checks (not fake ICMP) and shows actual latency in milliseconds.
+3. Click **Ping** (default: honest **Cloudflare 204** through the tunnel, checked top-to-bottom) or click **Availability** for a fast 1-click alive/dead check; switch between all 8 ping modes directly from the server toolbar or Settings.
 4. Pick a location (or **Auto-Select** at the top) and click **Connect**.
 5. Click **Test** inside the Exit IP & Services card on the left to verify your real exit IP and service reachability.
 

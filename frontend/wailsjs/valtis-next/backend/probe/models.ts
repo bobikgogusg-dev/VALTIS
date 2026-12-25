@@ -194,6 +194,121 @@ export class LayerResult {
 }
 
 /**
+ * PingModeInfo is the single-source-of-truth catalog entry rendered in Settings and (i) info buttons.
+ */
+export class PingModeInfo {
+    "id": QuickPingMode;
+    "name": string;
+    "shortLabel": string;
+
+    /**
+     * 1..5 for Top-5 honest methods, 0 otherwise
+     */
+    "topRank": number;
+    "honest": boolean;
+    "isAvailabilityOnly": boolean;
+    "recommended": boolean;
+    "endpoint": string;
+    "whatItChecks": string;
+    "pros": string;
+    "cons": string;
+
+    /** Creates a new PingModeInfo instance. */
+    constructor($$source: Partial<PingModeInfo> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = QuickPingMode.$zero;
+        }
+        if (!("name" in $$source)) {
+            this["name"] = "";
+        }
+        if (!("shortLabel" in $$source)) {
+            this["shortLabel"] = "";
+        }
+        if (!("topRank" in $$source)) {
+            this["topRank"] = 0;
+        }
+        if (!("honest" in $$source)) {
+            this["honest"] = false;
+        }
+        if (!("isAvailabilityOnly" in $$source)) {
+            this["isAvailabilityOnly"] = false;
+        }
+        if (!("recommended" in $$source)) {
+            this["recommended"] = false;
+        }
+        if (!("endpoint" in $$source)) {
+            this["endpoint"] = "";
+        }
+        if (!("whatItChecks" in $$source)) {
+            this["whatItChecks"] = "";
+        }
+        if (!("pros" in $$source)) {
+            this["pros"] = "";
+        }
+        if (!("cons" in $$source)) {
+            this["cons"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new PingModeInfo instance from a string or object.
+     */
+    static createFrom($$source: any = {}): PingModeInfo {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new PingModeInfo($$parsedSource as Partial<PingModeInfo>);
+    }
+}
+
+/**
+ * PingOrder controls the sequence in which locations are tested during batch ping.
+ */
+export enum PingOrder {
+    /**
+     * The Go zero value for the underlying type of the enum.
+     */
+    $zero = "",
+
+    PingOrderTopDown = "top_down",
+    PingOrderBottomUp = "bottom_up",
+    PingOrderFastestFirst = "fastest_first",
+    PingOrderInterleaved = "interleaved",
+};
+
+/**
+ * PingOrderInfo describes a batch ping ordering strategy for UI and (i) tooltips.
+ */
+export class PingOrderInfo {
+    "id": PingOrder;
+    "name": string;
+    "description": string;
+
+    /** Creates a new PingOrderInfo instance. */
+    constructor($$source: Partial<PingOrderInfo> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = PingOrder.$zero;
+        }
+        if (!("name" in $$source)) {
+            this["name"] = "";
+        }
+        if (!("description" in $$source)) {
+            this["description"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new PingOrderInfo instance from a string or object.
+     */
+    static createFrom($$source: any = {}): PingOrderInfo {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new PingOrderInfo($$parsedSource as Partial<PingOrderInfo>);
+    }
+}
+
+/**
  * ProbeMode identifies which speed/depth tier produced a result.
  */
 export enum ProbeMode {
@@ -245,14 +360,29 @@ export class ProbeResult {
     "latencyLayer": LayerName;
 
     /**
-     * Human-readable probe method label (e.g. "URLTest via VLESS", "VALTIS-Aegis adaptive")
+     * Human-readable probe method label (e.g. "CF 204 via VLESS", "VALTIS-Aegis adaptive")
      */
     "methodLabel"?: string;
 
     /**
-     * Winning probe endpoint: "cloudflare" | "gstatic" | "trace" | "ipify" | "provider"
+     * Winning probe endpoint: "cloudflare" | "gstatic" | "trace" | "custom" | "provider"
      */
     "endpointLabel"?: string;
+
+    /**
+     * Active QuickPingMode ID
+     */
+    "quickMode"?: string;
+
+    /**
+     * True when run in fast availability-only mode
+     */
+    "availabilityOnly"?: boolean;
+
+    /**
+     * Cloudflare POP code (e.g. FRA, AMS) from trace mode
+     */
+    "cloudflareColo"?: string;
 
     /**
      * Outbound tag exercised during probe (never "direct")
@@ -369,7 +499,7 @@ export class ProbeResult {
     static createFrom($$source: any = {}): ProbeResult {
         const $$createField6_0 = $$createType2;
         const $$createField10_0 = $$createType0;
-        const $$createField33_0 = $$createType4;
+        const $$createField36_0 = $$createType4;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("layers" in $$parsedSource) {
             $$parsedSource["layers"] = $$createField6_0($$parsedSource["layers"]);
@@ -378,11 +508,30 @@ export class ProbeResult {
             $$parsedSource["rawProbes"] = $$createField10_0($$parsedSource["rawProbes"]);
         }
         if ("history" in $$parsedSource) {
-            $$parsedSource["history"] = $$createField33_0($$parsedSource["history"]);
+            $$parsedSource["history"] = $$createField36_0($$parsedSource["history"]);
         }
         return new ProbeResult($$parsedSource as Partial<ProbeResult>);
     }
 }
+
+/**
+ * QuickPingMode selects how batch location ping / availability checks are performed.
+ */
+export enum QuickPingMode {
+    /**
+     * The Go zero value for the underlying type of the enum.
+     */
+    $zero = "",
+
+    QuickModeCloudflare204 = "cloudflare_204",
+    QuickModeCloudflareTrace = "cloudflare_trace",
+    QuickModeGstatic204 = "gstatic_204",
+    QuickModeDualReal = "dual_real",
+    QuickModeCustomCF = "custom_cloudflare",
+    QuickModeAvailability = "availability_only",
+    QuickModeProtoHandshake = "protocol_handshake",
+    QuickModeTCPOnly = "tcp_only",
+};
 
 /**
  * QuickStatus classifies a quick ping result cleanly (timeout/error NEVER produce 0ms).
@@ -401,7 +550,7 @@ export enum QuickStatus {
 };
 
 /**
- * Settings configures the 5-layer probe engine and background health monitor.
+ * Settings configures the 5-layer probe engine, Quick Ping mode/order, and background health monitor.
  * Obeys Invariant #11: defaults < provider remote config < user override.
  */
 export class Settings {
@@ -451,6 +600,21 @@ export class Settings {
     "providerEndpoint": string;
 
     /**
+     * cloudflare_204 (default) | cloudflare_trace | gstatic_204 | dual_real | custom_cloudflare | availability_only | protocol_handshake | tcp_only
+     */
+    "quickPingMode": QuickPingMode;
+
+    /**
+     * top_down (default) | bottom_up | fastest_first | interleaved
+     */
+    "pingOrder": PingOrder;
+
+    /**
+     * optional user Cloudflare Worker / custom 204 URL
+     */
+    "customPingUrl": string;
+
+    /**
      * deterministic PRNG seed
      */
     "seed": number;
@@ -483,6 +647,15 @@ export class Settings {
         }
         if (!("providerEndpoint" in $$source)) {
             this["providerEndpoint"] = "";
+        }
+        if (!("quickPingMode" in $$source)) {
+            this["quickPingMode"] = QuickPingMode.$zero;
+        }
+        if (!("pingOrder" in $$source)) {
+            this["pingOrder"] = PingOrder.$zero;
+        }
+        if (!("customPingUrl" in $$source)) {
+            this["customPingUrl"] = "";
         }
         if (!("seed" in $$source)) {
             this["seed"] = 0;

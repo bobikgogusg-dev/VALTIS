@@ -13,6 +13,7 @@ import (
 	"valtis-next/backend/netselect"
 	"valtis-next/backend/packet"
 	"valtis-next/backend/ping"
+	"valtis-next/backend/probe"
 	"valtis-next/backend/protocols/aegis"
 	"valtis-next/backend/routing"
 )
@@ -32,6 +33,7 @@ type persistedData struct {
 	ActiveRoutingProfile string                `json:"activeRoutingProfile,omitempty"`
 	AegisConfig          *aegis.Config         `json:"aegisConfig,omitempty"`
 	TrafficCounters      *TrafficCountersStore `json:"trafficCounters,omitempty"`
+	ProbeSettings        *probe.Settings       `json:"probeSettings,omitempty"`
 }
 
 // AttachStorage binds a JSON persistence file path so subscriptions, profiles, custom icons,
@@ -121,6 +123,14 @@ func (s *CoreService) loadFromDisk() error {
 		}
 		if s.settings.ClientIdentityMode == "" {
 			s.settings.ClientIdentityMode = "valtis"
+		}
+	}
+	if d.ProbeSettings != nil {
+		ps := *d.ProbeSettings
+		ps.Normalize()
+		s.loadedProbeSettings = &ps
+		if s.probeOrch != nil {
+			s.probeOrch.UpdateSettings(ps)
 		}
 	}
 	if d.TrafficCounters != nil {
@@ -258,6 +268,15 @@ func (s *CoreService) saveToDiskLocked() {
 	tcCopy := s.trafficStore
 	tcCopy.Custom = append([]CustomTrafficCounter(nil), s.trafficStore.Custom...)
 
+	var probePtr *probe.Settings
+	if s.probeOrch != nil {
+		ps := s.probeOrch.Settings()
+		probePtr = &ps
+	} else if s.loadedProbeSettings != nil {
+		ps := *s.loadedProbeSettings
+		probePtr = &ps
+	}
+
 	d := persistedData{
 		Subscriptions:        s.subscriptions,
 		Profiles:             s.profiles,
@@ -273,6 +292,7 @@ func (s *CoreService) saveToDiskLocked() {
 		ActiveRoutingProfile: routeProf,
 		AegisConfig:          aegisPtr,
 		TrafficCounters:      &tcCopy,
+		ProbeSettings:        probePtr,
 	}
 	b, err := json.MarshalIndent(d, "", "  ")
 	if err != nil {

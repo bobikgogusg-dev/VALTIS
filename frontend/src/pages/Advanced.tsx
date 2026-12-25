@@ -32,6 +32,8 @@ import {
   GetDeviceInfo,
   GetPacketTuning,
   GetPingConfig,
+  GetPingModeCatalog,
+  GetPingOrderCatalog,
   GetPingStats,
   GetProbeDebugLogs,
   GetProbeEvents,
@@ -62,6 +64,8 @@ import type { Config as PingConfig, Stats as PingStats } from '../../wailsjs/val
 import type { Node as PoolNode } from '../../wailsjs/valtis-next/backend/pool/models'
 import type {
   HealthTransitionEvent,
+  PingModeInfo,
+  PingOrderInfo,
   Settings as ProbeSettings,
 } from '../../wailsjs/valtis-next/backend/probe/models'
 import type { CustomProtocolSpec } from '../../wailsjs/valtis-next/backend/protocols/registry/models'
@@ -229,6 +233,8 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab }) => {
   // Probe & Ping
   const [pingCfg, setPingCfg] = useState<PingConfig | null>(null)
   const [pingStats, setPingStats] = useState<PingStats | null>(null)
+  const [pingModes, setPingModes] = useState<PingModeInfo[]>([])
+  const [pingOrders, setPingOrders] = useState<PingOrderInfo[]>([])
   const [probeCfg, setProbeCfg] = useState<ProbeSettings | null>(null)
   const [probeEvents, setProbeEvents] = useState<HealthTransitionEvent[]>([])
   const [probeDebugLogs, setProbeDebugLogs] = useState<string[]>([])
@@ -263,7 +269,7 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab }) => {
 
   const loadAdvancedData = useCallback(async () => {
     try {
-      const [pc, ps, prCfg, prEv, prLogs, pk, cp, cs, pn, sh, presets, dev] = await Promise.all([
+      const [pc, ps, prCfg, prEv, prLogs, pk, cp, cs, pn, sh, presets, dev, pmCat, poCat] = await Promise.all([
         GetPingConfig(),
         GetPingStats(),
         GetProbeSettings(),
@@ -276,9 +282,13 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab }) => {
         GetSubscriptionHealth(),
         GetClientIdentityPresets().catch(() => []),
         GetDeviceInfo().catch(() => null),
+        GetPingModeCatalog().catch(() => []),
+        GetPingOrderCatalog().catch(() => []),
       ])
       setPingCfg(pc)
       setPingStats(ps)
+      setPingModes(pmCat || [])
+      setPingOrders(poCat || [])
       setProbeCfg(prCfg)
       setProbeEvents(prEv || [])
       setProbeDebugLogs(prLogs || [])
@@ -581,8 +591,132 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab }) => {
                 </TactileButton>
               </div>
 
-              {/* Flat Settings Rows */}
+              {/* 8 Ping & Availability Modes (Top-5 Honest + Availability + Handshake + TCP) */}
               <div className="rounded-lg border border-[#262626] bg-[#141414] divide-y divide-[#262626]">
+                <div className="px-4 py-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[#F8FAFC] font-medium">Режим проверки пинга и доступности (Топ-5 честных методов)</span>
+                      <InfoButton
+                        tone="accent"
+                        heading="Как выбрать честный тест пинга?"
+                        body={
+                          'Топ-5 честных методов (Cloudflare 204, Cloudflare Trace, Google 204, Двойной CF+Google и Свой Cloudflare Worker) прогоняют реальный HTTP/HTTPS-запрос ВНУТРИ туннеля.\n' +
+                          'Режим «Проверка доступности» делает 1 сверхбыстрый честный запрос (1.8с) и отвечает «Доступна / Недоступна».\n' +
+                          'Голый TCP Ping проверяет только открытый порт и может врать о работоспособности VPN.'
+                        }
+                        side="bottom"
+                      />
+                    </div>
+                    <span className="text-[10px] font-mono text-[#64748B]">Нажмите (i) у любого режима для деталей</span>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    {pingModes.map((m) => {
+                      const active = probeCfg.quickPingMode === m.id
+                      return (
+                        <div
+                          key={m.id}
+                          onClick={() => setProbeCfg({ ...probeCfg, quickPingMode: m.id })}
+                          role="button"
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault()
+                              setProbeCfg({ ...probeCfg, quickPingMode: m.id })
+                            }
+                          }}
+                          className={`p-3 rounded-lg border text-left transition-colors cursor-pointer space-y-1 ${
+                            active
+                              ? 'bg-[#142024] border-[#00FFFF] text-[#F8FAFC]'
+                              : 'bg-[#0A0A0A] border-[#262626] text-[#CBD5E1] hover:border-white/25'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                              <span className="font-semibold text-[11px] text-[#F8FAFC]">{m.name}</span>
+                              {m.topRank >= 1 && m.topRank <= 5 && (
+                                <span className="px-1.5 py-0.5 rounded bg-[#00FFFF]/15 border border-[#00FFFF]/35 text-[9px] font-mono text-[#00FFFF]">
+                                  Топ #{m.topRank}
+                                </span>
+                              )}
+                              {m.isAvailabilityOnly && (
+                                <span className="px-1.5 py-0.5 rounded bg-[#22C55E]/15 border border-[#22C55E]/35 text-[9px] font-mono text-[#34D399]">
+                                  Жив / Мертв
+                                </span>
+                              )}
+                              {!m.honest && (
+                                <span className="px-1.5 py-0.5 rounded bg-[#F59E0B]/15 border border-[#F59E0B]/40 text-[9px] font-mono text-[#FBBF24]">
+                                  Может врать
+                                </span>
+                              )}
+                            </div>
+                            <InfoButton
+                              tone={m.honest ? 'accent' : 'warn'}
+                              heading={m.name}
+                              body={`Что проверяет:\n${m.whatItChecks}\n\nПлюсы:\n${m.pros}\n\nМинусы:\n${m.cons}\n\nEndpoint: ${m.endpoint}`}
+                              side="bottom"
+                            />
+                          </div>
+                          <div className="text-[10px] text-[#94A3B8] leading-snug line-clamp-2">{m.whatItChecks}</div>
+                          <div className="text-[9px] font-mono text-[#64748B] truncate">{m.endpoint}</div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+
+                {/* Custom Cloudflare Worker URL + Batch Ping Order (default: Top-to-Bottom) */}
+                <div className="px-4 py-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="space-y-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] text-[#CBD5E1] font-medium">Порядок проверки локаций</span>
+                      <InfoButton
+                        heading="Порядок проверки списка локаций"
+                        body="По умолчанию VALTIS проверяет локации строго сверху вниз, чтобы верхние серверы заполнялись первыми. Можно переключить на снизу вверх, сначала быстрые или чередование серверов."
+                        side="bottom"
+                      />
+                    </div>
+                    <select
+                      aria-label="Порядок проверки локаций"
+                      value={probeCfg.pingOrder || 'top_down'}
+                      onChange={(e) => setProbeCfg({ ...probeCfg, pingOrder: e.target.value as ProbeSettings['pingOrder'] })}
+                      className="w-full px-2.5 py-1.5 rounded-md bg-[#0A0A0A] border border-[#262626] text-[#EDEDED] focus:outline-none focus:border-[#00FFFF]"
+                    >
+                      {(pingOrders.length > 0
+                        ? pingOrders
+                        : [
+                            { id: 'top_down', name: 'Сверху вниз (по умолчанию)', description: '' },
+                            { id: 'bottom_up', name: 'Снизу вверх', description: '' },
+                            { id: 'fastest_first', name: 'Сначала быстрые', description: '' },
+                            { id: 'interleaved', name: 'Чередование серверов', description: '' },
+                          ]
+                      ).map((ord) => (
+                        <option key={ord.id} value={ord.id}>
+                          {ord.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="space-y-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] text-[#CBD5E1] font-medium">Свой Cloudflare Worker URL (Топ #5)</span>
+                      <InfoButton
+                        heading="Своя реальная проверка через Cloudflare Worker"
+                        body="Вы можете за 1 минуту задеплоить бесплатный 10-строчный скрипт server/cloudflare-worker-ping/worker.js в Cloudflare Workers и указать здесь его URL (например, https://ping.example.workers.dev/204). Ноль лимитов и максимальная скорость!"
+                        side="bottom"
+                      />
+                    </div>
+                    <input
+                      value={probeCfg.customPingUrl || ''}
+                      onChange={(e) => setProbeCfg({ ...probeCfg, customPingUrl: e.target.value })}
+                      placeholder="https://your-ping.workers.dev/204"
+                      className="w-full px-2.5 py-1.5 rounded-md bg-[#0A0A0A] border border-[#262626] font-mono text-[#EDEDED] placeholder-[#5A5A5A] focus:outline-none focus:border-[#00FFFF]"
+                    />
+                  </label>
+                </div>
+
                 <div className="px-4 py-3 space-y-2">
                   <div className="flex justify-between">
                     <span className="text-[#EDEDED] font-medium">Интервал HealthMonitor (джиттер +/-30%)</span>

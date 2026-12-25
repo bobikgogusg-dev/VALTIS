@@ -1,6 +1,110 @@
 package probe
 
-import "strings"
+import (
+	"errors"
+	"net"
+	"net/url"
+	"strings"
+	"sync/atomic"
+)
+
+var allowLoopbackProbeURLForTest atomic.Bool
+
+// SetAllowLoopbackProbeURLForTest enables loopback HTTP URLs strictly inside unit tests.
+// Never enabled in production binaries.
+func SetAllowLoopbackProbeURLForTest(v bool) {
+	allowLoopbackProbeURLForTest.Store(v)
+}
+
+// IsLoopbackProbeURLAllowedForTest reports whether test-only loopback probe URLs are enabled.
+func IsLoopbackProbeURLAllowedForTest() bool {
+	return allowLoopbackProbeURLForTest.Load()
+}
+
+// IsPrivateOrRestrictedIP returns true for loopback, RFC1918 private, link-local (169.254/fe80),
+// multicast, unspecified, or CGNAT (100.64.0.0/10) addresses to prevent blind SSRF via VPN exits.
+func IsPrivateOrRestrictedIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return true
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		// 100.64.0.0/10 Carrier-Grade NAT (RFC 6598)
+		if ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
+			return true
+		}
+		// 0.0.0.0/8 "this network"
+		if ip4[0] == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateProbeURL strictly validates custom/provider HTTP(S) probe endpoints to defeat blind SSRF,
+// HTTP Basic auth credential leakage (user:pass@host), non-standard port scanning, and metadata hits.
+func ValidateProbeURL(raw string, requireHTTPS bool, allowLoopback bool) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	u, err := url.ParseRequestURI(s)
+	if err != nil {
+		return "", errors.New("некорректный URL для проверки пинга")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if requireHTTPS && !allowLoopback {
+		if scheme != "https" {
+			return "", errors.New("пользовательский URL должен использовать https://")
+		}
+	} else if scheme != "https" && scheme != "http" {
+		return "", errors.New("разрешены только http:// или https://")
+	}
+	if u.User != nil {
+		return "", errors.New("учетные данные (user:pass@) в URL запрещены")
+	}
+	if strings.Contains(s, "#") || u.Fragment != "" {
+		return "", errors.New("фрагменты (#...) в URL запрещены")
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return "", errors.New("пустой хост в URL")
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if allowLoopback && ip.IsLoopback() {
+			return s, nil
+		}
+		if IsPrivateOrRestrictedIP(ip) {
+			return "", errors.New("локальные и приватные IP запрещены в URL проверки (защита от SSRF)")
+		}
+		if !allowLoopback {
+			return "", errors.New("используйте доменное имя (например *.workers.dev), а не сырой IP")
+		}
+	} else {
+		if allowLoopback && host == "localhost" {
+			return s, nil
+		}
+		if host == "localhost" ||
+			strings.HasSuffix(host, ".localhost") ||
+			strings.HasSuffix(host, ".local") ||
+			strings.HasSuffix(host, ".internal") ||
+			strings.HasSuffix(host, ".lan") ||
+			strings.HasSuffix(host, ".home.arpa") {
+			return "", errors.New("внутренние домены запрещены в URL проверки (защита от SSRF)")
+		}
+		if !strings.Contains(host, ".") {
+			return "", errors.New("укажите полный публичный домен (например your-worker.workers.dev)")
+		}
+	}
+	if port := u.Port(); port != "" && !allowLoopback {
+		if (scheme == "https" && port != "443") || (scheme == "http" && port != "80") {
+			return "", errors.New("нестандартные порты запрещены в URL проверки (защита от SSRF)")
+		}
+	}
+	return s, nil
+}
 
 // LayerBit bitmask flags controlling which of the 5 independent probe layers execute.
 const (
@@ -22,19 +126,22 @@ const (
 	DefaultProbes      = 3
 )
 
-// Settings configures the 5-layer probe engine and background health monitor.
+// Settings configures the 5-layer probe engine, Quick Ping mode/order, and background health monitor.
 // Obeys Invariant #11: defaults < provider remote config < user override.
 type Settings struct {
-	IntervalSec      int    `json:"intervalSec"`      // 5..300s, default 60s (jittered +/- 30%)
-	LayersMask       uint32 `json:"layersMask"`       // bitmask: ICMP|TCP|TLS|Protocol|Data
-	DataProbeKB      int    `json:"dataProbeKb"`      // default 100 KB, max 1024 KB
-	AutoDisableDead  bool   `json:"autoDisableDead"`  // default true (dim/demote after 3 RED)
-	TimeoutMs        int    `json:"timeoutMs"`        // per-probe timeout (default 2500ms)
-	ProbesPerLayer   int    `json:"probesPerLayer"`   // 3..5 probes for median & stdev jitter
-	RateLimitSec     int    `json:"rateLimitSec"`     // max 1 probe per location per 30s
-	CacheTTLSec      int    `json:"cacheTtlSec"`      // default 60s cache
-	ProviderEndpoint string `json:"providerEndpoint"` // optional provider override probe URL
-	Seed             int64  `json:"seed"`             // deterministic PRNG seed
+	IntervalSec      int           `json:"intervalSec"`      // 5..300s, default 60s (jittered +/- 30%)
+	LayersMask       uint32        `json:"layersMask"`       // bitmask: ICMP|TCP|TLS|Protocol|Data
+	DataProbeKB      int           `json:"dataProbeKb"`      // default 100 KB, max 1024 KB
+	AutoDisableDead  bool          `json:"autoDisableDead"`  // default true (dim/demote after 3 RED)
+	TimeoutMs        int           `json:"timeoutMs"`        // per-probe timeout (default 2500ms)
+	ProbesPerLayer   int           `json:"probesPerLayer"`   // 3..5 probes for median & stdev jitter
+	RateLimitSec     int           `json:"rateLimitSec"`     // max 1 probe per location per 30s
+	CacheTTLSec      int           `json:"cacheTtlSec"`      // default 60s cache
+	ProviderEndpoint string        `json:"providerEndpoint"` // optional provider override probe URL
+	QuickPingMode    QuickPingMode `json:"quickPingMode"`    // cloudflare_204 (default) | cloudflare_trace | gstatic_204 | dual_real | custom_cloudflare | availability_only | protocol_handshake | tcp_only
+	PingOrder        PingOrder     `json:"pingOrder"`        // top_down (default) | bottom_up | fastest_first | interleaved
+	CustomPingURL    string        `json:"customPingUrl"`    // optional user Cloudflare Worker / custom 204 URL
+	Seed             int64         `json:"seed"`             // deterministic PRNG seed
 }
 
 // DefaultSettings returns balanced VALTIS_NEXT probe defaults.
@@ -50,6 +157,8 @@ func DefaultSettings() Settings {
 		ProbesPerLayer:  DefaultProbes,
 		RateLimitSec:    DefaultRateLimitS,
 		CacheTTLSec:     DefaultCacheTTLS,
+		QuickPingMode:   QuickModeCloudflare204,
+		PingOrder:       PingOrderTopDown,
 		Seed:            42,
 	}
 }
@@ -92,7 +201,19 @@ func (s *Settings) Normalize() {
 	if s.Seed == 0 {
 		s.Seed = 42
 	}
-	s.ProviderEndpoint = strings.TrimSpace(s.ProviderEndpoint)
+	allowLB := IsLoopbackProbeURLAllowedForTest()
+	if cleanProv, err := ValidateProbeURL(s.ProviderEndpoint, false, allowLB); err == nil {
+		s.ProviderEndpoint = cleanProv
+	} else {
+		s.ProviderEndpoint = ""
+	}
+	s.QuickPingMode = NormalizeQuickPingMode(string(s.QuickPingMode))
+	s.PingOrder = NormalizePingOrder(string(s.PingOrder))
+	if cleanCustom, err := ValidateProbeURL(s.CustomPingURL, true, allowLB); err == nil {
+		s.CustomPingURL = cleanCustom
+	} else {
+		s.CustomPingURL = ""
+	}
 }
 
 // HasLayer reports whether a specific layer bit is enabled.

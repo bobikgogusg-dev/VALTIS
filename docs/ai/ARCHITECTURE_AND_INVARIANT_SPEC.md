@@ -1,7 +1,7 @@
 # VALTIS Architecture & Invariant Specification (AI Agent Reference)
 
 > Target audience: AI coding agents, security auditors, and automated maintainers.
-> Version: `1.1.9` | Platform scope: Windows Desktop (`amd64`, `arm64`, `386`). **iOS is excluded.**
+> Version: `1.2.0` | Platform scope: Windows Desktop (`amd64`, `arm64`, `386`). **iOS is excluded.**
 
 ## 1. Authoritative Architecture & Process Topology
 
@@ -48,7 +48,7 @@
 ### 2.2 Background Subscription Auto-Refresh While VPN Connected (`backend/core/sub_background.go`, `backend/core/fetch.go`)
 - Started in `main.go` (`coreSvc.StartBackgroundSubRefresh()`) and stopped cleanly on shutdown.
 - Uses `automation.Manager.NextSubRefreshDelay(lastFailed)` (jittered `SubIntervalHours +/- 2h`, 15m backoff on failure).
-- **VPN-aware transport:** When `engine.Status().State == StateConnected` and tunnel mode is non-TUN (`Mixed`/`Proxy`), `activeLocalSubscriptionProxyURL()` supplies `http://127.0.0.1:<httpPort>` (or `socks5://...`) to `FetchSubscription()`. If the proxy route encounters a network error (e.g. geo-fenced RU panel), `FetchSubscription()` falls back cleanly to direct dial. In TUN mode, OS routing handles the request transparently.
+- **VPN-aware transport (fail-closed):** When `engine.Status().State == StateConnected` and tunnel mode is non-TUN (`Mixed`/`Proxy`), `activeLocalSubscriptionProxyURL()` supplies `http://127.0.0.1:<httpPort>` (or `socks5://...`) to `FetchSubscriptionContext()`. Requests stay strictly inside the active tunnel and NEVER silently fall back to direct ISP dialing (preventing real IP or subscription token leaks). In TUN mode, OS routing handles the request transparently.
 - **Zero disruption:** `replaceSubscriptionProfiles()` preserves `Pinned`, `Collapsed`, `RoutingProfile`, `CustomIcon`, `CardStyle`, `ChainEntryID`, custom name/tags/order, archives removed nodes to 7-day `deleted_cache.json`, and NEVER stops or reconnects the running VPN tunnel. Empty or failing responses preserve the existing cache untouched.
 
 ### 2.3 Persistent Traffic Counters (`backend/core/traffic_counters.go`)
@@ -58,13 +58,22 @@
   - Flushed to DPAPI disk every >=25s during active transfer and immediately on `Stop()` or CRUD actions.
   - Maintains 24-sample ring buffers (`DownHistoryBps`, `UpHistoryBps`) for the UI sparkline.
 
-### 2.4 Real Per-Protocol Quick Ping (`backend/core/urltest.go`, `backend/core/probe_service.go`)
-- Classifies profiles into:
-  1. Native `valtis-aegis` -> `RunProtocolHandshake()` (median of 3).
-  2. Dual-core Xray (`xhttp`/`splithttp`/`mlkem768`) -> deduplicated by `canonicalRouteKey()` and probed via `ProbeXrayProfileWithEndpoint()` across the 4-endpoint fallback chain (`provider -> cloudflare -> gstatic -> trace -> ipify`), rejecting HTTP >=400.
-  3. Standard sing-box outbounds -> single headless `box.Box` (with `Experimental = nil` to avoid `cache.db` lock), `interleaveByHost()`, `hostPacer` (`180ms` shared / `1250ms` heavy >=5 routes), route deduplication via `canonicalRouteKey()`, async DNS pre-flight (t=0ms start), 3s timeout, 2x retries, and direct TCP fallback diagnosis for degraded vs dead nodes.
+### 2.4 Real 8-Mode Ping & Availability Engine (`backend/probe/ping_modes.go`, `backend/core/urltest.go`, `backend/core/xray_batch_probe.go`, `backend/core/probe_service.go`)
+- Supports 8 selectable `QuickPingMode` modes persisted in DPAPI `ProbeSettings`:
+  - Top-5 honest end-to-end tunnel modes: `cloudflare_204` (default), `cloudflare_trace` (HTTPS + `colo=` POP extraction), `gstatic_204`, `dual_real` (both Cloudflare + Google required), `custom_cloudflare` (user/provider Cloudflare Worker URL, template in `server/cloudflare-worker-ping/worker.js`).
+  - Fast `availability_only` (1-probe `1.8s` timeout -> `Доступна (OK)` / `Недоступна`).
+  - Light modes: `protocol_handshake` (direct TLS/Aegis handshake) and `tcp_only` (explicitly marked `honest: false`).
+- Strict `2xx` HTTP validation with zero redirects (`CheckRedirect: http.ErrUseLastResponse`) to prevent captive-portal / DPI block-page false positives.
+- Configurable execution order (`PingOrder`): `top_down` (default, follows exact user list order), `bottom_up`, `fastest_first`, `interleaved`.
+- **Shared Batch Xray Prober (`sharedXrayBatch`):** launches ONE multi-inbound authenticated `xray.exe` per 16 unique XHTTP profiles with per-inbound routing and individual fallback on malformed URIs (5-10x faster, ~10x less RAM).
+- Calls `defer debug.FreeOSMemory()` upon batch completion.
 
-### 2.5 Windows AV Hygiene & Native MSI (`winres/`, `scripts/build_all.ps1`, `build/windows/msi/Product.wxs`)
+### 2.5 Core Runtime & Frontend Optimization (`main.go`, `frontend/vite.config.ts`, `frontend/src/App.tsx`)
+- `debug.SetMemoryLimit(256 << 20)` in desktop mode and `192 << 20` in Windows Service mode.
+- UI status and traffic counter pollers pause cleanly whenever `document.hidden === true` (minimized to tray) and refresh immediately on `visibilitychange`.
+- `AdvancedPage` is code-split via `React.lazy` + `<Suspense>` with manual Vite vendor chunks (`vendor-react`, `vendor-icons`, `vendor-runtime`), cutting initial JS chunk size by 57.4% (`686.50 kB` -> `292.75 kB`, zero Vite warnings). See `docs/CORE_OPTIMIZATION_AUDIT.md`.
+
+### 2.6 Windows AV Hygiene & Native MSI (`winres/`, `scripts/build_all.ps1`, `build/windows/msi/Product.wxs`)
 - Compiled with `CGO_ENABLED=0`, `-buildvcs=true`, `-H windowsgui`, NO `-s -w`, NO `-trimpath`, NO UPX/packers/obfuscators.
 - Full `RT_VERSION` (`CompanyName`, `FileDescription`, `FileVersion`, `ProductVersion`, `LegalCopyright`, `OriginalFilename`), multi-res `icon.ico`, and `asInvoker` `PerMonitorV2` manifest embedded via `go-winres`.
 - Packaged via WiX Toolset v5 `.msi` executed by Microsoft `msiexec.exe` (zero `%TEMP%` self-extractors, zero PowerShell/CMD install scripts; native `<ServiceInstall>` / `<ServiceControl>` for `ValtisNext`).

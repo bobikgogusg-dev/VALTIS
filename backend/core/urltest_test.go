@@ -247,6 +247,8 @@ func TestQuickPingAegisUsesHandshakeNotBareTCP(t *testing.T) {
 }
 
 func TestQuickPingProviderEndpointOverrideAndMedianOf3(t *testing.T) {
+	probe.SetAllowLoopbackProbeURLForTest(true)
+	defer probe.SetAllowLoopbackProbeURLForTest(false)
 	var hits atomic.Int32
 	providerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
@@ -354,6 +356,8 @@ func TestQuickPingCacheInvalidationAllTriggers(t *testing.T) {
 			LocationID:  "loc-1",
 			Method:      probe.LayerProtocol,
 			MethodLabel: "URLTest via VLESS",
+			QuickMode:   string(probe.QuickModeCloudflare204),
+			EndpointKey: quickCacheEndpointKey(probe.QuickModeCloudflare204, "", ""),
 			LatencyMs:   55,
 			Status:      probe.QuickStatusOK,
 			CacheSource: probe.CacheSourceLive,

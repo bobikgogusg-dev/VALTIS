@@ -18,8 +18,17 @@
 - **Owner-Locked Subscriptions (`hide-server-ip: 1`):** When a key owner disables IP visibility, VALTIS enforces it strictly for that subscription, shows a lock badge with an honest `(i)` explanation button, and disables raw URI/QR/JSON export for its nodes.
 - **Unlocked Subscriptions:** Other subscriptions without an owner lock remain freely toggleable with the eye button so you can inspect IPs whenever permitted.
 
-### Accurate Ping & Full Probe
-- **Quick Ping:** Runs real end-to-end tunnel URLTest / Xray XHTTP / VALTIS-Aegis handshakes (not bare ICMP) with host interleaving, per-host pacing, route deduplication, and instant Cancel.
+### Honest 8-Mode Ping, 1-Click Availability & Top-Down Order
+- **Quick Ping (Top-5 Honest Methods + 3 Extra Modes):** Defaults to **Cloudflare 204 (`cloudflare_204`, Top #1)** over the real encrypted tunnel (strict `2xx`, zero redirects) and checks locations **top-to-bottom (`top_down`)** by default. Switch modes directly from the toolbar or **Settings -> Ping & Probe**:
+  1. `Cloudflare 204` (Top #1, Default)
+  2. `Cloudflare Trace + POP` (Top #2, verifies real HTTPS and displays the exit POP tag like `CF:FRA`)
+  3. `Google gstatic 204` (Top #3)
+  4. `Dual Check (Cloudflare + Google)` (Top #4, zero false positives)
+  5. `Custom Cloudflare Worker` (Top #5, deploy your own free Worker from `server/cloudflare-worker-ping/worker.js`)
+  6. `Availability Only` (1-click **Availability** button: fast `1.8s` alive/dead check showing `Available (OK)` / `Unavailable`)
+  7. `Protocol / TLS Handshake`
+  8. `TCP Only` (explicitly marked as potentially misleading when DPI resets TLS)
+- **Configurable Order & `(i)` Guides:** Choose `top_down` (default), `bottom_up`, `fastest_first`, or `interleaved`. Every mode has an inline `(i)` button explaining what it checks, pros, cons, and endpoint.
 - **Full Probe (click latency badge):** Streams TCP -> TLS -> Protocol -> optional ICMP layers, plus a manual **Speed Test** button.
 - **Per-Location Customization (Right-Click):** Rename, custom SVG flag/icon/image, card dividers/badges/fonts, tags, groups, drag-and-drop ordering, Raw JSON editor, and 7-day deleted archive restore.
 
@@ -36,6 +45,6 @@
 - **DNS:** DoH presets (Cloudflare, Google, Quad9, Custom), FakeDNS, split RU DNS, ad + spyware DNS sinkhole, and `ipv4_only` strategy.
 - **Connections:** Live flow table by process/domain, per-connection kill, and 1-click add-to-routing-rules.
 - **Automation:** Auto-Select, Auto-Switch on degradation, OS startup auto-connect (`HKCU Run`), **Background Subscription Auto-Refresh** (runs with +/-2h jitter even while VPN is connected without dropping the tunnel), and Auto-Protocol (Wi-Fi/LTE/5G).
-- **Ping & Probe / Packets / Customization:** Probe layers, MTU (auto-clamped `<= 1360` on LTE/5G), padding budget (`<= 15%`), uTLS fingerprint, SNI donor pool, and card styling.
+- **Ping & Probe / Packets / Customization:** All 8 ping modes (Top-5 honest + Availability-Only + Handshake + TCP) with `(i)` guides, execution order (`top_down` default), custom Cloudflare Worker URL, Full Probe layers, MTU (auto-clamped `<= 1360` on LTE/5G), padding budget (`<= 15%`), uTLS fingerprint, SNI donor pool, and card styling.
 - **Statistics / Core Logs / Notifications / Shortcuts / Provider:** Charts, sanitized log export, toast & OS notifications, hotkeys (`Ctrl+K`, `Ctrl+,`, `Ctrl+Shift+C`, `Ctrl+R`, `Ctrl+Q`), and signed Provider Mode.
 - **System:** **Animations ON/OFF**, **Default IP Hiding**, **Mandatory HWID Binding** (always enabled, cannot be disabled, `(i)` info button), **Client Identity / User-Agent Spoofing** (VALTIS, Happ, Hiddify Next, v2rayN, Clash Meta, sing-box, or custom name), **Window Width & Height Customization** (presets + exact inputs + edge dragging), Close-to-Tray, Proxy Guard, Battery Mode, RU/EN language, `.valtis-backup` / WebDAV sync, Ed25519 signed updates, and opt-in scrubbed crash reporting.

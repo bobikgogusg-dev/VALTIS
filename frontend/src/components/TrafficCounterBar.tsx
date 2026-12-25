@@ -82,12 +82,20 @@ export const TrafficCounterBar: React.FC<TrafficCounterBarProps> = ({ connected 
   }, [])
 
   useEffect(() => {
-    void sync()
+    if (!document.hidden) void sync()
     const intervalMs = connected ? 1500 : 6000
     const id = window.setInterval(() => {
+      if (document.hidden) return
       void sync()
     }, intervalMs)
-    return () => window.clearInterval(id)
+    const onVis = () => {
+      if (!document.hidden) void sync()
+    }
+    document.addEventListener('visibilitychange', onVis)
+    return () => {
+      window.clearInterval(id)
+      document.removeEventListener('visibilitychange', onVis)
+    }
   }, [connected, sync])
 
   const customList = data?.custom || []

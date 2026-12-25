@@ -2,7 +2,7 @@
 
 [English](README.md) | **Русский** | [Руководство от А до Я](docs/guide/README.ru.md) | [Для ИИ-агентов (`llms.txt`)](llms.txt)
 
-Open-source VPN-клиент для Windows на базе **Wails v3 + Go + React/TypeScript** со встроенным ядром **sing-box 1.14** (включая нативный **AnyTLS**), встроенным сайдкаром **Xray-core** (XHTTP + постквантовый ML-KEM-768), нативной Windows-службой **Wintun TUN**, WFP Kill Switch, умной маршрутизацией (`.srs` рулсеты, Multi-Hop, split tunneling, анти-шпионский блок трекеров), счетчиками трафика (+ до 3 своих), фоновым обновлением подписок при включенном VPN и единым волно-адаптивным протоколом **`VALTIS-Aegis`** (`valtis-aegis://`).
+Open-source VPN-клиент для Windows на базе **Wails v3 + Go + React/TypeScript** со встроенным ядром **sing-box 1.14** (включая нативный **AnyTLS**), встроенным сайдкаром **Xray-core** (XHTTP + постквантовый ML-KEM-768 + единый пакетный пробер), нативной Windows-службой **Wintun TUN**, WFP Kill Switch, умной маршрутизацией (`.srs` рулсеты, Multi-Hop, split tunneling, анти-шпионский блок трекеров), **8-режимным честным движком пинга и проверки доступности** (Cloudflare 204 по умолчанию, Cloudflare Trace с POP-узлом, Google gstatic, двойная проверка, свой Cloudflare Worker, быстрая проверка «Доступность», настраиваемый порядок сверху вниз), счетчиками трафика (+ до 3 своих), фоновым обновлением подписок при включенном VPN и единым волно-адаптивным протоколом **`VALTIS-Aegis`** (`valtis-aegis://`).
 
 > **Платформы:** Desktop-first (Windows x64, ARM64, x86). **iOS полностью исключен.**
 
@@ -11,7 +11,7 @@ Open-source VPN-клиент для Windows на базе **Wails v3 + Go + Reac
 | Для кого | Раздел | Что внутри |
 |---|---|---|
 | **Для пользователей (просто и кратко)** | [Руководство от А до Я (RU)](docs/guide/README.ru.md) · [User Guide (EN)](docs/guide/README.md) | Быстрый старт и LTE, [Протоколы (XHTTP/Aegis + все 12+)](docs/guide/PROTOCOLS.ru.md), [Справочник всех настроек и локаций](docs/guide/SETTINGS_AND_LOCATIONS.ru.md) |
-| **Для ИИ-агентов и инженеров (максимум деталей)** | [`llms.txt`](llms.txt) · [`docs/ai/`](docs/ai/ARCHITECTURE_AND_INVARIANT_SPEC.md) | [Архитектура и инварианты](docs/ai/ARCHITECTURE_AND_INVARIANT_SPEC.md), [Спецификация VALTIS-Aegis и XHTTP](docs/ai/VALTIS_AEGIS_XHTTP_SPEC.md), [Матрица протоколов, заголовков и конфигов](docs/ai/PROTOCOLS_AND_CONFIG_MATRIX.md) |
+| **Для ИИ-агентов и инженеров (максимум деталей)** | [`llms.txt`](llms.txt) · [`docs/ai/`](docs/ai/ARCHITECTURE_AND_INVARIANT_SPEC.md) | [Архитектура и инварианты](docs/ai/ARCHITECTURE_AND_INVARIANT_SPEC.md), [Спецификация VALTIS-Aegis и XHTTP](docs/ai/VALTIS_AEGIS_XHTTP_SPEC.md), [Матрица протоколов, заголовков и конфигов](docs/ai/PROTOCOLS_AND_CONFIG_MATRIX.md), [Аудит языка и оптимизации ядра](docs/CORE_OPTIMIZATION_AUDIT.md) |
 
 ---
 
@@ -100,7 +100,8 @@ Open-source VPN-клиент для Windows на базе **Wails v3 + Go + Reac
 
 - **Оболочка и мост:** Wails v3 (`github.com/wailsapp/wails/v3 v3.1.0`) с автогенерацией TypeScript-биндингов (`frontend/wailsjs/`).
 - **Ядро и бэкенд:** Go 1.23+ + встроенный `sing-box 1.14` (`with_gvisor`, `sing-anytls`, CustomOutbound `VALTIS-Aegis`) + встроенный сайдкар `Xray-core` + Windows-служба Wintun TUN + WFP Kill Switch.
-- **Интерфейс:** React 18 + TypeScript + Vite 8 + Tailwind CSS + Zustand.
+- **Аудит оптимизации ядра и 8 режимов пинга:** [docs/CORE_OPTIMIZATION_AUDIT.md](docs/CORE_OPTIMIZATION_AUDIT.md), [docs/PROBE.md](docs/PROBE.md) и шаблон своего бесплатного [Cloudflare Worker для пинга](server/cloudflare-worker-ping/README.md).
+- **Интерфейс:** React 18 + TypeScript + Vite 8 (код-сплиттинг + пауза опросов в трее) + Tailwind CSS + Zustand.
 
 ## Сборка и проверка целостности (Windows)
 
@@ -109,7 +110,7 @@ Open-source VPN-клиент для Windows на базе **Wails v3 + Go + Reac
 powershell -ExecutionPolicy Bypass -File .\scripts\build_all.ps1 -Arch amd64
 
 # Проверка хеша перед запуском
-Get-FileHash .\VALTIS-1.1.9-x64.msi -Algorithm SHA256
+Get-FileHash .\VALTIS-1.2.0-x64.msi -Algorithm SHA256
 ```
 
 ## Лицензия

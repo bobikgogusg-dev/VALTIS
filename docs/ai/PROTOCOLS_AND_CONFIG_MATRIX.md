@@ -31,7 +31,7 @@
 
 ### Request Headers Sent by VALTIS
 - `User-Agent`: resolved from `ClientSettings.ClientIdentityMode` + `CustomClientName`:
-  - `valtis` (default): `Valtis/1.1.9 (sing-box; v2rayN; HiddifyNext)` (with automatic UA fallback list on HTML decoy)
+  - `valtis` (default): `Valtis/1.2.0 (sing-box; v2rayN; HiddifyNext)` (with automatic UA fallback list on HTML decoy)
   - `happ`: `Happ/2.4.0/Windows` (strict)
   - `hiddify`: `HiddifyNext/2.5.7 (Windows)` (strict)
   - `v2rayn`: `v2rayN/7.10` (strict)

@@ -2,7 +2,7 @@
 
 **English** | [Русский](README.ru.md) | [User Guide A-Z](docs/guide/README.md) | [For AI Agents (`llms.txt`)](llms.txt)
 
-Open-source Windows VPN client built on **Wails v3 + Go + React/TypeScript** with an embedded **sing-box 1.14** core (including native **AnyTLS**), bundled **Xray-core** sidecar (XHTTP + ML-KEM-768), native **Wintun TUN** Windows service, WFP Kill Switch, deterministic smart routing (`.srs` rule-sets, Multi-Hop, split tunneling, anti-spyware blocking), live traffic counters (+ up to 3 custom counters), background subscription refresh while VPN is connected, and the unified wave-adaptive **`VALTIS-Aegis`** protocol (`valtis-aegis://`).
+Open-source Windows VPN client built on **Wails v3 + Go + React/TypeScript** with an embedded **sing-box 1.14** core (including native **AnyTLS**), bundled **Xray-core** sidecar (XHTTP + ML-KEM-768 + shared batch prober), native **Wintun TUN** Windows service, WFP Kill Switch, deterministic smart routing (`.srs` rule-sets, Multi-Hop, split tunneling, anti-spyware blocking), **8-mode honest Ping & Availability engine** (Cloudflare 204 default, Cloudflare Trace POP, Google gstatic, Dual Real, Custom Cloudflare Worker, 1-click Availability, Protocol Handshake, TCP), live traffic counters (+ up to 3 custom counters), background subscription refresh while VPN is connected, and the unified wave-adaptive **`VALTIS-Aegis`** protocol (`valtis-aegis://`).
 
 > **Platform scope:** Desktop-first (Windows x64, ARM64, x86). **iOS is explicitly excluded.**
 
@@ -11,7 +11,7 @@ Open-source Windows VPN client built on **Wails v3 + Go + React/TypeScript** wit
 | Audience | Start Here | What You Get |
 |---|---|---|
 | **Users (Plain & Concise)** | [User Guide A-Z (EN)](docs/guide/README.md) · [Руководство (RU)](docs/guide/README.ru.md) | Quickstart MSI setup, [Protocols Guide](docs/guide/PROTOCOLS.md) (`VALTIS-Aegis` XHTTP + all 12+ protocols), [Settings & Locations A-Z](docs/guide/SETTINGS_AND_LOCATIONS.md) |
-| **AI Agents & Engineers (Full Technical Spec)** | [`llms.txt`](llms.txt) · [`docs/ai/`](docs/ai/ARCHITECTURE_AND_INVARIANT_SPEC.md) | [Architecture & Invariants](docs/ai/ARCHITECTURE_AND_INVARIANT_SPEC.md), [VALTIS-Aegis & XHTTP Spec](docs/ai/VALTIS_AEGIS_XHTTP_SPEC.md), [Protocols, Headers & Config Matrix](docs/ai/PROTOCOLS_AND_CONFIG_MATRIX.md) |
+| **AI Agents & Engineers (Full Technical Spec)** | [`llms.txt`](llms.txt) · [`docs/ai/`](docs/ai/ARCHITECTURE_AND_INVARIANT_SPEC.md) | [Architecture & Invariants](docs/ai/ARCHITECTURE_AND_INVARIANT_SPEC.md), [VALTIS-Aegis & XHTTP Spec](docs/ai/VALTIS_AEGIS_XHTTP_SPEC.md), [Protocols, Headers & Config Matrix](docs/ai/PROTOCOLS_AND_CONFIG_MATRIX.md), [Core Optimization Audit](docs/CORE_OPTIMIZATION_AUDIT.md) |
 
 ---
 
@@ -109,6 +109,8 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 - [backend/protocols/aegis/wire-spec.md](backend/protocols/aegis/wire-spec.md) - Complete `VALTIS-Aegis` wire specification.
 - [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) - Threat matrix (passive DPI, active probing, ML analysis, whitelists).
 - [docs/ROUTING.md](docs/ROUTING.md) - Deterministic routing hierarchy, split DNS, app split-tunneling, and fallback cascade.
+- [docs/CORE_OPTIMIZATION_AUDIT.md](docs/CORE_OPTIMIZATION_AUDIT.md) - Language & core optimization audit (Go/sing-box/Xray/Wails, shared batch Xray prober, GOMEMLIMIT, tray CPU pause, Vite code-splitting).
+- [docs/PROBE.md](docs/PROBE.md) - 8-Mode Honest Ping & Availability Engine, Top-5 methods, configurable execution order (`top_down` default), and [Cloudflare Worker template](server/cloudflare-worker-ping/README.md).
 - [docs/DECISIONS.md](docs/DECISIONS.md) - Architecture Decision Records (ADR log).
 
 ## Build & Run (Windows)
@@ -129,7 +131,7 @@ Official Windows installers (`VALTIS-*-x64.msi`, `arm64.msi`, `x86.msi`) are nat
 
 ```powershell
 # Always verify SHA-256 against SHA256SUMS.txt
-Get-FileHash .\VALTIS-1.1.9-x64.msi -Algorithm SHA256
+Get-FileHash .\VALTIS-1.2.0-x64.msi -Algorithm SHA256
 
 # For SignPath-signed releases, verify Authenticode status is Valid
 Get-AuthenticodeSignature .\ValtisNext.exe

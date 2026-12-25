@@ -9,8 +9,12 @@ export {
     HostKind,
     LayerName,
     LayerResult,
+    PingModeInfo,
+    PingOrder,
+    PingOrderInfo,
     ProbeMode,
     ProbeResult,
+    QuickPingMode,
     QuickStatus,
     Settings
 } from "./models.js";

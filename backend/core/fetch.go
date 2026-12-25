@@ -180,10 +180,10 @@ func FetchSubscriptionContext(ctx context.Context, subURL string, opts FetchOpti
 		ctx = context.Background()
 	}
 	uaList := []string{
-		"Valtis/1.1.9 (sing-box; v2rayN; HiddifyNext)",
+		"Valtis/1.2.0 (sing-box; v2rayN; HiddifyNext)",
 		"Happ/2.4.0/Windows",
-		"v2rayN/7.10 (Valtis/1.1.9)",
-		"HiddifyNext/2.5.7 (Valtis/1.1.9)",
+		"v2rayN/7.10 (Valtis/1.2.0)",
+		"HiddifyNext/2.5.7 (Valtis/1.2.0)",
 	}
 	if custom := strings.TrimSpace(opts.UserAgent); custom != "" {
 		if opts.StrictUserAgent {

@@ -1,6 +1,6 @@
-# VALTIS 1.1 (v1.1.9)
+# VALTIS 1.1 (v1.2.0)
 
-> Open-source Windows desktop VPN client (Wails v3 + Go + React/TypeScript) with embedded sing-box 1.14, bundled Xray-core sidecar, LocalSystem Wintun TUN + WFP Kill Switch Windows Service, deterministic smart routing, and the unified 5-gear wave-adaptive VALTIS-Aegis protocol (XHTTP + REALITY + ML-KEM-768 + Vision + AnyTLS + CDN + RU-Bridge).
+> Open-source Windows desktop VPN client (Wails v3 + Go + React/TypeScript) with embedded sing-box 1.14, bundled Xray-core sidecar (with shared multi-inbound batch prober), LocalSystem Wintun TUN + WFP Kill Switch Windows Service, deterministic smart routing, 8-mode honest Ping & Availability engine (Cloudflare 204 default + top-down order + custom Cloudflare Worker), and the unified 5-gear wave-adaptive VALTIS-Aegis protocol (XHTTP + REALITY + ML-KEM-768 + Vision + AnyTLS + CDN + RU-Bridge).
 
 ## Documentation Tracks
 
@@ -22,6 +22,9 @@
 - [ARCHITECTURE.md](ARCHITECTURE.md): High-level module boundaries
 - [backend/protocols/aegis/wire-spec.md](backend/protocols/aegis/wire-spec.md): VALTIS-Aegis wire specification
 - [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md): Threat model (TSPU, GFW, active probing, ML classifiers, host spyware)
+- [docs/CORE_OPTIMIZATION_AUDIT.md](docs/CORE_OPTIMIZATION_AUDIT.md): Stack & language evaluation (Go+sing-box+Xray+Wails) and v1.2.0 performance optimizations
+- [docs/PROBE.md](docs/PROBE.md): 8-Mode Ping & Availability Engine, Top-5 honest methods, configurable order (`top_down` default)
+- [server/cloudflare-worker-ping/worker.js](server/cloudflare-worker-ping/worker.js): Zero-dependency Cloudflare Worker `/204` and `/trace` ping endpoint
 - [docs/DECISIONS.md](docs/DECISIONS.md): Architecture Decision Records (ADRs)
 - [CODE_SIGNING.md](CODE_SIGNING.md): SignPath Foundation Authenticode signing policy and AV hygiene
 
@@ -33,7 +36,7 @@
 - `backend/core/fetch.go`: Subscription fetcher (HTTPS-only, mandatory `x-hwid`, UA spoof presets, active-tunnel proxy fallback, `hide-server-ip` policy, unlimited multiline description)
 - `backend/core/sub_background.go`: Jittered background subscription refresher (safe while VPN connected, zero connection drop)
 - `backend/core/traffic_counters.go`: Persistent DPAPI cumulative traffic totals + up to 3 user-named custom counters
-- `backend/core/urltest.go`: Parallel end-to-end URLTest / Xray / Aegis quick ping with host interleaving, per-host pacing, route deduplication, and 4-endpoint fallback
+- `backend/core/urltest.go` + `backend/core/xray_batch_probe.go` + `backend/probe/ping_modes.go`: 8-mode Ping & Availability engine (Top-5 honest Cloudflare/gstatic/dual/Worker + Availability-Only + Handshake + TCP), shared 16-node Xray batch sidecar, configurable execution order (`top_down` default), route deduplication, and `debug.FreeOSMemory()` release
 - `backend/protocols/aegis/`: Unified 5-gear protocol implementation (`config.go`, `outbound.go`, `interop.go`, `features.go`, `shaper.go`, `wave.go`)
 - `backend/platform/windows/`: SCM service (`scm_windows.go`), Named Pipe IPC (`ipc_windows.go`), Wintun TUN host (`tun_host.go`), WFP Kill Switch (`wfp_windows.go`), DPI display clamp (`display_windows.go`)
 
