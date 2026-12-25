@@ -219,7 +219,7 @@ jobs:
 
   build-macos:
     needs: build-windows
-    runs-on: macos-14
+    runs-on: macos-15
     env:
       GO_TAGS: "with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,badlinkname"
       PROD_TAGS: "production,with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,badlinkname"

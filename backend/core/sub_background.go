@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -306,11 +307,15 @@ func (s *CoreService) activeLocalSubscriptionProxyURL() string {
 			// In TUN mode the OS routing table already routes traffic cleanly through TUN.
 			return ""
 		}
+		authPrefix := ""
+		if u := strings.TrimSpace(st.Config.Username); u != "" {
+			authPrefix = url.UserPassword(u, st.Config.Password).String() + "@"
+		}
 		if hp := st.ActivePorts["http"]; hp > 0 {
-			return fmt.Sprintf("http://127.0.0.1:%d", hp)
+			return fmt.Sprintf("http://%s127.0.0.1:%d", authPrefix, hp)
 		}
 		if sp := st.ActivePorts["socks5"]; sp > 0 {
-			return fmt.Sprintf("socks5://127.0.0.1:%d", sp)
+			return fmt.Sprintf("socks5://%s127.0.0.1:%d", authPrefix, sp)
 		}
 	}
 	return ""

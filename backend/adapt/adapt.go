@@ -256,7 +256,10 @@ var knownQueryParams = map[string]bool{
 	"spx": true, "flow": true, "path": true, "host": true, "serviceName": true, "mode": true,
 	"alpn": true, "insecure": true, "allowInsecure": true, "obfs": true, "obfs-password": true,
 	"congestion_control": true, "udp_relay_mode": true, "encryption": true, "headerType": true,
-	"v_font": true, "v_accent": true, "v_badge": true, "v_sep": true, "v_sep_title": true, "v_sep_style": true,
+	"extra": true,
+	"v_font": true, "v_accent": true, "v_color": true, "v_group": true, "v_badge": true,
+	"v_sep": true, "v_sep_title": true, "v_sep_style": true, "v_sep_font": true, "v_sep_color": true,
+	"v_icon": true,
 }
 
 var supportedSchemes = map[string]bool{

@@ -22,6 +22,7 @@ import (
 
 	"golang.org/x/net/proxy"
 
+	"valtis-next/backend/packet"
 	"valtis-next/backend/protocols/aegis"
 )
 
@@ -134,6 +135,12 @@ func BuildXrayConfigJSON(p Profile, socksPort int) ([]byte, error) {
 // (blocking local spyware hijack of loopback Xray), strict TLS verification (ignoring untrusted allowInsecure=1),
 // and real Xray TLS ClientHello fragmentation when configured on VALTIS-Aegis.
 func BuildXrayConfigJSONWithAuth(p Profile, socksPort int, socksUser, socksPass string) ([]byte, error) {
+	return BuildXrayConfigJSONWithOptions(p, socksPort, socksUser, socksPass, nil)
+}
+
+// BuildXrayConfigJSONWithOptions builds a hardened Xray-core JSON config applying per-subscription / global
+// packet.TuningConfig (HandshakeShield, Anti16KBGuard, Fragmentation, XHTTP 16KB padding, REALITY-safe 1-3 packet split).
+func BuildXrayConfigJSONWithOptions(p Profile, socksPort int, socksUser, socksPass string, tuning *packet.TuningConfig) ([]byte, error) {
 	if socksPort <= 0 {
 		return nil, errors.New("xray: invalid socks port")
 	}
@@ -192,7 +199,11 @@ func BuildXrayConfigJSONWithAuth(p Profile, socksPort int, socksUser, socksPass 
 	}
 	fp := strings.TrimSpace(q.Get("fp"))
 	if fp == "" {
-		fp = "chrome"
+		if tuning != nil && strings.TrimSpace(tuning.UTLSFingerprint) != "" {
+			fp = strings.TrimSpace(tuning.UTLSFingerprint)
+		} else {
+			fp = "chrome"
+		}
 	}
 
 	streamSettings := map[string]any{
@@ -241,6 +252,23 @@ func BuildXrayConfigJSONWithAuth(p Profile, socksPort int, socksUser, socksPass 
 			if json.Unmarshal([]byte(extraRaw), &extraObj) == nil {
 				xhttpCfg["extra"] = extraObj
 			}
+		}
+		// Apply TSPU 16KB XHTTP padding obfuscation when Anti16KBGuard + XHTTPPadding are enabled
+		// without clobbering existing author extra fields (e.g. xmux / downloadSettings).
+		if tuning != nil && tuning.Anti16KBGuard && tuning.XHTTPPadding {
+			var extraMap map[string]any
+			if existing, ok := xhttpCfg["extra"].(map[string]any); ok {
+				extraMap = existing
+			} else {
+				extraMap = map[string]any{}
+			}
+			if _, hasPad := extraMap["xPaddingBytes"]; !hasPad {
+				extraMap["xPaddingBytes"] = "100-1000"
+			}
+			if _, hasObfs := extraMap["xPaddingObfsMode"]; !hasObfs {
+				extraMap["xPaddingObfsMode"] = true
+			}
+			xhttpCfg["extra"] = extraMap
 		}
 		streamSettings["xhttpSettings"] = xhttpCfg
 	case "ws":
@@ -294,23 +322,83 @@ func BuildXrayConfigJSONWithAuth(p Profile, socksPort int, socksUser, socksPass 
 			"protocol": "freedom",
 		},
 	}
-	fragMode := strings.ToLower(strings.TrimSpace(aegisFrag.Mode))
-	if fragMode == "disorder" || fragMode == "aggressive" {
-		fragLen := strings.TrimSpace(aegisFrag.LengthRange)
-		if fragLen == "" {
-			fragLen = "40-90"
+	// Resolve Xray freedom TLS/TCP fragmentation from either VALTIS-Aegis or active per-subscription/global PacketTuning.
+	aegisMode := strings.ToLower(strings.TrimSpace(aegisFrag.Mode))
+	wantFrag := aegisMode == "stealth" || aegisMode == "disorder" || aegisMode == "aggressive"
+	fragLen := strings.TrimSpace(aegisFrag.LengthRange)
+	fragInt := strings.TrimSpace(aegisFrag.IntervalRange)
+	packetsMode := "auto"
+	isAggressive := aegisMode == "aggressive"
+	anti16KB := false
+
+	if tuning != nil {
+		tMode := strings.ToLower(strings.TrimSpace(tuning.Fragmentation))
+		anti16KB = tuning.Anti16KBGuard
+		if tMode == "off" && !tuning.HandshakeShield && !tuning.Anti16KBGuard {
+			wantFrag = false
+		} else if tMode != "off" || tuning.HandshakeShield || tuning.Anti16KBGuard {
+			wantFrag = true
+			isAggressive = tMode == "aggressive"
+			if packet.ValidateFragLengthRange(tuning.FragmentLength) {
+				fragLen = strings.TrimSpace(tuning.FragmentLength)
+			}
+			if packet.ValidateFragDelayRange(tuning.FragmentDelay) {
+				fragInt = strings.TrimSpace(tuning.FragmentDelay)
+			}
+			if pm := strings.ToLower(strings.TrimSpace(tuning.PacketsMode)); pm != "" {
+				packetsMode = pm
+			}
 		}
-		fragInt := strings.TrimSpace(aegisFrag.IntervalRange)
+	}
+
+	if wantFrag && (security == "tls" || security == "reality") {
+		if fragLen == "" {
+			if isAggressive {
+				fragLen = "10-30"
+			} else {
+				fragLen = "40-90"
+			}
+		}
 		if fragInt == "" {
-			fragInt = "10-35"
+			if isAggressive {
+				fragInt = "5-20"
+			} else {
+				fragInt = "10-35"
+			}
+		}
+		// Pick REALITY-safe TCP packet split ("1-3") by default on REALITY (avoids tlshello handshake stalls),
+		// or when Anti16KB + Aggressive is active; use "tlshello" on standard TLS unless "1-3" requested.
+		xrayPackets := "tlshello"
+		switch packetsMode {
+		case "1-3":
+			xrayPackets = "1-3"
+		case "tlshello":
+			xrayPackets = "tlshello"
+		default:
+			if security == "reality" || (anti16KB && isAggressive) {
+				xrayPackets = "1-3"
+			}
 		}
 		streamSettings["sockopt"] = map[string]any{"dialerProxy": "frag"}
+		// Also attach dialerProxy to split downloadSettings when configured on XHTTP.
+		if xhttpMap, ok := streamSettings["xhttpSettings"].(map[string]any); ok {
+			if extraMap, ok := xhttpMap["extra"].(map[string]any); ok {
+				if dlMap, ok := extraMap["downloadSettings"].(map[string]any); ok {
+					dlSock, _ := dlMap["sockopt"].(map[string]any)
+					if dlSock == nil {
+						dlSock = map[string]any{}
+					}
+					dlSock["dialerProxy"] = "frag"
+					dlMap["sockopt"] = dlSock
+				}
+			}
+		}
 		outbounds = append(outbounds, map[string]any{
 			"tag":      "frag",
 			"protocol": "freedom",
 			"settings": map[string]any{
 				"fragment": map[string]any{
-					"packets":  "tlshello",
+					"packets":  xrayPackets,
 					"length":   fragLen,
 					"interval": fragInt,
 				},
@@ -367,6 +455,11 @@ func allocateLocalPort() (int, error) {
 
 // StartXraySidecar launches bundled xray.exe with per-launch random SOCKS5 auth and waits until ready.
 func StartXraySidecar(p Profile) (*XraySidecar, error) {
+	return StartXraySidecarWithTuning(p, nil)
+}
+
+// StartXraySidecarWithTuning launches bundled xray.exe applying active per-subscription / global TSPU 16KB tuning.
+func StartXraySidecarWithTuning(p Profile, tuning *packet.TuningConfig) (*XraySidecar, error) {
 	bin := FindXrayBinary()
 	if bin == "" {
 		return nil, errors.New("xray.exe не найден (переустановите VALTIS для поддержки XHTTP и ML-KEM-768)")
@@ -377,7 +470,7 @@ func StartXraySidecar(p Profile) (*XraySidecar, error) {
 	}
 	user := "v-" + randomSidecarCred()[:12]
 	pass := randomSidecarCred()
-	cfgBytes, err := BuildXrayConfigJSONWithAuth(p, port, user, pass)
+	cfgBytes, err := BuildXrayConfigJSONWithOptions(p, port, user, pass, tuning)
 	if err != nil {
 		return nil, err
 	}

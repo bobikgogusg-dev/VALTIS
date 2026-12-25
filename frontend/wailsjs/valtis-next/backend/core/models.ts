@@ -1822,7 +1822,8 @@ export class SplitTunnelState {
 }
 
 /**
- * Subscription stores remote subscription metadata (Happ / Remnawave / Marzban / Hiddify headers) and UI pin/collapse state.
+ * Subscription stores remote subscription metadata (Happ / Remnawave / Marzban / Hiddify / VALTIS headers)
+ * plus per-subscription pin/collapse/order/hashtag and TSPU 16 KB owner-governance state.
  */
 export class Subscription {
     "id": string;
@@ -1842,9 +1843,22 @@ export class Subscription {
     "profileCount": number;
     "pinned"?: boolean;
     "collapsed"?: boolean;
+    "orderIndex"?: number;
+    "tags"?: string[];
+    "ownerTags"?: string[];
+    "ownerPinned"?: boolean | null;
+    "ownerOrder"?: number | null;
+    "pinUserTouched"?: boolean;
+    "orderUserTouched"?: boolean;
     "routingProfile"?: string;
+    "updateIntervalHours"?: number;
     "hideServerIp"?: boolean;
     "hideServerIpReason"?: string;
+    "tspu"?: SubscriptionTSPUConfig | null;
+    "tspuUserTouched"?: boolean;
+    "ownerTspu"?: SubscriptionTSPUConfig | null;
+    "lockTspu"?: boolean;
+    "lockTspuReason"?: string;
 
     /** Creates a new Subscription instance. */
     constructor($$source: Partial<Subscription> = {}) {
@@ -1885,12 +1899,28 @@ export class Subscription {
     static createFrom($$source: any = {}): Subscription {
         const $$createField7_0 = $$createType27;
         const $$createField8_0 = $$createType29;
+        const $$createField18_0 = $$createType2;
+        const $$createField19_0 = $$createType2;
+        const $$createField28_0 = $$createType31;
+        const $$createField30_0 = $$createType31;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("quickLinks" in $$parsedSource) {
             $$parsedSource["quickLinks"] = $$createField7_0($$parsedSource["quickLinks"]);
         }
         if ("quotaBars" in $$parsedSource) {
             $$parsedSource["quotaBars"] = $$createField8_0($$parsedSource["quotaBars"]);
+        }
+        if ("tags" in $$parsedSource) {
+            $$parsedSource["tags"] = $$createField18_0($$parsedSource["tags"]);
+        }
+        if ("ownerTags" in $$parsedSource) {
+            $$parsedSource["ownerTags"] = $$createField19_0($$parsedSource["ownerTags"]);
+        }
+        if ("tspu" in $$parsedSource) {
+            $$parsedSource["tspu"] = $$createField28_0($$parsedSource["tspu"]);
+        }
+        if ("ownerTspu" in $$parsedSource) {
+            $$parsedSource["ownerTspu"] = $$createField30_0($$parsedSource["ownerTspu"]);
         }
         return new Subscription($$parsedSource as Partial<Subscription>);
     }
@@ -1965,6 +1995,206 @@ export class SubscriptionQuotaBar {
     static createFrom($$source: any = {}): SubscriptionQuotaBar {
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         return new SubscriptionQuotaBar($$parsedSource as Partial<SubscriptionQuotaBar>);
+    }
+}
+
+/**
+ * SubscriptionTSPUConfig holds per-subscription TSPU 16 KB & TLS Handshake Shield parameters.
+ * Can be tuned by the user per subscription OR pre-configured and locked by the key owner via subscription headers.
+ */
+export class SubscriptionTSPUConfig {
+    "enabled": boolean;
+    "handshakeShield": boolean;
+    "anti16kbGuard": boolean;
+
+    /**
+     * "off" | "stealth" | "aggressive"
+     */
+    "fragmentMode": string;
+
+    /**
+     * e.g. "40-90" or "10-30"
+     */
+    "fragmentLength"?: string;
+
+    /**
+     * e.g. "10-35" ms
+     */
+    "fragmentDelay"?: string;
+
+    /**
+     * "auto" | "1-3" | "tlshello"
+     */
+    "packetsMode"?: string;
+
+    /**
+     * Xray XHTTP xPaddingBytes/xPaddingObfsMode anti-16KB burst guard
+     */
+    "xhttpPadding": boolean;
+
+    /**
+     * "chrome" | "firefox" | "safari" | "randomized"
+     */
+    "utlsFingerprint"?: string;
+
+    /** Creates a new SubscriptionTSPUConfig instance. */
+    constructor($$source: Partial<SubscriptionTSPUConfig> = {}) {
+        if (!("enabled" in $$source)) {
+            this["enabled"] = false;
+        }
+        if (!("handshakeShield" in $$source)) {
+            this["handshakeShield"] = false;
+        }
+        if (!("anti16kbGuard" in $$source)) {
+            this["anti16kbGuard"] = false;
+        }
+        if (!("fragmentMode" in $$source)) {
+            this["fragmentMode"] = "";
+        }
+        if (!("xhttpPadding" in $$source)) {
+            this["xhttpPadding"] = false;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new SubscriptionTSPUConfig instance from a string or object.
+     */
+    static createFrom($$source: any = {}): SubscriptionTSPUConfig {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new SubscriptionTSPUConfig($$parsedSource as Partial<SubscriptionTSPUConfig>);
+    }
+}
+
+/**
+ * SubscriptionTSPUEntry describes one subscription's TSPU 16 KB lock status, pin, order, and hashtags
+ * so the SecurityTab lock gate can let users return back or pick another subscription cleanly.
+ */
+export class SubscriptionTSPUEntry {
+    "subId": string;
+    "subName": string;
+    "pinned": boolean;
+    "orderIndex": number;
+    "tags"?: string[];
+    "lockedByAdmin": boolean;
+    "lockReason"?: string;
+    "hasCustomTspu": boolean;
+    "tspu": SubscriptionTSPUConfig;
+
+    /** Creates a new SubscriptionTSPUEntry instance. */
+    constructor($$source: Partial<SubscriptionTSPUEntry> = {}) {
+        if (!("subId" in $$source)) {
+            this["subId"] = "";
+        }
+        if (!("subName" in $$source)) {
+            this["subName"] = "";
+        }
+        if (!("pinned" in $$source)) {
+            this["pinned"] = false;
+        }
+        if (!("orderIndex" in $$source)) {
+            this["orderIndex"] = 0;
+        }
+        if (!("lockedByAdmin" in $$source)) {
+            this["lockedByAdmin"] = false;
+        }
+        if (!("hasCustomTspu" in $$source)) {
+            this["hasCustomTspu"] = false;
+        }
+        if (!("tspu" in $$source)) {
+            this["tspu"] = (new SubscriptionTSPUConfig());
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new SubscriptionTSPUEntry instance from a string or object.
+     */
+    static createFrom($$source: any = {}): SubscriptionTSPUEntry {
+        const $$createField4_0 = $$createType2;
+        const $$createField8_0 = $$createType30;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("tags" in $$parsedSource) {
+            $$parsedSource["tags"] = $$createField4_0($$parsedSource["tags"]);
+        }
+        if ("tspu" in $$parsedSource) {
+            $$parsedSource["tspu"] = $$createField8_0($$parsedSource["tspu"]);
+        }
+        return new SubscriptionTSPUEntry($$parsedSource as Partial<SubscriptionTSPUEntry>);
+    }
+}
+
+/**
+ * TSPUGovernanceView is the authoritative backend snapshot for the Security / TSPU 16 KB tab.
+ */
+export class TSPUGovernanceView {
+    /**
+     * "" = Global / standalone keys
+     */
+    "selectedSubId": string;
+    "selectedSubName": string;
+    "lockedByAdmin": boolean;
+    "lockReason"?: string;
+    "hasCustomOverride": boolean;
+    "effectiveTspu": SubscriptionTSPUConfig;
+    "globalTspu": SubscriptionTSPUConfig;
+    "subscriptions": SubscriptionTSPUEntry[];
+    "totalSubscriptions": number;
+    "unlockedSubscriptions": number;
+
+    /** Creates a new TSPUGovernanceView instance. */
+    constructor($$source: Partial<TSPUGovernanceView> = {}) {
+        if (!("selectedSubId" in $$source)) {
+            this["selectedSubId"] = "";
+        }
+        if (!("selectedSubName" in $$source)) {
+            this["selectedSubName"] = "";
+        }
+        if (!("lockedByAdmin" in $$source)) {
+            this["lockedByAdmin"] = false;
+        }
+        if (!("hasCustomOverride" in $$source)) {
+            this["hasCustomOverride"] = false;
+        }
+        if (!("effectiveTspu" in $$source)) {
+            this["effectiveTspu"] = (new SubscriptionTSPUConfig());
+        }
+        if (!("globalTspu" in $$source)) {
+            this["globalTspu"] = (new SubscriptionTSPUConfig());
+        }
+        if (!("subscriptions" in $$source)) {
+            this["subscriptions"] = [];
+        }
+        if (!("totalSubscriptions" in $$source)) {
+            this["totalSubscriptions"] = 0;
+        }
+        if (!("unlockedSubscriptions" in $$source)) {
+            this["unlockedSubscriptions"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TSPUGovernanceView instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TSPUGovernanceView {
+        const $$createField5_0 = $$createType30;
+        const $$createField6_0 = $$createType30;
+        const $$createField7_0 = $$createType33;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("effectiveTspu" in $$parsedSource) {
+            $$parsedSource["effectiveTspu"] = $$createField5_0($$parsedSource["effectiveTspu"]);
+        }
+        if ("globalTspu" in $$parsedSource) {
+            $$parsedSource["globalTspu"] = $$createField6_0($$parsedSource["globalTspu"]);
+        }
+        if ("subscriptions" in $$parsedSource) {
+            $$parsedSource["subscriptions"] = $$createField7_0($$parsedSource["subscriptions"]);
+        }
+        return new TSPUGovernanceView($$parsedSource as Partial<TSPUGovernanceView>);
     }
 }
 
@@ -2071,9 +2301,9 @@ export class TrafficCountersState {
      * Creates a new TrafficCountersState instance from a string or object.
      */
     static createFrom($$source: any = {}): TrafficCountersState {
-        const $$createField8_0 = $$createType31;
-        const $$createField9_0 = $$createType32;
-        const $$createField10_0 = $$createType32;
+        const $$createField8_0 = $$createType35;
+        const $$createField9_0 = $$createType36;
+        const $$createField10_0 = $$createType36;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("custom" in $$parsedSource) {
             $$parsedSource["custom"] = $$createField8_0($$parsedSource["custom"]);
@@ -2127,7 +2357,7 @@ export class TrafficSnapshot {
      * Creates a new TrafficSnapshot instance from a string or object.
      */
     static createFrom($$source: any = {}): TrafficSnapshot {
-        const $$createField5_0 = $$createType34;
+        const $$createField5_0 = $$createType38;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("connections" in $$parsedSource) {
             $$parsedSource["connections"] = $$createField5_0($$parsedSource["connections"]);
@@ -2179,7 +2409,7 @@ export class VPN9StepReport {
      * Creates a new VPN9StepReport instance from a string or object.
      */
     static createFrom($$source: any = {}): VPN9StepReport {
-        const $$createField8_0 = $$createType36;
+        const $$createField8_0 = $$createType40;
         const $$createField9_0 = $$createType2;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("steps" in $$parsedSource) {
@@ -2259,10 +2489,14 @@ const $$createType26 = QuickLink.createFrom;
 const $$createType27 = $Create.Array($$createType26);
 const $$createType28 = SubscriptionQuotaBar.createFrom;
 const $$createType29 = $Create.Array($$createType28);
-const $$createType30 = CustomTrafficCounter.createFrom;
-const $$createType31 = $Create.Array($$createType30);
-const $$createType32 = $Create.Array($Create.Any);
-const $$createType33 = ActiveConnection.createFrom;
-const $$createType34 = $Create.Array($$createType33);
-const $$createType35 = DiagStepResult.createFrom;
-const $$createType36 = $Create.Array($$createType35);
+const $$createType30 = SubscriptionTSPUConfig.createFrom;
+const $$createType31 = $Create.Nullable($$createType30);
+const $$createType32 = SubscriptionTSPUEntry.createFrom;
+const $$createType33 = $Create.Array($$createType32);
+const $$createType34 = CustomTrafficCounter.createFrom;
+const $$createType35 = $Create.Array($$createType34);
+const $$createType36 = $Create.Array($Create.Any);
+const $$createType37 = ActiveConnection.createFrom;
+const $$createType38 = $Create.Array($$createType37);
+const $$createType39 = DiagStepResult.createFrom;
+const $$createType40 = $Create.Array($$createType39);

@@ -104,6 +104,7 @@ import { useSettingsStore } from '../stores/useSettingsStore'
 
 interface AdvancedPageProps {
   initialTab?: string
+  initialSubId?: string
   onBack: () => void
 }
 
@@ -180,7 +181,7 @@ const SIDEBAR_GROUPS: { group: string; items: { id: AdvTab; label: string; icon:
 
 const VALID_TABS = new Set<AdvTab>(SIDEBAR_GROUPS.flatMap((g) => g.items.map((i) => i.id)))
 
-export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab }) => {
+export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialSubId, onBack }) => {
   const normalizedInitial: AdvTab =
     initialTab && VALID_TABS.has(initialTab as AdvTab) ? (initialTab as AdvTab) : 'security'
   const [tab, setTab] = useState<AdvTab>(normalizedInitial)
@@ -538,6 +539,8 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab }) => {
                 setKillSwitch(next)
                 void saveGeneralPatch({ killSwitch: next })
               }}
+              initialSubId={initialSubId}
+              onBack={onBack}
             />
           )}
 
@@ -1930,8 +1933,8 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab }) => {
               <div className="rounded-lg border border-[#262626] bg-[#141414] px-4 py-3 flex items-center gap-3">
                 <img src={brand.logo_url || valtisLogoPng} alt={brand.name || 'VALTIS'} className="w-8 h-8 rounded-lg object-contain" />
                 <div>
-                  <div className="text-xs font-semibold text-[#EDEDED]">{brand.name && brand.name !== 'VALTIS_NEXT' ? brand.name : 'VALTIS'} 1.1</div>
-                  <div className="text-[11px] font-mono text-[#5A5A5A]">GPL-3.0 · sing-box 1.14.9 + Xray 26.11.9 · Windows Desktop</div>
+                  <div className="text-xs font-semibold text-[#EDEDED]">{brand.name && brand.name !== 'VALTIS_NEXT' ? brand.name : 'VALTIS'} 1.3.1</div>
+                  <div className="text-[11px] font-mono text-[#5A5A5A]">GPL-3.0 · sing-box 1.14.9 + Xray 26.11.9 · Windows / Linux / macOS</div>
                 </div>
               </div>
             </div>

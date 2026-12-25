@@ -63,6 +63,26 @@ export class TuningConfig {
     "fragmentation": string;
 
     /**
+     * e.g. "40-90" or "10-30"
+     */
+    "fragmentLength"?: string;
+
+    /**
+     * e.g. "10-35" ms
+     */
+    "fragmentDelay"?: string;
+
+    /**
+     * "auto" | "1-3" | "tlshello"
+     */
+    "packetsMode"?: string;
+
+    /**
+     * Xray XHTTP xPaddingBytes/xPaddingObfsMode anti-16KB burst guard
+     */
+    "xhttpPadding": boolean;
+
+    /**
      * 0.00..0.15 safe, >0.20 triggers danger warning
      */
     "paddingBudget": number;
@@ -81,7 +101,7 @@ export class TuningConfig {
     "handshakeShield": boolean;
 
     /**
-     * TLS record fragmentation + first-16KB pacing against TSPU 16KB throttling
+     * TLS record fragmentation + Xray 1-3 split + first-16KB pacing against TSPU 16KB throttling
      */
     "anti16kbGuard": boolean;
     "sniPool": string[];
@@ -102,6 +122,9 @@ export class TuningConfig {
         }
         if (!("fragmentation" in $$source)) {
             this["fragmentation"] = "";
+        }
+        if (!("xhttpPadding" in $$source)) {
+            this["xhttpPadding"] = false;
         }
         if (!("paddingBudget" in $$source)) {
             this["paddingBudget"] = 0;
@@ -138,22 +161,22 @@ export class TuningConfig {
      * Creates a new TuningConfig instance from a string or object.
      */
     static createFrom($$source: any = {}): TuningConfig {
-        const $$createField11_0 = $$createType2;
-        const $$createField12_0 = $$createType2;
-        const $$createField13_0 = $$createType2;
-        const $$createField14_0 = $$createType2;
+        const $$createField15_0 = $$createType2;
+        const $$createField16_0 = $$createType2;
+        const $$createField17_0 = $$createType2;
+        const $$createField18_0 = $$createType2;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("sniPool" in $$parsedSource) {
-            $$parsedSource["sniPool"] = $$createField11_0($$parsedSource["sniPool"]);
+            $$parsedSource["sniPool"] = $$createField15_0($$parsedSource["sniPool"]);
         }
         if ("providerSniPool" in $$parsedSource) {
-            $$parsedSource["providerSniPool"] = $$createField12_0($$parsedSource["providerSniPool"]);
+            $$parsedSource["providerSniPool"] = $$createField16_0($$parsedSource["providerSniPool"]);
         }
         if ("userSniPool" in $$parsedSource) {
-            $$parsedSource["userSniPool"] = $$createField13_0($$parsedSource["userSniPool"]);
+            $$parsedSource["userSniPool"] = $$createField17_0($$parsedSource["userSniPool"]);
         }
         if ("alpn" in $$parsedSource) {
-            $$parsedSource["alpn"] = $$createField14_0($$parsedSource["alpn"]);
+            $$parsedSource["alpn"] = $$createField18_0($$parsedSource["alpn"]);
         }
         return new TuningConfig($$parsedSource as Partial<TuningConfig>);
     }

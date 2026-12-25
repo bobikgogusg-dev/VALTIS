@@ -312,22 +312,11 @@ func (s *CoreService) OpenExternalURL(rawURL string) error {
 	return openExternalOS(clean)
 }
 
-// GetSubscriptions returns stored remote subscriptions sorted with pinned items first.
+// GetSubscriptions returns stored remote subscriptions sorted with pinned items first, then OrderIndex ascending.
 func (s *CoreService) GetSubscriptions() []Subscription {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	out := make([]Subscription, 0, len(s.subscriptions))
-	for _, sub := range s.subscriptions {
-		if sub.Pinned {
-			out = append(out, sub)
-		}
-	}
-	for _, sub := range s.subscriptions {
-		if !sub.Pinned {
-			out = append(out, sub)
-		}
-	}
-	return out
+	return s.sortedSubscriptionsLocked()
 }
 
 // ToggleSubscriptionPin pins/unpins a subscription (or "__manual__" for direct keys) and persists to disk.
@@ -342,6 +331,7 @@ func (s *CoreService) ToggleSubscriptionPin(subID string) []Subscription {
 	for i := range s.subscriptions {
 		if s.subscriptions[i].ID == subID {
 			s.subscriptions[i].Pinned = !s.subscriptions[i].Pinned
+			s.subscriptions[i].PinUserTouched = true
 			s.saveToDiskLocked()
 			break
 		}
@@ -533,7 +523,7 @@ func (s *CoreService) startProfileLocked(uriOrID string, silent bool) (Metrics, 
 	s.ensureTunnelEngineLocked()
 	splitCopy := s.splitState
 	s.activeProfileID = chosen.ID
-	tuningCopy := s.packetTuning
+	tuningCopy := s.effectivePacketTuningForProfileLocked(*chosen)
 	tEng := s.tunnelEng
 	tConfigured := s.tunnelConfigured
 	s.saveToDiskLocked()
@@ -808,17 +798,48 @@ func (s *CoreService) replaceSubscriptionProfiles(sub Subscription, incoming []P
 	replaced := false
 	for i := range s.subscriptions {
 		if s.subscriptions[i].ID == sub.ID || s.subscriptions[i].URL == sub.URL {
-			sub.Pinned = s.subscriptions[i].Pinned
-			sub.Collapsed = s.subscriptions[i].Collapsed
-			sub.RoutingProfile = s.subscriptions[i].RoutingProfile
-			if sub.Description == "" {
-				sub.Description = s.subscriptions[i].Description
+			prev := s.subscriptions[i]
+			// Preserve user manual pin/order/collapse choices without silently resetting them on refresh!
+			if prev.PinUserTouched || sub.OwnerPinned == nil {
+				sub.Pinned = prev.Pinned
+				sub.PinUserTouched = prev.PinUserTouched
 			}
-			if len(sub.QuickLinks) == 0 && len(s.subscriptions[i].QuickLinks) > 0 {
-				sub.QuickLinks = s.subscriptions[i].QuickLinks
-				sub.WebPageURL = s.subscriptions[i].WebPageURL
-				sub.SupportURL = s.subscriptions[i].SupportURL
-				sub.AnnounceURL = s.subscriptions[i].AnnounceURL
+			if prev.OrderUserTouched || sub.OwnerOrder == nil {
+				sub.OrderIndex = prev.OrderIndex
+				sub.OrderUserTouched = prev.OrderUserTouched
+			}
+			sub.Collapsed = prev.Collapsed
+			if sub.RoutingProfile == "" {
+				sub.RoutingProfile = prev.RoutingProfile
+			}
+			// Merge owner hashtags with user-added hashtags cleanly (zero silent tag loss on refresh)
+			if len(prev.Tags) > 0 || len(sub.OwnerTags) > 0 {
+				merged := append([]string(nil), sub.OwnerTags...)
+				merged = append(merged, prev.Tags...)
+				sub.Tags = SanitizeSubTags(merged)
+			}
+			// TSPU 16 KB governance: when owner locks TSPU, owner settings win unconditionally;
+			// when unlocked, preserve ONLY explicit user-customized TSPU overrides (never freeze stale owner defaults!).
+			if sub.LockTSPU {
+				sub.TSPU = nil
+				sub.TSPUUserTouched = false
+			} else if prev.TSPUUserTouched && prev.TSPU != nil && prev.TSPU.Enabled {
+				cp := *prev.TSPU
+				cp.Normalize()
+				sub.TSPU = &cp
+				sub.TSPUUserTouched = true
+			} else {
+				sub.TSPU = nil
+				sub.TSPUUserTouched = false
+			}
+			if sub.Description == "" {
+				sub.Description = prev.Description
+			}
+			if len(sub.QuickLinks) == 0 && len(prev.QuickLinks) > 0 {
+				sub.QuickLinks = prev.QuickLinks
+				sub.WebPageURL = prev.WebPageURL
+				sub.SupportURL = prev.SupportURL
+				sub.AnnounceURL = prev.AnnounceURL
 			}
 			s.subscriptions[i] = sub
 			replaced = true
@@ -826,6 +847,9 @@ func (s *CoreService) replaceSubscriptionProfiles(sub Subscription, incoming []P
 		}
 	}
 	if !replaced {
+		if sub.OrderIndex == 0 {
+			sub.OrderIndex = len(s.subscriptions) + 1
+		}
 		s.subscriptions = append(s.subscriptions, sub)
 	}
 
@@ -942,11 +966,29 @@ func (s *CoreService) PingAll() []Profile {
 		}
 	}
 	if len(realProfs) > 0 {
+		pSettings := s.probeOrch.Settings()
+		s.mu.RLock()
+		lockedIPs := make(map[string]bool)
+		for _, sub := range s.subscriptions {
+			if sub.HideServerIP {
+				for _, p := range realProfs {
+					if p.SubID == sub.ID {
+						lockedIPs[p.ID] = true
+					}
+				}
+			}
+		}
+		s.mu.RUnlock()
 		RunRealProxyURLTestBatchWithOpts(context.Background(), realProfs, URLTestOptions{
 			Concurrency:      probe.DefaultQuickConcurrency,
 			Timeout:          DefaultURLTestTimeout,
 			Probes:           DefaultURLTestProbes,
 			ProviderEndpoint: s.resolveProviderPingEndpoint(),
+			CustomPingURL:    pSettings.CustomPingURL,
+			QuickMode:        pSettings.QuickPingMode,
+			PingOrder:        pSettings.PingOrder,
+			SpikeSettings:    pSettings,
+			LockedIPs:        lockedIPs,
 			Seed:             s.settings.Seed,
 			Registry:         reg,
 			Cache:            s.urlTestCache,

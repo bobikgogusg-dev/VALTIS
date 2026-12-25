@@ -78,3 +78,26 @@
 ### LTE / Cellular Adaptation
 - `netselect.DetectNetworkType()` classifies physical uplinks (`ethernet`, `wifi`, `lte`, `5g`, ignoring virtual TUN/Hyper-V/Docker adapters).
 - When `NetworkLTE` or `Network5G` is detected, `BuildSingBoxJSON` automatically clamps TUN MTU `<= 1360` (prevents GTP/IPv6 encapsulation fragmentation stalls) and `Auto-Protocol` recommends `ru-bridge` / `xhttp-reality`.
+- **QUIC Safety (`hysteria2`, `tuic`):** `packet.TuningConfig.ApplyToOutbound` strictly skips `tls.utls` and TCP fragmentation on QUIC transports (preventing `sing-quic` `"unsupported usage for uTLS"` dial errors).
+
+## 5. Subscription Owner Adaptation & Per-Subscription TSPU 16 KB Governance (`v1.3.1+`)
+
+VPN subscription owners can adapt their subscription completely for VALTIS using standard HTTP response headers OR `#key: value` directives inside the subscription body:
+
+| Header / `#` Directive | Values | Behavior |
+|---|---|---|
+| `lock-tspu-settings` / `x-valtis-lock-tspu` | `1` / `true` | Locks TSPU 16 KB settings on this subscription (enforced server-side in `CoreService.UpdateSubscriptionTSPU`). UI shows the Admin Lock Gate with Back button and multi-subscription switcher. |
+| `lock-tspu-reason` / `x-valtis-lock-tspu-reason` | UTF-8 text (<=512B) | Optional administrator message displayed in the lock banner. |
+| `tspu-16kb` / `x-valtis-tspu-16kb` | `1` / `0` | Enables/disables 16 KB anti-TSPU record split + Xray `1-3` packet split + XHTTP padding. |
+| `tspu-handshake` / `x-valtis-tspu-handshake` | `1` / `0` | Enables/disables uTLS + ClientHello fragment + TFO Off. |
+| `tspu-fragment` / `x-valtis-tspu-fragment` | `off` / `stealth` / `aggressive` | Selects fragmentation aggressiveness (`40-90` / `10-35ms` vs `10-30` / `5-20ms`). |
+| `tspu-fragment-length`, `tspu-fragment-delay` | `min-max` (e.g. `10-30`, `5-20`) | Fine-grained Xray `freedom` fragment range. |
+| `tspu-packets` / `x-valtis-tspu-packets` | `auto` / `1-3` / `tlshello` | `auto` selects REALITY-safe `1-3` on REALITY and `tlshello` on TLS. |
+| `tspu-xhttp-padding` / `x-valtis-xhttp-padding` | `1` / `0` | Ensures XHTTP `extra.xPaddingBytes` (`100-1000`) + `xPaddingObfsMode: true`. |
+| `tspu-utls` / `x-valtis-utls` | `chrome` / `firefox` / `safari` / `randomized` | Per-subscription uTLS browser fingerprint. |
+| `sub-pinned` / `x-valtis-pinned` | `1` / `0` | Default pin state (never overwrites once user clicks Pin manually). |
+| `sub-order` / `x-valtis-order` | integer `0..10000` | Default subscription sequence priority (never overwrites once user reorders). |
+| `sub-tags` / `x-valtis-tags` / `hashtags` | `#VIP, #LTE, #4K` | Owner hashtags merged cleanly with user hashtags (filterable in toolbar). |
+| `hide-server-ip` / `x-valtis-hide-ip` | `1` / `true` | Blocks IP/raw URI display, export, pool leak, and deleted-cache leak. |
+| `traffic-bar-1..3`, `x-lte-userinfo` | `Label\|Used\|Total` | Up to 3 visual quota bars (e.g. Main + LTE + Custom); 4th+ stay in description. |
+| `profile-routing` / `profile-update-interval` | `smart\|ru_direct\|global\|direct`, `1..168` h | Recommended routing preset and refresh interval. |

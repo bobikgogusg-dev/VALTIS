@@ -69,12 +69,30 @@ func (s *CoreService) GetLocationCustomizations() LocationCustomizationSnapshot 
 	s.mu.Lock()
 	s.ensureCustomStoreLocked()
 	st := s.customStore
+	anyLockedIP := false
+	for _, sub := range s.subscriptions {
+		if sub.HideServerIP {
+			anyLockedIP = true
+			break
+		}
+	}
 	s.mu.Unlock()
+	deleted := st.ListDeleted()
+	if anyLockedIP && len(deleted) > 0 {
+		redacted := make([]custom.DeletedLocation, len(deleted))
+		for i, d := range deleted {
+			d.Name = scrubLockedProfileName(d.Name, d.Address)
+			d.Address = "IP скрыт владельцем"
+			d.RawURI = ""
+			redacted[i] = d
+		}
+		deleted = redacted
+	}
 	return LocationCustomizationSnapshot{
 		Overrides: st.AllOverrides(),
 		Groups:    st.Groups(),
 		Order:     st.Order(),
-		Deleted:   st.ListDeleted(),
+		Deleted:   deleted,
 	}
 }
 

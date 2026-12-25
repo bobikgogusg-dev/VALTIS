@@ -17,6 +17,8 @@ import (
 	"time"
 
 	utls "github.com/metacubex/utls"
+
+	"valtis-next/backend/packet"
 )
 
 var (
@@ -50,28 +52,94 @@ type SubscriptionQuotaBar struct {
 	TotalText  string `json:"totalText,omitempty"`  // Optional author display text (e.g., "15,0 ГБ" or "∞")
 }
 
-// Subscription stores remote subscription metadata (Happ / Remnawave / Marzban / Hiddify headers) and UI pin/collapse state.
+// SubscriptionTSPUConfig holds per-subscription TSPU 16 KB & TLS Handshake Shield parameters.
+// Can be tuned by the user per subscription OR pre-configured and locked by the key owner via subscription headers.
+type SubscriptionTSPUConfig struct {
+	Enabled         bool   `json:"enabled"`
+	HandshakeShield bool   `json:"handshakeShield"`
+	Anti16KBGuard   bool   `json:"anti16kbGuard"`
+	FragmentMode    string `json:"fragmentMode"`              // "off" | "stealth" | "aggressive"
+	FragmentLength  string `json:"fragmentLength,omitempty"`  // e.g. "40-90" or "10-30"
+	FragmentDelay   string `json:"fragmentDelay,omitempty"`   // e.g. "10-35" ms
+	PacketsMode     string `json:"packetsMode,omitempty"`     // "auto" | "1-3" | "tlshello"
+	XHTTPPadding    bool   `json:"xhttpPadding"`              // Xray XHTTP xPaddingBytes/xPaddingObfsMode anti-16KB burst guard
+	UTLSFingerprint string `json:"utlsFingerprint,omitempty"` // "chrome" | "firefox" | "safari" | "randomized"
+}
+
+// Normalize clamps fields to safe technical ranges for both sing-box and Xray-core.
+func (c *SubscriptionTSPUConfig) Normalize() {
+	c.FragmentMode = strings.ToLower(strings.TrimSpace(c.FragmentMode))
+	switch c.FragmentMode {
+	case "off", "stealth", "aggressive":
+	default:
+		c.FragmentMode = "stealth"
+	}
+	c.FragmentLength = strings.TrimSpace(c.FragmentLength)
+	if !packet.ValidateFragLengthRange(c.FragmentLength) {
+		if c.FragmentMode == "aggressive" {
+			c.FragmentLength = "10-30"
+		} else {
+			c.FragmentLength = "40-90"
+		}
+	}
+	c.FragmentDelay = strings.TrimSpace(c.FragmentDelay)
+	if !packet.ValidateFragDelayRange(c.FragmentDelay) {
+		if c.FragmentMode == "aggressive" {
+			c.FragmentDelay = "5-20"
+		} else {
+			c.FragmentDelay = "10-35"
+		}
+	}
+	c.PacketsMode = strings.ToLower(strings.TrimSpace(c.PacketsMode))
+	switch c.PacketsMode {
+	case "auto", "1-3", "tlshello":
+	default:
+		c.PacketsMode = "auto"
+	}
+	c.UTLSFingerprint = strings.ToLower(strings.TrimSpace(c.UTLSFingerprint))
+	switch c.UTLSFingerprint {
+	case "chrome", "firefox", "safari", "randomized":
+	default:
+		c.UTLSFingerprint = "chrome"
+	}
+}
+
+// Subscription stores remote subscription metadata (Happ / Remnawave / Marzban / Hiddify / VALTIS headers)
+// plus per-subscription pin/collapse/order/hashtag and TSPU 16 KB owner-governance state.
 type Subscription struct {
-	ID                 string                 `json:"id"`
-	Name               string                 `json:"name"`
-	URL                string                 `json:"url"`
-	Description        string                 `json:"description,omitempty"`
-	WebPageURL         string                 `json:"webPageUrl,omitempty"`
-	SupportURL         string                 `json:"supportUrl,omitempty"`
-	AnnounceURL        string                 `json:"announceUrl,omitempty"`
-	QuickLinks         []QuickLink            `json:"quickLinks,omitempty"`
-	QuotaBars          []SubscriptionQuotaBar `json:"quotaBars,omitempty"`
-	Upload             int64                  `json:"upload"`
-	Download           int64                  `json:"download"`
-	Total              int64                  `json:"total"`
-	Expire             int64                  `json:"expire"`
-	UpdatedAt          int64                  `json:"updatedAt"`
-	ProfileCount       int                    `json:"profileCount"`
-	Pinned             bool                   `json:"pinned,omitempty"`
-	Collapsed          bool                   `json:"collapsed,omitempty"`
-	RoutingProfile     string                 `json:"routingProfile,omitempty"`
-	HideServerIP       bool                   `json:"hideServerIp,omitempty"`
-	HideServerIPReason string                 `json:"hideServerIpReason,omitempty"`
+	ID                  string                  `json:"id"`
+	Name                string                  `json:"name"`
+	URL                 string                  `json:"url"`
+	Description         string                  `json:"description,omitempty"`
+	WebPageURL          string                  `json:"webPageUrl,omitempty"`
+	SupportURL          string                  `json:"supportUrl,omitempty"`
+	AnnounceURL         string                  `json:"announceUrl,omitempty"`
+	QuickLinks          []QuickLink             `json:"quickLinks,omitempty"`
+	QuotaBars           []SubscriptionQuotaBar  `json:"quotaBars,omitempty"`
+	Upload              int64                   `json:"upload"`
+	Download            int64                   `json:"download"`
+	Total               int64                   `json:"total"`
+	Expire              int64                   `json:"expire"`
+	UpdatedAt           int64                   `json:"updatedAt"`
+	ProfileCount        int                     `json:"profileCount"`
+	Pinned              bool                    `json:"pinned,omitempty"`
+	Collapsed           bool                    `json:"collapsed,omitempty"`
+	OrderIndex          int                     `json:"orderIndex,omitempty"`
+	Tags                []string                `json:"tags,omitempty"`
+	OwnerTags           []string                `json:"ownerTags,omitempty"`
+	OwnerPinned         *bool                   `json:"ownerPinned,omitempty"`
+	OwnerOrder          *int                    `json:"ownerOrder,omitempty"`
+	PinUserTouched      bool                    `json:"pinUserTouched,omitempty"`
+	OrderUserTouched    bool                    `json:"orderUserTouched,omitempty"`
+	RoutingProfile      string                  `json:"routingProfile,omitempty"`
+	UpdateIntervalHours int                     `json:"updateIntervalHours,omitempty"`
+	HideServerIP        bool                    `json:"hideServerIp,omitempty"`
+	HideServerIPReason  string                  `json:"hideServerIpReason,omitempty"`
+	TSPU                *SubscriptionTSPUConfig `json:"tspu,omitempty"`
+	TSPUUserTouched     bool                    `json:"tspuUserTouched,omitempty"`
+	OwnerTSPU           *SubscriptionTSPUConfig `json:"ownerTspu,omitempty"`
+	LockTSPU            bool                    `json:"lockTspu,omitempty"`
+	LockTSPUReason      string                  `json:"lockTspuReason,omitempty"`
 }
 
 // FetchOptions controls HWID, User-Agent spoofing, and optional active-tunnel proxy routing
@@ -203,7 +271,7 @@ func FetchSubscriptionContext(ctx context.Context, subURL string, opts FetchOpti
 	}
 	uaList := []string{
 		"Happ/4.7.2/Windows",
-		"Valtis/1.3.0 (sing-box; v2rayN; HiddifyNext)",
+		"Valtis/1.3.1 (sing-box; v2rayN; HiddifyNext)",
 		"v2rayN/7.10",
 		"HiddifyNext/2.5.7 (Windows)",
 	}
@@ -312,9 +380,18 @@ func buildSubscriptionHTTPTransport(proxyRaw string, useChromeUTLS bool, targetH
 	}
 	// On direct public HTTPS requests (including when an external TUN adapter like Happ is active),
 	// use Chrome uTLS ClientHello so Cloudflare/DDoS-Guard panels never reject Go's default TLS with HTTP 503.
+	// If an explicit environment proxy is active (e.g. external VPN in System Proxy mode), honor it cleanly.
 	lh := strings.ToLower(strings.TrimSpace(targetHost))
 	isLocal := lh == "127.0.0.1" || lh == "localhost" || lh == "::1" || net.ParseIP(lh) != nil
-	if useChromeUTLS && !isLocal {
+	hasEnvProxy := false
+	if targetHost != "" {
+		if probeReq, perr := http.NewRequest(http.MethodGet, "https://"+targetHost, nil); perr == nil {
+			if ep, _ := http.ProxyFromEnvironment(probeReq); ep != nil {
+				hasEnvProxy = true
+			}
+		}
+	}
+	if useChromeUTLS && !isLocal && !hasEnvProxy {
 		tr.ForceAttemptHTTP2 = false
 		tr.DialTLSContext = dialUTLSChromeHTTP11
 	} else {
@@ -451,7 +528,7 @@ func decodeSubMetaValue(raw string) string {
 		}
 	}
 	if strings.Contains(t, "%") && !strings.HasPrefix(strings.ToLower(t), "http://") && !strings.HasPrefix(strings.ToLower(t), "https://") && !strings.HasPrefix(strings.ToLower(t), "tg://") {
-		if unesc, err := url.QueryUnescape(t); err == nil && strings.TrimSpace(unesc) != "" {
+		if unesc, err := url.PathUnescape(t); err == nil && strings.TrimSpace(unesc) != "" {
 			t = strings.TrimSpace(unesc)
 		}
 	}
@@ -520,8 +597,10 @@ func parseSubMetadata(h http.Header, rawBody string, sub *Subscription) {
 		if kv := strings.SplitN(bodyLine, ":", 2); len(kv) == 2 {
 			k := strings.ToLower(strings.TrimSpace(kv[0]))
 			v := strings.TrimSpace(kv[1])
-			// Treat as key:value only when key looks like a clean metadata token (no spaces)
-			if k != "" && !strings.ContainsAny(k, " \t") && v != "" {
+			// Treat as key:value only when key is a real metadata token (NEVER split `#https://...` URLs or `#LTE: 75 МБ / 15 ГБ` description lines!)
+			isURLScheme := k == "http" || k == "https" || k == "tg" || k == "mailto"
+			isQuotaContinuation := lastDescKey != "" && quotaLineRe.MatchString(bodyLine)
+			if k != "" && !isURLScheme && !isQuotaContinuation && !strings.ContainsAny(k, " \t/\\") && v != "" {
 				if k == "description" || k == "announce" || k == "profile-description" || k == "subscription-description" || k == "x-description" || k == "notice" {
 					if prev, exists := bodyMeta[k]; exists {
 						bodyMeta[k] = prev + "\n" + v
@@ -538,8 +617,8 @@ func parseSubMetadata(h http.Header, rawBody string, sub *Subscription) {
 				continue
 			}
 		}
-		// Continuation comment line for multiline description (`# ...`)
-		if lastDescKey != "" && bodyLine != "" {
+		// Continuation comment line for multiline description (`# ...`), skipping separator lines (`#--- ... ---`)
+		if lastDescKey != "" && bodyLine != "" && !strings.HasPrefix(bodyLine, "---") && !strings.HasPrefix(bodyLine, "===") {
 			bodyMeta[lastDescKey] = bodyMeta[lastDescKey] + "\n" + bodyLine
 		}
 	}
@@ -554,6 +633,18 @@ func parseSubMetadata(h http.Header, rawBody string, sub *Subscription) {
 			}
 		}
 		return ""
+	}
+
+	// Fallback body `#profile-title:` and `#subscription-userinfo:` when HTTP headers didn't supply them.
+	if strings.TrimSpace(h.Get("profile-title")) == "" {
+		if bt := pickMeta("profile-title", "x-profile-title", "title"); bt != "" {
+			sub.Name = sanitizeMetadataText(bt, 128)
+		}
+	}
+	if strings.TrimSpace(h.Get("subscription-userinfo")) == "" {
+		if bu := pickMeta("subscription-userinfo", "x-subscription-userinfo"); bu != "" {
+			parseSubUserInfo(bu, sub)
+		}
 	}
 
 	// 1. Rich Multiline Description / Announcement (unescape \n, strip control bytes, generous 64 KB DoS guard)
@@ -571,6 +662,41 @@ func parseSubMetadata(h http.Header, rawBody string, sub *Subscription) {
 	}
 	if reason := pickMeta("hide-server-ip-reason", "x-valtis-hide-ip-reason", "hide-ip-reason"); reason != "" {
 		sub.HideServerIPReason = sanitizeMetadataText(reason, 512)
+	}
+
+	// 1c. Per-Subscription Owner TSPU 16 KB Policy & Admin Lock (`lock-tspu-settings`, `tspu-16kb`, `tspu-fragment`, etc.)
+	parseOwnerTSPUMetadata(pickMeta, sub)
+
+	// 1d. Per-Subscription Owner Pin, Sequence Order, Hashtags, Routing Profile, and Update Interval
+	if pinRaw := strings.ToLower(strings.TrimSpace(pickMeta("sub-pinned", "x-valtis-pinned", "profile-pinned", "pinned"))); pinRaw != "" {
+		if v, ok := parseMetaBool(pinRaw); ok {
+			sub.OwnerPinned = &v
+			sub.Pinned = v
+		}
+	}
+	if ordRaw := strings.TrimSpace(pickMeta("sub-order", "x-valtis-order", "profile-order", "sub-priority")); ordRaw != "" {
+		if n, err := strconv.Atoi(ordRaw); err == nil && n >= 0 && n <= 10000 {
+			sub.OwnerOrder = &n
+			sub.OrderIndex = n
+		}
+	}
+	if tagsRaw := pickMeta("sub-tags", "x-valtis-tags", "profile-tags", "hashtags", "tags"); tagsRaw != "" {
+		parsedTags := SanitizeSubTags(splitMetaTags(tagsRaw))
+		if len(parsedTags) > 0 {
+			sub.OwnerTags = parsedTags
+			sub.Tags = append([]string(nil), parsedTags...)
+		}
+	}
+	if rProf := strings.ToLower(strings.TrimSpace(pickMeta("profile-routing", "routing-profile", "x-valtis-routing", "routing"))); rProf != "" {
+		switch rProf {
+		case "global", "direct", "ru_direct", "smart", "custom":
+			sub.RoutingProfile = rProf
+		}
+	}
+	if updRaw := strings.TrimSpace(pickMeta("profile-update-interval", "x-valtis-update-interval")); updRaw != "" {
+		if hrs, err := strconv.Atoi(updRaw); err == nil && hrs >= 1 && hrs <= 168 {
+			sub.UpdateIntervalHours = hrs
+		}
 	}
 
 	// 2. Standard Quick Links from headers + body comments
@@ -821,20 +947,27 @@ func parseSubQuotaBars(h http.Header, bodyMeta map[string]string, sub *Subscript
 	}
 
 	// Smart auto-extraction from description lines (e.g., `LTE: 75 МБ / 15,0 ГБ`) up to 3 total visual bars.
-	// Any 4th+ quota line naturally remains inside sub.Description untouched.
+	// Promoted lines are cleanly stripped from sub.Description to avoid visual duplication,
+	// while any 4th+ quota line naturally remains inside sub.Description untouched.
 	if len(bars) < MaxSubscriptionQuotaBars && sub.Description != "" {
-		for i, rawLine := range strings.Split(sub.Description, "\n") {
+		origLines := strings.Split(sub.Description, "\n")
+		keptLines := make([]string, 0, len(origLines))
+		promoted := false
+		for i, rawLine := range origLines {
 			if len(bars) >= MaxSubscriptionQuotaBars {
-				break
+				keptLines = append(keptLines, rawLine)
+				continue
 			}
 			m := quotaLineRe.FindStringSubmatch(strings.TrimSpace(rawLine))
 			if len(m) < 7 {
+				keptLines = append(keptLines, rawLine)
 				continue
 			}
 			label := sanitizeMetadataText(m[1], 32)
 			usedText := strings.TrimSpace(m[2] + " " + m[3])
 			usedBytes, okU := parseHumanBytes(usedText)
 			if !okU || label == "" {
+				keptLines = append(keptLines, rawLine)
 				continue
 			}
 			unlim := strings.TrimSpace(m[4]) != ""
@@ -849,6 +982,7 @@ func parseSubQuotaBars(h http.Header, bodyMeta map[string]string, sub *Subscript
 					totalText = "∞"
 				}
 			}
+			beforeCount := len(bars)
 			addBar(SubscriptionQuotaBar{
 				ID:         fmt.Sprintf("desc-bar-%d", i+1),
 				Label:      label,
@@ -859,6 +993,14 @@ func parseSubQuotaBars(h http.Header, bodyMeta map[string]string, sub *Subscript
 				UsedText:   usedText,
 				TotalText:  totalText,
 			})
+			if len(bars) > beforeCount {
+				promoted = true
+			} else {
+				keptLines = append(keptLines, rawLine)
+			}
+		}
+		if promoted {
+			sub.Description = strings.TrimSpace(strings.Join(keptLines, "\n"))
 		}
 	}
 

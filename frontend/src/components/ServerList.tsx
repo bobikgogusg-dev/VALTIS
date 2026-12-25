@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   Check,
   ChevronDown,
   ChevronRight,
@@ -109,6 +111,9 @@ interface ServerListProps {
   onToggleSubPin?: (subId: string) => Promise<void>
   onToggleSubCollapse?: (subId: string) => Promise<void>
   onSetAllSubsCollapsed?: (collapsed: boolean) => Promise<void>
+  onReorderSubscriptions?: (orderedSubIds: string[]) => Promise<void>
+  onUpdateSubscriptionTags?: (subId: string, tags: string[]) => Promise<void>
+  onOpenSecurityTab?: (subId: string) => void
   onRefreshSingleSub?: (subId: string) => Promise<void>
   onDeleteSubscription?: (subId: string) => Promise<void>
   onFilterChange: (proto: string) => void
@@ -216,6 +221,9 @@ export const ServerList: React.FC<ServerListProps> = ({
   onToggleSubPin,
   onToggleSubCollapse,
   onSetAllSubsCollapsed,
+  onReorderSubscriptions,
+  onUpdateSubscriptionTags,
+  onOpenSecurityTab,
   onRefreshSingleSub,
   onDeleteSubscription,
   onFilterChange,
@@ -256,6 +264,8 @@ export const ServerList: React.FC<ServerListProps> = ({
   // Inline rename state (triggered from right-click ContextMenu -> Переименовать)
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
+  const [editingSubTagsId, setEditingSubTagsId] = useState<string | null>(null)
+  const [subTagDraft, setSubTagDraft] = useState('')
   const [trafficStyle, setTrafficStyle] = useState<TrafficDisplayStyle>(() => readTrafficDisplayStyle())
 
   const handleCycleTrafficStyle = () => {
@@ -288,8 +298,11 @@ export const ServerList: React.FC<ServerListProps> = ({
     for (const ov of Object.values(overrides)) {
       for (const t of ov?.tags || []) set.add(t)
     }
+    for (const s of subscriptions) {
+      for (const t of s.tags || []) set.add(t)
+    }
     return Array.from(set)
-  }, [overrides])
+  }, [overrides, subscriptions])
 
   const filtered = useMemo(() => {
     let base =
@@ -299,15 +312,27 @@ export const ServerList: React.FC<ServerListProps> = ({
           ? profiles.filter((p) => isAegisProfile(p))
           : profiles.filter((p) => p.protocol === protocolFilter)
     if (tagFilter !== 'ALL') {
-      base = base.filter((p) => (overrides[p.id]?.tags || []).includes(tagFilter))
+      const subTagsById = new Map<string, string[]>()
+      for (const s of subscriptions) {
+        subTagsById.set(s.id, s.tags || [])
+      }
+      base = base.filter((p) => {
+        const locTags = overrides[p.id]?.tags || []
+        const subTags = p.subId ? subTagsById.get(p.subId) || [] : []
+        return locTags.includes(tagFilter) || subTags.includes(tagFilter)
+      })
     }
     const q = searchQuery.trim().toLowerCase()
     if (q) {
       const lockedSubSet = new Set(subscriptions.filter((s) => s.hideServerIp).map((s) => s.id))
+      const subTagsById = new Map<string, string>()
+      for (const s of subscriptions) {
+        subTagsById.set(s.id, (s.tags || []).join(' ').toLowerCase())
+      }
       base = base.filter((p) => {
         const ov = overrides[p.id]
         const displayName = (ov?.customName || p.name).toLowerCase()
-        const tagsStr = (ov?.tags || []).join(' ').toLowerCase()
+        const tagsStr = ((ov?.tags || []).join(' ') + ' ' + (p.subId ? subTagsById.get(p.subId) || '' : '')).toLowerCase()
         const grpStr = (ov?.group || '').toLowerCase()
         const protoStr = formatProtocolLabel(p).toLowerCase()
         const allowIPSearch = !(p.subId && lockedSubSet.has(p.subId))
@@ -326,7 +351,7 @@ export const ServerList: React.FC<ServerListProps> = ({
       const bDead = probeResults[b.id]?.autoDisabled ? 1 : 0
       return aDead - bDead
     })
-  }, [profiles, protocolFilter, tagFilter, searchQuery, overrides, probeResults, autoDisableDead])
+  }, [profiles, subscriptions, protocolFilter, tagFilter, searchQuery, overrides, probeResults, autoDisableDead])
 
   const handleDropOn = async (targetId: string) => {
     setDragOverId(null)
@@ -363,6 +388,10 @@ export const ServerList: React.FC<ServerListProps> = ({
     quotaBars: SubscriptionQuotaBar[]
     pinned: boolean
     collapsed: boolean
+    orderIndex: number
+    tags: string[]
+    lockTspu: boolean
+    lockTspuReason: string
     isManual: boolean
     hideServerIp: boolean
     hideServerIpReason: string
@@ -480,6 +509,10 @@ export const ServerList: React.FC<ServerListProps> = ({
         quotaBars,
         pinned: Boolean(s.pinned),
         collapsed: Boolean(s.collapsed),
+        orderIndex: s.orderIndex || 0,
+        tags: Array.isArray(s.tags) ? s.tags : [],
+        lockTspu: Boolean(s.lockTspu),
+        lockTspuReason: (s.lockTspuReason || '').trim(),
         isManual: false,
         hideServerIp: Boolean(s.hideServerIp),
         hideServerIpReason: (s.hideServerIpReason || '').trim(),
@@ -506,6 +539,10 @@ export const ServerList: React.FC<ServerListProps> = ({
         quotaBars: [],
         pinned: Boolean(manualPinned),
         collapsed: Boolean(manualCollapsed),
+        orderIndex: 99999,
+        tags: [],
+        lockTspu: false,
+        lockTspuReason: '',
         isManual: true,
         hideServerIp: false,
         hideServerIpReason: '',
@@ -518,7 +555,11 @@ export const ServerList: React.FC<ServerListProps> = ({
       })
     }
 
-    list.sort((a, b) => Number(b.pinned) - Number(a.pinned))
+    list.sort((a, b) => {
+      const pinDiff = Number(b.pinned) - Number(a.pinned)
+      if (pinDiff !== 0) return pinDiff
+      return (a.orderIndex || 0) - (b.orderIndex || 0)
+    })
     return list
   }, [subscriptions, profiles, filtered, probeResults, activeProfileId, manualPinned, manualCollapsed])
 
@@ -943,13 +984,13 @@ export const ServerList: React.FC<ServerListProps> = ({
               )}
 
               {onPingWithMode && (
-                <div className="hidden xl:inline-flex items-center gap-1">
+                <div className="hidden md:inline-flex items-center gap-1">
                   <select
                     aria-label="Быстрый выбор режима теста пинга"
                     disabled={profiles.length === 0}
                     value={activePingMode}
                     onChange={(e) => void onPingWithMode(e.target.value)}
-                    className="h-7 px-2 rounded-lg bg-[#141922] border border-white/[0.08] text-[10px] font-mono text-[#CBD5E1] focus:outline-none focus:border-[#00FFFF]"
+                    className="h-7 px-2 rounded-lg bg-[#141922] border border-white/[0.08] text-[10px] font-mono text-[#CBD5E1] focus:outline-none focus:border-[#00FFFF] max-w-[148px]"
                   >
                     <option value="cloudflare_204">Топ #1 · CF 204</option>
                     <option value="cloudflare_trace">Топ #2 · CF Trace</option>
@@ -1468,6 +1509,78 @@ export const ServerList: React.FC<ServerListProps> = ({
                     </Tooltip>
 
                     <div className="flex items-center gap-1 shrink-0">
+                      {/* Owner TSPU 16 KB lock badge */}
+                      {!sec.isManual && sec.lockTspu && (
+                        <Tooltip content={sec.lockTspuReason || 'Администратор ключа заблокировал изменение ТСПУ 16 КБ для этой подписки'}>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              onOpenSecurityTab?.(sec.id)
+                            }}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#F59E0B]/10 border border-[#F59E0B]/30 text-[10px] font-mono text-[#FBBF24] hover:bg-[#F59E0B]/15"
+                          >
+                            <Shield className="w-3 h-3 shrink-0" strokeWidth={1.7} />
+                            <span className="hidden xl:inline">ТСПУ админа</span>
+                          </button>
+                        </Tooltip>
+                      )}
+                      {/* Per-Subscription sequence move up/down strictly within same pin group (using full subscriptions list) */}
+                      {!sec.isManual && onReorderSubscriptions && subscriptions.length > 1 && (() => {
+                        const sortedFull = [...subscriptions].sort((a, b) => {
+                          const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned))
+                          if (pinDiff !== 0) return pinDiff
+                          return (a.orderIndex || 0) - (b.orderIndex || 0)
+                        })
+                        const pinnedIds = sortedFull.filter((x) => Boolean(x.pinned)).map((x) => x.id)
+                        const unpinnedIds = sortedFull.filter((x) => !Boolean(x.pinned)).map((x) => x.id)
+                        const groupIds = sec.pinned ? pinnedIds : unpinnedIds
+                        const idx = groupIds.indexOf(sec.id)
+                        if (groupIds.length < 2) return null
+                        const moveSub = (delta: number) => {
+                          const target = idx + delta
+                          if (idx < 0 || target < 0 || target >= groupIds.length) return
+                          const nextGroup = [...groupIds]
+                          const [moved] = nextGroup.splice(idx, 1)
+                          nextGroup.splice(target, 0, moved)
+                          const fullOrdered = sec.pinned
+                            ? [...nextGroup, ...unpinnedIds]
+                            : [...pinnedIds, ...nextGroup]
+                          void onReorderSubscriptions(fullOrdered)
+                        }
+                        return (
+                          <div className="inline-flex items-center gap-0.5">
+                            <Tooltip content="Поднять подписку выше в группе">
+                              <button
+                                type="button"
+                                aria-label="Поднять подписку выше"
+                                disabled={idx <= 0}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  moveSub(-1)
+                                }}
+                                className="p-1 rounded text-[#5A5A5A] hover:text-[#EDEDED] hover:bg-[#1E1E1E] disabled:opacity-25 transition-colors"
+                              >
+                                <ArrowUp className="w-3 h-3" strokeWidth={1.7} />
+                              </button>
+                            </Tooltip>
+                            <Tooltip content="Опустить подписку ниже в группе">
+                              <button
+                                type="button"
+                                aria-label="Опустить подписку ниже"
+                                disabled={idx < 0 || idx >= groupIds.length - 1}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  moveSub(1)
+                                }}
+                                className="p-1 rounded text-[#5A5A5A] hover:text-[#EDEDED] hover:bg-[#1E1E1E] disabled:opacity-25 transition-colors"
+                              >
+                                <ArrowDown className="w-3 h-3" strokeWidth={1.7} />
+                              </button>
+                            </Tooltip>
+                          </div>
+                        )
+                      })()}
                       {/* Per-Subscription IP visibility policy indicator or switch */}
                       {sec.hideServerIp ? (
                         <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#F59E0B]/10 border border-[#F59E0B]/35 text-[10px] font-mono text-[#FBBF24]">
@@ -1567,6 +1680,97 @@ export const ServerList: React.FC<ServerListProps> = ({
                       )}
                     </div>
                   </div>
+
+                  {!sec.isManual && (sec.tags.length > 0 || onUpdateSubscriptionTags) && (
+                    <div className="pl-6 flex flex-wrap items-center gap-1.5">
+                      {sec.tags.map((tg) => (
+                        <span
+                          key={tg}
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono border ${
+                            tagFilter === tg
+                              ? 'bg-[#00FFFF]/15 border-[#00FFFF]/45 text-[#00FFFF]'
+                              : 'bg-white/[0.03] border-white/[0.08] text-[#94A3B8]'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setTagFilter(tagFilter === tg ? 'ALL' : tg)
+                            }}
+                            className="hover:text-[#F8FAFC]"
+                          >
+                            #{tg}
+                          </button>
+                          {onUpdateSubscriptionTags && (
+                            <button
+                              type="button"
+                              aria-label={`Удалить тег ${tg}`}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                void onUpdateSubscriptionTags(
+                                  sec.id,
+                                  sec.tags.filter((x) => x !== tg),
+                                )
+                              }}
+                              className="text-[#64748B] hover:text-[#EF4444] leading-none"
+                            >
+                              ×
+                            </button>
+                          )}
+                        </span>
+                      ))}
+                      {onUpdateSubscriptionTags &&
+                        (editingSubTagsId === sec.id ? (
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault()
+                              const cleaned = subTagDraft.trim().replace(/^#+/, '')
+                              if (cleaned) {
+                                void onUpdateSubscriptionTags(sec.id, [...sec.tags, cleaned])
+                              }
+                              setSubTagDraft('')
+                              setEditingSubTagsId(null)
+                            }}
+                            onClick={(e) => e.stopPropagation()}
+                            className="inline-flex items-center gap-1"
+                          >
+                            <input
+                              autoFocus
+                              value={subTagDraft}
+                              onChange={(e) => setSubTagDraft(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Escape') {
+                                  setEditingSubTagsId(null)
+                                  setSubTagDraft('')
+                                }
+                              }}
+                              placeholder="#тег"
+                              className="w-24 px-1.5 py-0.5 rounded bg-[#0B0E13] border border-[#00FFFF]/40 text-[10px] font-mono text-[#F8FAFC] focus:outline-none"
+                            />
+                            <button
+                              type="submit"
+                              className="px-1.5 py-0.5 rounded bg-[#00FFFF]/15 text-[#00FFFF] text-[10px] font-mono"
+                            >
+                              OK
+                            </button>
+                          </form>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setEditingSubTagsId(sec.id)
+                              setSubTagDraft('')
+                            }}
+                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-mono text-[#64748B] hover:text-[#CBD5E1] hover:bg-white/[0.04] transition-colors"
+                          >
+                            <Tag className="w-2.5 h-2.5 shrink-0" strokeWidth={1.6} />
+                            <span>+ #тег</span>
+                          </button>
+                        ))}
+                    </div>
+                  )}
 
                   {sec.quotaBars.length > 0 && (
                     <SubscriptionQuotaBars

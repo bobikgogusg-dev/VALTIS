@@ -1,18 +1,24 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import {
   AlertTriangle,
+  ArrowLeft,
   Check,
   CheckCircle2,
   Copy,
   Fingerprint,
   Globe,
+  KeyRound,
   Layers,
   Lock,
   Network,
+  Pin,
   Radio,
   RefreshCw,
+  RotateCcw,
+  Save,
   Shield,
   ShieldCheck,
+  Unlock,
   XCircle,
 } from 'lucide-react'
 import {
@@ -20,52 +26,94 @@ import {
   GetLeakPolicy,
   GetProviderState,
   GetShieldSummary,
+  GetTSPUGovernance,
+  ResetSubscriptionTSPU,
   RunLeakCheck,
-  SetAntiTSPUShield,
   UpdateLeakPolicy,
+  UpdateSubscriptionTSPU,
 } from '../../wailsjs/valtis-next/backend/core/coreservice'
-import type { KillSwitchServiceStatus, ShieldSummary } from '../../wailsjs/valtis-next/backend/core/models'
+import type {
+  KillSwitchServiceStatus,
+  ShieldSummary,
+  SubscriptionTSPUConfig,
+  TSPUGovernanceView,
+} from '../../wailsjs/valtis-next/backend/core/models'
 import type { Policy as LeakPolicy, Report as LeakReport } from '../../wailsjs/valtis-next/backend/leaks/models'
 import type { ActiveState as ProviderActiveState } from '../../wailsjs/valtis-next/backend/provider/models'
 import { SegmentControl, TactileButton, ToggleSwitch } from './ui/Controls'
+import { InfoButton } from './ui/InfoButton'
 import { copyWithToast } from '../utils/clipboard'
 
 interface SecurityTabProps {
   killSwitchEnabled: boolean
   onToggleKillSwitch: (next: boolean) => void
+  initialSubId?: string
+  onBack?: () => void
 }
 
-export const SecurityTab: React.FC<SecurityTabProps> = ({ killSwitchEnabled, onToggleKillSwitch }) => {
+export const SecurityTab: React.FC<SecurityTabProps> = ({
+  killSwitchEnabled,
+  onToggleKillSwitch,
+  initialSubId = '',
+  onBack,
+}) => {
   const [ksStatus, setKsStatus] = useState<KillSwitchServiceStatus | null>(null)
   const [leakPol, setLeakPol] = useState<LeakPolicy | null>(null)
   const [leaks, setLeaks] = useState<LeakReport | null>(null)
   const [shield, setShield] = useState<ShieldSummary | null>(null)
+  const [gov, setGov] = useState<TSPUGovernanceView | null>(null)
+  const [selectedSubId, setSelectedSubId] = useState<string>('')
+  const [switchedToAnotherLocked, setSwitchedToAnotherLocked] = useState(false)
+  const [draftTSPU, setDraftTSPU] = useState<SubscriptionTSPUConfig | null>(null)
   const [providerState, setProviderState] = useState<ProviderActiveState | null>(null)
   const [busyCheck, setBusyCheck] = useState(false)
   const [busyShield, setBusyShield] = useState(false)
-  const [pinnedCert, setPinnedCert] = useState(false)
   const [copiedFp, setCopiedFp] = useState(false)
   const [err, setErr] = useState('')
   const [notice, setNotice] = useState('')
 
+  const loadGovernance = useCallback(async (targetSubId: string, markSwitchedFromLocked = false) => {
+    try {
+      const view = await GetTSPUGovernance(targetSubId)
+      setGov(view)
+      setSelectedSubId(view.selectedSubId || '__global__')
+      setDraftTSPU({ ...view.effectiveTspu })
+      setSwitchedToAnotherLocked(markSwitchedFromLocked && Boolean(view.lockedByAdmin))
+    } catch (e: unknown) {
+      setErr(e instanceof Error ? e.message : String(e))
+    }
+  }, [])
+
   const load = useCallback(async () => {
     try {
-      const [ks, lp, ps, sh] = await Promise.all([
+      const [ks, lp, ps, sh, gv] = await Promise.all([
         GetKillSwitchServiceStatus().catch(() => null),
         GetLeakPolicy().catch(() => null),
         GetProviderState().catch(() => null),
         GetShieldSummary().catch(() => null),
+        GetTSPUGovernance(initialSubId || '').catch(() => null),
       ])
       if (ks) setKsStatus(ks)
       if (lp) setLeakPol(lp)
       if (ps) setProviderState(ps)
       if (sh) setShield(sh)
+      if (gv) {
+        setGov(gv)
+        setSelectedSubId(gv.selectedSubId || '__global__')
+        setDraftTSPU({ ...gv.effectiveTspu })
+      }
     } catch {}
-  }, [])
+  }, [initialSubId])
 
   useEffect(() => {
     void load()
   }, [load])
+
+  const handleSelectScope = async (nextSubId: string, fromLockGate = false) => {
+    setErr('')
+    setNotice('')
+    await loadGovernance(nextSubId, fromLockGate)
+  }
 
   const handleRunLeakCheck = async () => {
     setBusyCheck(true)
@@ -80,14 +128,39 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({ killSwitchEnabled, onT
     }
   }
 
-  const updateShield = async (handshake: boolean, anti16kb: boolean, fragMode: string) => {
+  const saveTSPUConfig = async (nextCfg: SubscriptionTSPUConfig) => {
+    const scope = gov?.selectedSubId || selectedSubId || '__global__'
     setBusyShield(true)
     setErr('')
     setNotice('')
     try {
-      const updated = await SetAntiTSPUShield(handshake, anti16kb, fragMode)
-      setShield(updated)
-      setNotice('Параметры защиты ТСПУ/РКН применены (Hot Reload).')
+      const updatedGov = await UpdateSubscriptionTSPU(scope, { ...nextCfg, enabled: true })
+      setGov(updatedGov)
+      setDraftTSPU({ ...updatedGov.effectiveTspu })
+      const sh = await GetShieldSummary().catch(() => null)
+      if (sh) setShield(sh)
+      setNotice(
+        scope === '__global__'
+          ? 'Глобальные параметры защиты ТСПУ 16 КБ применены (Hot Reload).'
+          : `Параметры ТСПУ 16 КБ для подписки «${updatedGov.selectedSubName}» сохранены и применены.`,
+      )
+    } catch (e: unknown) {
+      setErr(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusyShield(false)
+    }
+  }
+
+  const handleResetTSPU = async () => {
+    const scope = gov?.selectedSubId || selectedSubId || '__global__'
+    setBusyShield(true)
+    setErr('')
+    setNotice('')
+    try {
+      const updatedGov = await ResetSubscriptionTSPU(scope)
+      setGov(updatedGov)
+      setDraftTSPU({ ...updatedGov.effectiveTspu })
+      setNotice('Параметры ТСПУ 16 КБ сброшены к настройкам ключа / по умолчанию.')
     } catch (e: unknown) {
       setErr(e instanceof Error ? e.message : String(e))
     } finally {
@@ -111,12 +184,28 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({ killSwitchEnabled, onT
   const ipv6Status = leaks?.ipv6?.status || (leakPol?.blockUntunneledIpv6 ? 'safe' : 'warning')
   const webrtcStatus = leaks?.webrtc?.status || 'warning'
 
+  const activeCfg: SubscriptionTSPUConfig = draftTSPU ||
+    gov?.effectiveTspu || {
+      enabled: true,
+      handshakeShield: shield?.handshakeShield ?? true,
+      anti16kbGuard: shield?.anti16kbGuard ?? true,
+      fragmentMode: shield?.fragmentMode || 'stealth',
+      fragmentLength: '40-90',
+      fragmentDelay: '10-35',
+      packetsMode: 'auto',
+      xhttpPadding: true,
+      utlsFingerprint: shield?.utlsFingerprint || 'chrome',
+    }
+
+  const otherSubscriptions = (gov?.subscriptions || []).filter((s) => s.subId !== gov?.selectedSubId)
+  const allSubsLocked = (gov?.totalSubscriptions || 0) > 0 && (gov?.unlockedSubscriptions || 0) === 0
+
   const renderStatusBadge = (st: string, okText: string, warnText: string, failText: string) => {
     if (st === 'safe') {
       return (
         <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[#10B981]/10 border border-[#10B981]/30 font-mono text-[11px] text-[#34D399] shrink-0">
           <span>{okText}</span>
-          <CheckCircle2 className="w-3.5 h-3.5" strokeWidth={1.6} />
+          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />
         </span>
       )
     }
@@ -124,14 +213,14 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({ killSwitchEnabled, onT
       return (
         <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[#EF4444]/10 border border-[#EF4444]/35 font-mono text-[11px] text-[#FCA5A5] shrink-0">
           <span>{failText}</span>
-          <XCircle className="w-3.5 h-3.5" strokeWidth={1.6} />
+          <XCircle className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />
         </span>
       )
     }
     return (
       <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[#F59E0B]/10 border border-[#F59E0B]/35 font-mono text-[11px] text-[#FBBF24] shrink-0">
         <span>{warnText}</span>
-        <AlertTriangle className="w-3.5 h-3.5" strokeWidth={1.6} />
+        <AlertTriangle className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />
       </span>
     )
   }
@@ -139,22 +228,34 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({ killSwitchEnabled, onT
   return (
     <div className="space-y-6 text-xs">
       {/* Header */}
-      <div className="flex items-center justify-between gap-3 pb-3 border-b border-white/[0.08]">
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/[0.08]">
         <div>
-          <h2 className="text-sm font-semibold text-[#F8FAFC]">Безопасность и обход ТСПУ / РКН</h2>
+          <h2 className="text-sm font-semibold text-[#F8FAFC]">Безопасность и обход ТСПУ 16 КБ / РКН</h2>
           <p className="text-[#94A3B8] mt-0.5">
-            Защита переключения вкл/выкл, маскировка TLS-рукопожатия, обход 16 КБ ТСПУ и контроль утечек.
+            Защита переключения вкл/выкл, маскировка TLS-рукопожатия, обход лимита 16 КБ ТСПУ по каждой подписке и контроль утечек.
           </p>
         </div>
-        <TactileButton
-          variant="accent"
-          size="sm"
-          loading={busyCheck}
-          onClick={() => void handleRunLeakCheck()}
-          icon={<RefreshCw className="w-3.5 h-3.5" strokeWidth={1.6} />}
-        >
-          <span>{busyCheck ? 'Проверка...' : 'Проверить утечки'}</span>
-        </TactileButton>
+        <div className="flex items-center gap-2">
+          {onBack && (
+            <TactileButton
+              variant="secondary"
+              size="sm"
+              onClick={onBack}
+              icon={<ArrowLeft className="w-3.5 h-3.5" strokeWidth={1.6} />}
+            >
+              <span>Назад</span>
+            </TactileButton>
+          )}
+          <TactileButton
+            variant="accent"
+            size="sm"
+            loading={busyCheck}
+            onClick={() => void handleRunLeakCheck()}
+            icon={<RefreshCw className="w-3.5 h-3.5" strokeWidth={1.6} />}
+          >
+            <span>{busyCheck ? 'Проверка...' : 'Проверить утечки'}</span>
+          </TactileButton>
+        </div>
       </div>
 
       {err && (
@@ -169,68 +270,367 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({ killSwitchEnabled, onT
         </div>
       )}
 
-      {/* TSPU / RKN Anti-DPI Section (Handshake + 16 KB Record Split) */}
-      <div className="space-y-2">
-        <h3 className="text-[11px] font-semibold text-[#94A3B8] uppercase tracking-wider">
-          Защита от ТСПУ / РКН (Рукопожатие и 16 КБ)
-        </h3>
-        <div className="vt-panel rounded-xl divide-y divide-white/[0.07]">
-          <div className="px-4 py-3.5 flex items-center justify-between gap-4">
-            <div className="flex items-start gap-3 min-w-0">
-              <Lock className="w-4 h-4 text-valtis-cyan shrink-0 mt-0.5" strokeWidth={1.6} />
-              <div className="min-w-0">
-                <div className="text-[#F8FAFC] font-medium">Защита рукопожатия (uTLS + ClientHello Fragment + TFO Off)</div>
-                <div className="text-[11px] text-[#94A3B8] mt-0.5">
-                  Маскирует отпечаток браузера ({shield?.utlsFingerprint || 'chrome'}), дробит TLS ClientHello и отключает TCP Fast Open против DPI-анализа SNI/JA3.
-                </div>
-              </div>
-            </div>
-            <ToggleSwitch
-              checked={shield?.handshakeShield ?? true}
-              disabled={busyShield}
-              ariaLabel="Защита рукопожатия"
-              onChange={(v) => void updateShield(v, shield?.anti16kbGuard ?? true, shield?.fragmentMode || 'stealth')}
-            />
-          </div>
-
-          <div className="px-4 py-3.5 flex items-center justify-between gap-4">
-            <div className="flex items-start gap-3 min-w-0">
-              <Layers className="w-4 h-4 text-[#34D399] shrink-0 mt-0.5" strokeWidth={1.6} />
-              <div className="min-w-0">
-                <div className="text-[#F8FAFC] font-medium">Защита 16 КБ ТСПУ (TLS Record Fragment + шейпинг)</div>
-                <div className="text-[11px] text-[#94A3B8] mt-0.5">
-                  Дробит стартовые TLS-записи (`record_fragment`) и сглаживает всплеск первых 16-24 КБ потока, чтобы ТСПУ не обрывал и не резал скорость соединения.
-                </div>
-              </div>
-            </div>
-            <ToggleSwitch
-              checked={shield?.anti16kbGuard ?? true}
-              disabled={busyShield}
-              ariaLabel="Защита 16 КБ ТСПУ"
-              onChange={(v) => void updateShield(shield?.handshakeShield ?? true, v, shield?.fragmentMode || 'stealth')}
-            />
-          </div>
-
-          <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <div className="text-[#F8FAFC] font-medium">Режим фрагментации пакетов</div>
-              <div className="text-[11px] text-[#94A3B8]">
-                Stealth (300ms fallback) подходит для большинства провайдеров; Aggressive (150ms) для жестких блокировок.
-              </div>
-            </div>
-            <SegmentControl
-              value={(shield?.fragmentMode || 'stealth') as 'off' | 'stealth' | 'aggressive'}
-              options={[
-                { id: 'off', label: 'Off' },
-                { id: 'stealth', label: 'Stealth' },
-                { id: 'aggressive', label: 'Aggressive' },
-              ]}
-              onChange={(m) =>
-                void updateShield(shield?.handshakeShield ?? true, shield?.anti16kbGuard ?? true, m)
+      {/* TSPU 16 KB / RKN Anti-DPI Section with Per-Subscription Owner Lock Governance */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <h3 className="text-[11px] font-semibold text-[#94A3B8] uppercase tracking-wider">
+              Защита от ТСПУ 16 КБ / РКН (sing-box + Xray)
+            </h3>
+            <InfoButton
+              heading="Как работает защита 16 КБ ТСПУ в VALTIS"
+              body={
+                'ТСПУ часто режет скорость или рвет соединение на первых 16-24 КБ TLS-потока и анализирует ClientHello (SNI/JA3).\n\n' +
+                '• Для sing-box (AnyTLS, Trojan, VLESS TLS): включаются uTLS, дробление TLS ClientHello, дробление TLS-записей и отключение TCP Fast Open.\n' +
+                '• Для Xray-core (XHTTP, REALITY, VALTIS-Aegis): включаются REALITY-безопасное дробление первых пакетов (1-3), интервалы и XHTTP Padding Obfs.\n' +
+                '• Для Hysteria2 / TUIC (QUIC): uTLS автоматически не навязывается, чтобы не ломать QUIC.\n' +
+                '• Владелец подписки может сам задать параметры ТСПУ и при необходимости заблокировать изменение для своего ключа.'
               }
+              side="bottom"
             />
           </div>
+
+          {/* Per-Subscription Scope Switcher */}
+          {gov && (gov.totalSubscriptions > 0 || gov.selectedSubId === '__global__') && (
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-[11px] text-[#64748B]">Профиль ТСПУ:</span>
+              <select
+                aria-label="Выбрать подписку для настройки ТСПУ 16 КБ"
+                value={gov.selectedSubId}
+                onChange={(e) => void handleSelectScope(e.target.value, false)}
+                className="h-7 px-2.5 rounded-lg bg-[#141922] border border-white/[0.10] text-[11px] font-mono text-[#EDEDED] focus:outline-none focus:border-[#00FFFF] max-w-[260px]"
+              >
+                {gov.subscriptions.map((sub) => (
+                  <option key={sub.subId} value={sub.subId}>
+                    {sub.pinned ? '★ ' : ''}
+                    {sub.subName}
+                    {sub.lockedByAdmin ? ' (заблокировано админом)' : ''}
+                  </option>
+                ))}
+                <option value="__global__">Глобально (отдельные ключи)</option>
+              </select>
+            </div>
+          )}
         </div>
+
+        {/* LOCKED BY KEY ADMIN GATE */}
+        {gov?.lockedByAdmin ? (
+          <div className="rounded-xl border border-[#F59E0B]/40 bg-[#141414] p-4 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-lg bg-[#F59E0B]/15 border border-[#F59E0B]/35 flex items-center justify-center shrink-0">
+                <Lock className="w-4.5 h-4.5 text-[#FBBF24]" strokeWidth={1.8} />
+              </div>
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h4 className="text-sm font-semibold text-[#F8FAFC]">
+                    Администратор ключа «{gov.selectedSubName}» заблокировал вам эту возможность
+                  </h4>
+                  <InfoButton
+                    tone="warn"
+                    heading="Почему настройки ТСПУ заблокированы?"
+                    body={
+                      'Владелец этой подписки заранее настроил параметры обхода 16 КБ ТСПУ и фрагментации под свои серверы и заблокировал ручное редактирование через заголовки подписки, чтобы случайная смена настроек не сломала подключение.'
+                    }
+                    side="bottom"
+                  />
+                </div>
+                {switchedToAnotherLocked && (
+                  <p className="text-[11px] font-medium text-[#FBBF24]">
+                    В выбранной подписке «{gov.selectedSubName}» администратор также установил запрет на изменение защиты ТСПУ 16 КБ.
+                  </p>
+                )}
+                {gov.lockReason && (
+                  <p className="text-[11px] text-[#CBD5E1] bg-white/[0.03] border border-white/[0.07] rounded-lg px-2.5 py-1.5">
+                    Комментарий администратора: {gov.lockReason}
+                  </p>
+                )}
+                <p className="text-[11px] text-[#94A3B8]">
+                  Защита ТСПУ 16 КБ для этого ключа продолжает работать автоматически по параметрам владельца:
+                </p>
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5 font-mono text-[10px]">
+                  <span className="px-2 py-0.5 rounded bg-[#10B981]/10 border border-[#10B981]/30 text-[#34D399]">
+                    Рукопожатие: {gov.effectiveTspu.handshakeShield ? 'ВКЛ' : 'ВЫКЛ'}
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-[#10B981]/10 border border-[#10B981]/30 text-[#34D399]">
+                    Защита 16 КБ: {gov.effectiveTspu.anti16kbGuard ? 'ВКЛ' : 'ВЫКЛ'}
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-white/[0.04] border border-white/[0.08] text-[#CBD5E1]">
+                    Режим: {gov.effectiveTspu.fragmentMode} ({gov.effectiveTspu.fragmentLength || '40-90'} / {gov.effectiveTspu.fragmentDelay || '10-35'}мс)
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-white/[0.04] border border-white/[0.08] text-[#CBD5E1]">
+                    Пакеты: {gov.effectiveTspu.packetsMode || 'auto'}
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-white/[0.04] border border-white/[0.08] text-[#CBD5E1]">
+                    XHTTP Padding: {gov.effectiveTspu.xhttpPadding ? 'ВКЛ' : 'ВЫКЛ'}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Multi-subscription explicit choice: go back OR pick another subscription */}
+            {gov.totalSubscriptions > 1 && (
+              <div className="pt-3 border-t border-white/[0.08] space-y-2">
+                <div className="text-[11px] font-semibold text-[#CBD5E1]">
+                  У вас несколько подписок ({gov.totalSubscriptions}). Выберите другую подписку или вернитесь назад:
+                </div>
+                {allSubsLocked && (
+                  <div className="px-3 py-2 rounded-lg bg-[#F59E0B]/10 border border-[#F59E0B]/30 text-[11px] text-[#FBBF24]">
+                    Во всех добавленных подписках администратор заблокировал изменение ТСПУ 16 КБ. Вы можете вернуться назад или настроить глобальный профиль для отдельных ключей.
+                  </div>
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {otherSubscriptions.map((other) => (
+                    <button
+                      key={other.subId}
+                      type="button"
+                      onClick={() => void handleSelectScope(other.subId, true)}
+                      className={`text-left px-3 py-2 rounded-lg border transition-colors flex items-center justify-between gap-2 ${
+                        other.lockedByAdmin
+                          ? 'bg-[#191510] border-[#F59E0B]/25 hover:border-[#F59E0B]/50'
+                          : 'bg-[#0F171A] border-[#00FFFF]/30 hover:border-[#00FFFF]/60'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 text-xs font-medium text-[#F8FAFC] truncate">
+                          {other.pinned && <Pin className="w-3 h-3 text-[#00FFFF] shrink-0" strokeWidth={1.7} />}
+                          <span className="truncate">{other.subName}</span>
+                        </div>
+                        {other.tags && other.tags.length > 0 && (
+                          <div className="flex flex-wrap gap-1 mt-1">
+                            {other.tags.slice(0, 4).map((tg) => (
+                              <span key={tg} className="text-[9px] font-mono text-[#64748B]">
+                                #{tg}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                      {other.lockedByAdmin ? (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#F59E0B]/15 text-[#FBBF24] text-[10px] font-mono shrink-0">
+                          <Lock className="w-3 h-3 shrink-0" strokeWidth={1.7} />
+                          <span>Тоже запрет</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#10B981]/15 text-[#34D399] text-[10px] font-mono shrink-0">
+                          <Unlock className="w-3 h-3 shrink-0" strokeWidth={1.7} />
+                          <span>Настроить</span>
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              {onBack && (
+                <TactileButton
+                  variant="secondary"
+                  size="sm"
+                  onClick={onBack}
+                  icon={<ArrowLeft className="w-3.5 h-3.5" strokeWidth={1.7} />}
+                >
+                  <span>Назад к серверам</span>
+                </TactileButton>
+              )}
+              <TactileButton
+                variant="secondary"
+                size="sm"
+                onClick={() => void handleSelectScope('__global__', false)}
+                icon={<KeyRound className="w-3.5 h-3.5" strokeWidth={1.6} />}
+              >
+                <span>Настроить для отдельных ключей</span>
+              </TactileButton>
+            </div>
+          </div>
+        ) : (
+          /* UNLOCKED EDITABLE PER-SUBSCRIPTION OR GLOBAL TSPU 16 KB CONTROLS */
+          <div className="vt-panel rounded-xl divide-y divide-white/[0.07]">
+            <div className="px-4 py-2.5 bg-white/[0.02] flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-[11px] text-[#CBD5E1]">
+                <Unlock className="w-3.5 h-3.5 text-[#34D399] shrink-0" strokeWidth={1.7} />
+                <span>
+                  Настройка для:{' '}
+                  <strong className="text-[#F8FAFC]">{gov?.selectedSubName || 'Глобально (отдельные ключи)'}</strong>
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={busyShield}
+                onClick={() => void handleResetTSPU()}
+                className="inline-flex items-center gap-1 text-[11px] text-[#94A3B8] hover:text-[#F8FAFC] disabled:opacity-40"
+              >
+                <RotateCcw className="w-3 h-3 shrink-0" strokeWidth={1.7} />
+                <span>Сбросить</span>
+              </button>
+            </div>
+
+            <div className="px-4 py-3.5 flex items-center justify-between gap-4">
+              <div className="flex items-start gap-3 min-w-0">
+                <Lock className="w-4 h-4 text-valtis-cyan shrink-0 mt-0.5" strokeWidth={1.6} />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[#F8FAFC] font-medium">Защита рукопожатия (uTLS + ClientHello Fragment + TFO Off)</span>
+                    <InfoButton
+                      heading="Защита TLS-рукопожатия"
+                      body="Подменяет TLS-отпечаток на отпечаток браузера, дробит первый ClientHello-пакет и отключает TCP Fast Open, чтобы DPI не определял SNI и сигнатуру прокси."
+                      side="top"
+                    />
+                  </div>
+                  <div className="text-[11px] text-[#94A3B8] mt-0.5">
+                    Маскирует отпечаток браузера ({activeCfg.utlsFingerprint || 'chrome'}), дробит TLS ClientHello и отключает TCP Fast Open против DPI-анализа SNI/JA3.
+                  </div>
+                </div>
+              </div>
+              <ToggleSwitch
+                checked={activeCfg.handshakeShield}
+                disabled={busyShield}
+                ariaLabel="Защита рукопожатия"
+                onChange={(v) => {
+                  const next = { ...activeCfg, handshakeShield: v }
+                  setDraftTSPU(next)
+                  void saveTSPUConfig(next)
+                }}
+              />
+            </div>
+
+            <div className="px-4 py-3.5 flex items-center justify-between gap-4">
+              <div className="flex items-start gap-3 min-w-0">
+                <Layers className="w-4 h-4 text-[#34D399] shrink-0 mt-0.5" strokeWidth={1.6} />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[#F8FAFC] font-medium">Защита 16 КБ ТСПУ (Record Split + Xray 1-3 + XHTTP Padding)</span>
+                    <InfoButton
+                      heading="Обход блокировки и троттлинга на 16 КБ ТСПУ"
+                      body="ТСПУ анализирует стартовый всплеск 16-24 КБ после рукопожатия. В sing-box включается дробление TLS-записей, а в Xray-core (XHTTP/REALITY) добавляется безопасная нарезка пакетов 1-3 и обфускация XHTTP Padding."
+                      side="top"
+                    />
+                  </div>
+                  <div className="text-[11px] text-[#94A3B8] mt-0.5">
+                    Дробит стартовые TLS-записи и первые пакеты потока, сглаживает всплеск первых 16-24 КБ в обоих ядрах (sing-box и Xray-core).
+                  </div>
+                </div>
+              </div>
+              <ToggleSwitch
+                checked={activeCfg.anti16kbGuard}
+                disabled={busyShield}
+                ariaLabel="Защита 16 КБ ТСПУ"
+                onChange={(v) => {
+                  const next = { ...activeCfg, anti16kbGuard: v }
+                  setDraftTSPU(next)
+                  void saveTSPUConfig(next)
+                }}
+              />
+            </div>
+
+            <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-[#F8FAFC] font-medium">Режим фрагментации пакетов</div>
+                <div className="text-[11px] text-[#94A3B8]">
+                  Stealth (40-90 байт, 10-35мс) подходит большинству провайдеров; Aggressive (10-30 байт, 5-20мс) для жесткого ТСПУ.
+                </div>
+              </div>
+              <SegmentControl
+                value={(activeCfg.fragmentMode || 'stealth') as 'off' | 'stealth' | 'aggressive'}
+                options={[
+                  { id: 'off', label: 'Off' },
+                  { id: 'stealth', label: 'Stealth' },
+                  { id: 'aggressive', label: 'Aggressive' },
+                ]}
+                onChange={(m) => {
+                  const next: SubscriptionTSPUConfig = {
+                    ...activeCfg,
+                    fragmentMode: m,
+                    fragmentLength: m === 'aggressive' ? '10-30' : '40-90',
+                    fragmentDelay: m === 'aggressive' ? '5-20' : '10-35',
+                  }
+                  setDraftTSPU(next)
+                  void saveTSPUConfig(next)
+                }}
+              />
+            </div>
+
+            {/* Fine-grained 16 KB Fragmentation & XHTTP Padding parameters */}
+            <div className="px-4 py-3.5 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                <label className="space-y-1">
+                  <span className="text-[10px] font-mono text-[#94A3B8] block">Длина фрагмента (байт)</span>
+                  <input
+                    type="text"
+                    value={activeCfg.fragmentLength || ''}
+                    placeholder="40-90"
+                    onChange={(e) => setDraftTSPU({ ...activeCfg, fragmentLength: e.target.value })}
+                    className="vt-input w-full px-2.5 py-1.5 text-xs font-mono"
+                  />
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-[10px] font-mono text-[#94A3B8] block">Интервал (мс)</span>
+                  <input
+                    type="text"
+                    value={activeCfg.fragmentDelay || ''}
+                    placeholder="10-35"
+                    onChange={(e) => setDraftTSPU({ ...activeCfg, fragmentDelay: e.target.value })}
+                    className="vt-input w-full px-2.5 py-1.5 text-xs font-mono"
+                  />
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-[10px] font-mono text-[#94A3B8] block">Режим пакетов Xray</span>
+                  <select
+                    value={activeCfg.packetsMode || 'auto'}
+                    onChange={(e) => setDraftTSPU({ ...activeCfg, packetsMode: e.target.value })}
+                    className="vt-input w-full px-2 py-1.5 text-xs font-mono bg-[#0B0E13]"
+                  >
+                    <option value="auto">Авто (1-3 REALITY / tlshello TLS)</option>
+                    <option value="1-3">1-3 (REALITY-safe TCP split)</option>
+                    <option value="tlshello">tlshello (только TLS)</option>
+                  </select>
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-[10px] font-mono text-[#94A3B8] block">uTLS отпечаток</span>
+                  <select
+                    value={activeCfg.utlsFingerprint || 'chrome'}
+                    onChange={(e) => setDraftTSPU({ ...activeCfg, utlsFingerprint: e.target.value })}
+                    className="vt-input w-full px-2 py-1.5 text-xs font-mono bg-[#0B0E13]"
+                  >
+                    <option value="chrome">Chrome</option>
+                    <option value="firefox">Firefox</option>
+                    <option value="safari">Safari</option>
+                    <option value="randomized">Randomized</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <div className="flex items-center gap-2.5">
+                  <ToggleSwitch
+                    checked={activeCfg.xhttpPadding}
+                    disabled={busyShield}
+                    ariaLabel="XHTTP 16KB Padding"
+                    onChange={(v) => {
+                      const next = { ...activeCfg, xhttpPadding: v }
+                      setDraftTSPU(next)
+                      void saveTSPUConfig(next)
+                    }}
+                  />
+                  <span className="text-[11px] text-[#CBD5E1]">XHTTP 16KB Padding Obfs (для XHTTP/SplitHTTP)</span>
+                </div>
+
+                <TactileButton
+                  variant="accent"
+                  size="sm"
+                  loading={busyShield}
+                  onClick={() => void saveTSPUConfig(activeCfg)}
+                  icon={<Save className="w-3.5 h-3.5" strokeWidth={1.6} />}
+                >
+                  <span>Применить 16 КБ</span>
+                </TactileButton>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* ON/OFF Transition Guard & Kill Switch */}
@@ -245,11 +645,11 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({ killSwitchEnabled, onT
               <div className="min-w-0">
                 <div className="text-[#F8FAFC] font-medium">ON/OFF Transition Guard (Fail-Safe откат)</div>
                 <div className="text-[11px] text-[#94A3B8] mt-0.5">
-                  При сбое запуска, переключении сервера или закрытии приложения WinINET и WFP-фильтры откатываются атомарно, без зависшего прокси и утечек.
+                  При сбое запуска, переключении сервера или закрытии приложения системный прокси и WFP-фильтры откатываются атомарно, без зависшего прокси и утечек.
                 </div>
               </div>
             </div>
-            {renderStatusBadge('safe', 'Активен', 'warning', 'error')}
+            {renderStatusBadge(shield?.transitionGuard === false ? 'warning' : 'safe', 'Активен', 'warning', 'error')}
           </div>
 
           <div className="px-4 py-3.5 flex items-center justify-between gap-4">
@@ -330,53 +730,53 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({ killSwitchEnabled, onT
             </div>
           </div>
         ) : (
-        <div className="vt-panel rounded-xl divide-y divide-white/[0.07]">
-          <div className="px-4 py-3 flex items-center justify-between gap-4">
-            <div className="flex items-start gap-3 min-w-0">
-              <Globe className="w-4 h-4 text-[#94A3B8] shrink-0 mt-0.5" strokeWidth={1.6} />
-              <div className="min-w-0">
-                <div className="text-[#F8FAFC] font-medium">DNS</div>
-                <div className="text-[11px] font-mono text-[#94A3B8] mt-0.5 break-words">
-                  {leaks?.dns?.detail || 'DoH активен · запросы направляются через защищенный резолвер'}
+          <div className="vt-panel rounded-xl divide-y divide-white/[0.07]">
+            <div className="px-4 py-3 flex items-center justify-between gap-4">
+              <div className="flex items-start gap-3 min-w-0">
+                <Globe className="w-4 h-4 text-[#94A3B8] shrink-0 mt-0.5" strokeWidth={1.6} />
+                <div className="min-w-0">
+                  <div className="text-[#F8FAFC] font-medium">DNS</div>
+                  <div className="text-[11px] font-mono text-[#94A3B8] mt-0.5 break-words">
+                    {leaks?.dns?.detail || 'DoH активен · запросы направляются через защищенный резолвер'}
+                  </div>
                 </div>
               </div>
+              {renderStatusBadge(dnsStatus, 'DoH · OK', 'warning', 'blocked')}
             </div>
-            {renderStatusBadge(dnsStatus, 'DoH · OK', 'warning', 'blocked')}
-          </div>
 
-          <div className="px-4 py-3 flex items-center justify-between gap-4">
-            <div className="flex items-start gap-3 min-w-0">
-              <Network className="w-4 h-4 text-[#94A3B8] shrink-0 mt-0.5" strokeWidth={1.6} />
-              <div className="min-w-0">
-                <div className="text-[#F8FAFC] font-medium">IPv6</div>
-                <div className="text-[11px] font-mono text-[#94A3B8] mt-0.5 break-words">
-                  {leaks?.ipv6?.detail || 'Нетуннелируемый IPv6 заблокирован политикой'}
+            <div className="px-4 py-3 flex items-center justify-between gap-4">
+              <div className="flex items-start gap-3 min-w-0">
+                <Network className="w-4 h-4 text-[#94A3B8] shrink-0 mt-0.5" strokeWidth={1.6} />
+                <div className="min-w-0">
+                  <div className="text-[#F8FAFC] font-medium">IPv6</div>
+                  <div className="text-[11px] font-mono text-[#94A3B8] mt-0.5 break-words">
+                    {leaks?.ipv6?.detail || 'Нетуннелируемый IPv6 заблокирован политикой'}
+                  </div>
                 </div>
               </div>
+              {renderStatusBadge(ipv6Status, 'blocked · OK', 'warning', 'leak')}
             </div>
-            {renderStatusBadge(ipv6Status, 'blocked · OK', 'warning', 'leak')}
-          </div>
 
-          <div className="px-4 py-3 flex items-center justify-between gap-4">
-            <div className="flex items-start gap-3 min-w-0">
-              <Radio className="w-4 h-4 text-[#94A3B8] shrink-0 mt-0.5" strokeWidth={1.6} />
-              <div className="min-w-0">
-                <div className="text-[#F8FAFC] font-medium">WebRTC</div>
-                <div className="text-[11px] font-mono text-[#94A3B8] mt-0.5 break-words">
-                  {leaks?.webrtc?.detail || 'Рекомендуется отключить Non-Proxied UDP в настройках браузера'}
+            <div className="px-4 py-3 flex items-center justify-between gap-4">
+              <div className="flex items-start gap-3 min-w-0">
+                <Radio className="w-4 h-4 text-[#94A3B8] shrink-0 mt-0.5" strokeWidth={1.6} />
+                <div className="min-w-0">
+                  <div className="text-[#F8FAFC] font-medium">WebRTC</div>
+                  <div className="text-[11px] font-mono text-[#94A3B8] mt-0.5 break-words">
+                    {leaks?.webrtc?.detail || 'Рекомендуется отключить Non-Proxied UDP в настройках браузера'}
+                  </div>
+                  {leaks?.webrtc?.guidance && (
+                    <div className="text-[11px] text-[#64748B] mt-1">{leaks.webrtc.guidance}</div>
+                  )}
                 </div>
-                {leaks?.webrtc?.guidance && (
-                  <div className="text-[11px] text-[#64748B] mt-1">{leaks.webrtc.guidance}</div>
-                )}
               </div>
+              {renderStatusBadge(webrtcStatus, 'OK', 'warning', 'leak')}
             </div>
-            {renderStatusBadge(webrtcStatus, 'OK', 'warning', 'leak')}
           </div>
-        </div>
         )}
       </div>
 
-      {/* Certificate / Ed25519 Fingerprint Pinning */}
+      {/* Certificate / Ed25519 Fingerprint */}
       <div className="space-y-2">
         <h3 className="text-[11px] font-semibold text-[#94A3B8] uppercase tracking-wider">Сертификат и подпись</h3>
         <div className="vt-panel rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
@@ -401,13 +801,6 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({ killSwitchEnabled, onT
               }
             >
               <span>{copiedFp ? 'Скопировано' : 'Копировать'}</span>
-            </TactileButton>
-            <TactileButton
-              variant={pinnedCert ? 'accent' : 'secondary'}
-              size="sm"
-              onClick={() => setPinnedCert((v) => !v)}
-            >
-              <span>{pinnedCert ? 'Закреплено' : 'Закрепить'}</span>
             </TactileButton>
           </div>
         </div>

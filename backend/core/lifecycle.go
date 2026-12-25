@@ -219,7 +219,7 @@ func (e *SingBoxEngine) Start(cfg RuntimeConfig) error {
 	// launch bundled Xray-core on a local loopback SOCKS5 port and chain into sing-box for TUN, routing & live stats.
 	var launchedXray *XraySidecar
 	if RequiresXrayCore(cfg.Profile) {
-		sc, xerr := StartXraySidecar(cfg.Profile)
+		sc, xerr := StartXraySidecarWithTuning(cfg.Profile, cfg.PacketTuning)
 		if xerr != nil {
 			_, _ = e.stateSvc.Transition(state.EventConnectError, xerr.Error())
 			e.metrics.State = state.StateIdle

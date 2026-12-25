@@ -130,15 +130,29 @@ func (s *CoreService) RefreshServerPoolHealth() []pool.Node {
 func (s *CoreService) syncPoolNodes() {
 	s.mu.RLock()
 	profs := append([]Profile(nil), s.profiles...)
+	lockedSubs := make(map[string]bool, len(s.subscriptions))
+	for _, sub := range s.subscriptions {
+		if sub.HideServerIP {
+			lockedSubs[sub.ID] = true
+		}
+	}
 	s.mu.RUnlock()
 
 	nodes := make([]pool.Node, 0, len(profs))
 	for _, p := range profs {
+		name := p.Name
+		rawURI := p.RawURI
+		addr := fmt.Sprintf("%s:%d", p.Address, p.Port)
+		if p.SubID != "" && lockedSubs[p.SubID] {
+			name = scrubLockedProfileName(name, p.Address)
+			rawURI = ""
+			addr = "IP скрыт владельцем"
+		}
 		nodes = append(nodes, pool.Node{
 			ID:        p.ID,
-			Name:      p.Name,
-			URI:       p.RawURI,
-			Address:   fmt.Sprintf("%s:%d", p.Address, p.Port),
+			Name:      name,
+			URI:       rawURI,
+			Address:   addr,
 			Region:    p.Country,
 			LatencyMs: float64(p.LatencyMs),
 		})

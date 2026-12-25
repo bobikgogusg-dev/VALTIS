@@ -257,11 +257,15 @@ func (s *CoreService) SetProfileStyle(profileID string, style CardStyle) ([]Prof
 }
 
 // ExportProfileStyledURI returns the profile's shareable VPN URI with embedded `v_*` visual style params.
+// Refuses export when the profile belongs to a subscription with owner-enforced IP hiding (`hide-server-ip`).
 func (s *CoreService) ExportProfileStyledURI(profileID string) (string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, p := range s.profiles {
 		if p.ID == profileID {
+			if p.SubID != "" && s.isSubIPLockedLocked(p.SubID) {
+				return "", errors.New("экспорт сырого ключа и IP запрещен владельцем подписки")
+			}
 			if p.RawURI == "" {
 				return "", errors.New("core: profile has no raw URI")
 			}

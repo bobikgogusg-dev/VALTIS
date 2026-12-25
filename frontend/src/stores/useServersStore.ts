@@ -22,6 +22,8 @@ import {
   SetAllSubscriptionsCollapsed,
   SetProfileIcon,
   SetProfileStyle,
+  SetSubscriptionOrder,
+  SetSubscriptionTags,
   StartFullProbe,
   StartQuickPingWithMode,
   ToggleSubscriptionCollapse,
@@ -146,6 +148,8 @@ interface ServersStore {
   toggleSubPin: (subId: string) => Promise<void>
   toggleSubCollapse: (subId: string) => Promise<void>
   setAllSubsCollapsed: (collapsed: boolean) => Promise<void>
+  setSubscriptionOrder: (orderedSubIds: string[]) => Promise<void>
+  setSubscriptionTags: (subId: string, tags: string[]) => Promise<void>
   startQuickPingAll: (force?: boolean) => Promise<void>
   startQuickPingWithMode: (mode: string, force?: boolean) => Promise<void>
   setQuickPingModeAndRun: (mode: string) => Promise<void>
@@ -292,7 +296,13 @@ export const useServersStore = create<ServersStore>((set, get) => ({
                     timestamp: qr.timestamp || '',
                     timestampUnixMs: Date.now(),
                   } as ProbeResult)
-            } else if (!isProtoURLTest && prev && prev.protocolTested) {
+            } else if (
+              !isProtoURLTest &&
+              qr.quickMode !== 'tcp_only' &&
+              qr.quickMode !== 'protocol_handshake' &&
+              prev &&
+              prev.protocolTested
+            ) {
               nextRes = {
                 ...prev,
                 target: qr.target || prev.target,
@@ -721,6 +731,28 @@ export const useServersStore = create<ServersStore>((set, get) => ({
       set({
         subscriptions: Array.isArray(subs) ? subs : get().subscriptions,
         manualCollapsed: collapsed,
+      })
+    } catch (e: unknown) {
+      set({ error: e instanceof Error ? e.message : String(e) })
+    }
+  },
+
+  setSubscriptionOrder: async (orderedSubIds: string[]) => {
+    try {
+      const subs = await SetSubscriptionOrder(orderedSubIds)
+      set({
+        subscriptions: Array.isArray(subs) ? subs : get().subscriptions,
+      })
+    } catch (e: unknown) {
+      set({ error: e instanceof Error ? e.message : String(e) })
+    }
+  },
+
+  setSubscriptionTags: async (subId: string, tags: string[]) => {
+    try {
+      const subs = await SetSubscriptionTags(subId, tags)
+      set({
+        subscriptions: Array.isArray(subs) ? subs : get().subscriptions,
       })
     } catch (e: unknown) {
       set({ error: e instanceof Error ? e.message : String(e) })

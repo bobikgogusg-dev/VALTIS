@@ -601,8 +601,10 @@ func (o *Orchestrator) RecordQuickResult(qr QuickResult) ProbeResult {
 		History:          append([]GraphPoint(nil), tr.graph...),
 	}
 
-	// Preserve prior Full probe protocol layers/health ONLY for bare TCP pings; real URLTest updates protocol truth directly.
-	if !isProtoURLTest && tr.lastResult != nil && tr.lastResult.ProtocolTested {
+	// Preserve prior Full probe protocol layers/health ONLY for bare background TCP pings when the user
+	// has NOT explicitly selected tcp_only / protocol_handshake quick mode.
+	explicitLightMode := qr.QuickMode == string(QuickModeTCPOnly) || qr.QuickMode == string(QuickModeProtoHandshake)
+	if !isProtoURLTest && !explicitLightMode && tr.lastResult != nil && tr.lastResult.ProtocolTested {
 		prev := cloneProbeResult(*tr.lastResult)
 		prev.QuickStatus = qr.Status
 		prev.FromCache = qr.FromCache

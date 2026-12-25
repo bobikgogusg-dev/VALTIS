@@ -3,8 +3,42 @@ package packet
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 )
+
+func parsePositiveRangeBounds(s string, maxAllowed int) bool {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return false
+	}
+	parts := strings.Split(s, "-")
+	if len(parts) == 1 {
+		v, err := strconv.Atoi(parts[0])
+		return err == nil && v >= 1 && v <= maxAllowed
+	}
+	if len(parts) == 2 {
+		lo, err1 := strconv.Atoi(parts[0])
+		hi, err2 := strconv.Atoi(parts[1])
+		return err1 == nil && err2 == nil && lo >= 1 && lo <= hi && hi <= maxAllowed
+	}
+	return false
+}
+
+// ValidateFragRange checks a positive integer or "min-max" byte length range (1..1024).
+func ValidateFragRange(s string) bool {
+	return parsePositiveRangeBounds(s, 1024)
+}
+
+// ValidateFragLengthRange checks a safe TLS/TCP fragment byte length range (1..1024 bytes, min <= max).
+func ValidateFragLengthRange(s string) bool {
+	return parsePositiveRangeBounds(s, 1024)
+}
+
+// ValidateFragDelayRange checks a safe TLS/TCP fragment delay range (1..500 ms, min <= max).
+func ValidateFragDelayRange(s string) bool {
+	return parsePositiveRangeBounds(s, 500)
+}
 
 const (
 	MinMTU     = 576
@@ -18,6 +52,7 @@ const (
 var (
 	ValidMSSModes      = []string{"auto", "fixed", "off"}
 	ValidFragmentModes = []string{"off", "stealth", "aggressive"}
+	ValidPacketsModes  = []string{"auto", "1-3", "tlshello"}
 	ValidUTLSProfiles  = []string{"chrome", "firefox", "safari", "randomized"}
 )
 
@@ -27,14 +62,18 @@ type TuningConfig struct {
 	MTU              int      `json:"mtu"`
 	TCPMSSClamping   string   `json:"tcpMssClamping"` // "auto" | "fixed" | "off"
 	TCPMSSValue      int      `json:"tcpMssValue"`
-	Fragmentation    string   `json:"fragmentation"` // "off" | "stealth" | "aggressive"
-	PaddingBudget    float64  `json:"paddingBudget"` // 0.00..0.15 safe, >0.20 triggers danger warning
+	Fragmentation    string   `json:"fragmentation"`            // "off" | "stealth" | "aggressive"
+	FragmentLength   string   `json:"fragmentLength,omitempty"` // e.g. "40-90" or "10-30"
+	FragmentDelay    string   `json:"fragmentDelay,omitempty"`  // e.g. "10-35" ms
+	PacketsMode      string   `json:"packetsMode,omitempty"`    // "auto" | "1-3" | "tlshello"
+	XHTTPPadding     bool     `json:"xhttpPadding"`             // Xray XHTTP xPaddingBytes/xPaddingObfsMode anti-16KB burst guard
+	PaddingBudget    float64  `json:"paddingBudget"`            // 0.00..0.15 safe, >0.20 triggers danger warning
 	JitterBudgetMs   int      `json:"jitterBudgetMs"`
 	KeepAliveMinSec  int      `json:"keepAliveMinSec"`
 	KeepAliveMaxSec  int      `json:"keepAliveMaxSec"`
 	UTLSFingerprint  string   `json:"utlsFingerprint"` // "chrome" | "firefox" | "safari" | "randomized"
 	HandshakeShield  bool     `json:"handshakeShield"` // uTLS + ClientHello fragmentation + TFO off against TSPU/RKN
-	Anti16KBGuard    bool     `json:"anti16kbGuard"`   // TLS record fragmentation + first-16KB pacing against TSPU 16KB throttling
+	Anti16KBGuard    bool     `json:"anti16kbGuard"`   // TLS record fragmentation + Xray 1-3 split + first-16KB pacing against TSPU 16KB throttling
 	SNIPool          []string `json:"sniPool"`
 	ProviderSNIPool  []string `json:"providerSniPool,omitempty"`
 	UserSNIPool      []string `json:"userSniPool,omitempty"`
@@ -61,6 +100,10 @@ func DefaultTuningConfig() TuningConfig {
 		TCPMSSClamping:  "auto",
 		TCPMSSValue:     1360,
 		Fragmentation:   "stealth",
+		FragmentLength:  "40-90",
+		FragmentDelay:   "10-35",
+		PacketsMode:     "auto",
+		XHTTPPadding:    true,
 		PaddingBudget:   0.12,
 		JitterBudgetMs:  15,
 		KeepAliveMinSec: 22,
@@ -108,6 +151,26 @@ func (c *TuningConfig) Normalize() {
 	c.Fragmentation = strings.ToLower(strings.TrimSpace(c.Fragmentation))
 	if !slices.Contains(ValidFragmentModes, c.Fragmentation) {
 		c.Fragmentation = "stealth"
+	}
+	c.FragmentLength = strings.TrimSpace(c.FragmentLength)
+	if !ValidateFragLengthRange(c.FragmentLength) {
+		if c.Fragmentation == "aggressive" {
+			c.FragmentLength = "10-30"
+		} else {
+			c.FragmentLength = "40-90"
+		}
+	}
+	c.FragmentDelay = strings.TrimSpace(c.FragmentDelay)
+	if !ValidateFragDelayRange(c.FragmentDelay) {
+		if c.Fragmentation == "aggressive" {
+			c.FragmentDelay = "5-20"
+		} else {
+			c.FragmentDelay = "10-35"
+		}
+	}
+	c.PacketsMode = strings.ToLower(strings.TrimSpace(c.PacketsMode))
+	if !slices.Contains(ValidPacketsModes, c.PacketsMode) {
+		c.PacketsMode = "auto"
 	}
 	if c.PaddingBudget < 0 {
 		c.PaddingBudget = 0
@@ -177,6 +240,16 @@ func Resolve(providerBase *TuningConfig, userOverride TuningConfig, cons Constra
 	}
 	if isLocked("fragmentation") {
 		eff.Fragmentation = base.Fragmentation
+		eff.FragmentLength = base.FragmentLength
+		eff.FragmentDelay = base.FragmentDelay
+		eff.PacketsMode = base.PacketsMode
+	}
+	if isLocked("handshake_shield") {
+		eff.HandshakeShield = base.HandshakeShield
+	}
+	if isLocked("anti_16kb_guard") {
+		eff.Anti16KBGuard = base.Anti16KBGuard
+		eff.XHTTPPadding = base.XHTTPPadding
 	}
 	if isLocked("padding_budget") {
 		eff.PaddingBudget = base.PaddingBudget
@@ -282,26 +355,30 @@ func (c TuningConfig) ApplyToOutbound(src map[string]any) map[string]any {
 		}
 		if tlsMap, ok := out["tls"].(map[string]any); ok {
 			if enabled, _ := tlsMap["enabled"].(bool); enabled {
-				tlsMap["utls"] = map[string]any{
-					"enabled":     true,
-					"fingerprint": c.UTLSFingerprint,
-				}
-				_, hasReality := tlsMap["reality"].(map[string]any)
-				if len(c.ALPN) > 0 && !isQUIC && !hasReality {
-					tlsMap["alpn"] = append([]string(nil), c.ALPN...)
-				}
-				// Apply real sing-box TLS ClientHello & Record fragmentation against TSPU handshake + 16KB inspection
-				if !isQUIC && (c.Fragmentation != "off" || c.HandshakeShield || c.Anti16KBGuard) {
-					if c.Fragmentation != "off" || c.HandshakeShield {
-						tlsMap["fragment"] = true
-						if c.Fragmentation == "aggressive" {
-							tlsMap["fragment_fallback_delay"] = "150ms"
-						} else {
-							tlsMap["fragment_fallback_delay"] = "300ms"
-						}
+				// CRITICAL: Hysteria2 / TUIC use sing-quic which rejects uTLS with "unsupported usage for uTLS".
+				// Only inject uTLS + TLS fragment/record_fragment on non-QUIC TCP/TLS transports.
+				if !isQUIC {
+					tlsMap["utls"] = map[string]any{
+						"enabled":     true,
+						"fingerprint": c.UTLSFingerprint,
 					}
-					if c.Anti16KBGuard || c.Fragmentation == "aggressive" {
-						tlsMap["record_fragment"] = true
+					_, hasReality := tlsMap["reality"].(map[string]any)
+					if len(c.ALPN) > 0 && !hasReality {
+						tlsMap["alpn"] = append([]string(nil), c.ALPN...)
+					}
+					// Apply real sing-box TLS ClientHello & Record fragmentation against TSPU handshake + 16KB inspection
+					if c.Fragmentation != "off" || c.HandshakeShield || c.Anti16KBGuard {
+						if c.Fragmentation != "off" || c.HandshakeShield {
+							tlsMap["fragment"] = true
+							if c.Fragmentation == "aggressive" {
+								tlsMap["fragment_fallback_delay"] = "150ms"
+							} else {
+								tlsMap["fragment_fallback_delay"] = "300ms"
+							}
+						}
+						if c.Anti16KBGuard || c.Fragmentation == "aggressive" {
+							tlsMap["record_fragment"] = true
+						}
 					}
 				}
 			}

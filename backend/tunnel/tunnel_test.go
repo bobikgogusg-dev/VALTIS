@@ -3,6 +3,7 @@ package tunnel
 import (
 	"errors"
 	"net"
+	"reflect"
 	"testing"
 )
 
@@ -280,9 +281,6 @@ func TestConflictDetectionPortTUNProviderAndPerProfileMode(t *testing.T) {
 
 	// 7. Additional branch coverage: read-only OS probes, TProxy/Mixed-no-TUN KillSwitchSupport, error formatting
 	_ = DetectActiveExternalTUNAdapters()
-	if _, err := (windowsWinInetStore{}).Read(); err != nil {
-		t.Logf("read-only WinINET registry check note: %v", err)
-	}
 	if (TunnelConfig{Mode: ModeTProxy}).KillSwitchSupport() != KillSwitchPartial {
 		t.Fatal("expected partial kill switch for TProxy")
 	}
@@ -376,7 +374,7 @@ func TestSystemProxyPreservesPACAndAutoDetectAndFailsOnReadError(t *testing.T) {
 	if err := mgr.Restore(); err != nil {
 		t.Fatalf("Restore failed: %v", err)
 	}
-	if st.snap != orig {
+	if !reflect.DeepEqual(st.snap, orig) {
 		t.Fatalf("PAC / AutoDetect not restored identically:\ngot:  %+v\nwant: %+v", st.snap, orig)
 	}
 

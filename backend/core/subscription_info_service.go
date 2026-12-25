@@ -229,15 +229,27 @@ func (s *CoreService) buildKeyAndLocationSummary(now time.Time) KeyAndLocationSu
 		})
 	}
 
+	// Redact deleted archive entries when any subscription enforces owner IP hiding (fail-closed)
+	anyLockedIP := len(lockedSubIP) > 0
+	safeDeleted := make([]custom.DeletedLocation, len(deleted))
+	for i, d := range deleted {
+		if anyLockedIP {
+			d.Name = scrubLockedProfileName(d.Name, d.Address)
+			d.Address = "IP скрыт владельцем"
+			d.RawURI = ""
+		}
+		safeDeleted[i] = d
+	}
+
 	return KeyAndLocationSummary{
 		Keys:             keys,
 		TotalLocations:   len(profs),
 		AliveLocations:   alive,
 		DeadLocations:    dead,
 		UnknownLocations: unknown,
-		DeletedLocations: len(deleted),
+		DeletedLocations: len(safeDeleted),
 		Locations:        rows,
-		DeletedArchive:   deleted,
+		DeletedArchive:   safeDeleted,
 		HWID:             hwidStr,
 		DeviceLabel:      devLabel,
 	}

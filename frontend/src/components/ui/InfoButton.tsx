@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 import { Tooltip } from './Tooltip'
 
@@ -20,23 +21,69 @@ export const InfoButton: React.FC<InfoButtonProps> = ({
   size = 'xs',
 }) => {
   const [open, setOpen] = useState(false)
-  const wrapRef = useRef<HTMLDivElement | null>(null)
+  const [pos, setPos] = useState<{ top: number; left: number; maxWidth: number }>({
+    top: 0,
+    left: 0,
+    maxWidth: 288,
+  })
+  const btnRef = useRef<HTMLButtonElement | null>(null)
+  const dialogRef = useRef<HTMLDivElement | null>(null)
+
+  const recalcPosition = () => {
+    const btn = btnRef.current
+    if (!btn) return
+    const rect = btn.getBoundingClientRect()
+    const vw = window.innerWidth
+    const vh = window.innerHeight
+    const margin = 12
+    const popW = Math.min(288, Math.max(200, vw - margin * 2))
+    const estH = dialogRef.current?.offsetHeight || 160
+
+    // Prefer right-aligned to the icon, flip cleanly if near left/right edge
+    let left = rect.right - popW
+    if (left < margin) {
+      left = rect.left
+    }
+    if (left + popW > vw - margin) {
+      left = Math.max(margin, vw - margin - popW)
+    }
+
+    let top = rect.bottom + 6
+    if (top + estH > vh - margin && rect.top - estH - 6 >= margin) {
+      top = rect.top - estH - 6
+    } else if (top + estH > vh - margin) {
+      top = Math.max(margin, vh - margin - estH)
+    }
+
+    setPos({ top, left, maxWidth: popW })
+  }
+
+  useLayoutEffect(() => {
+    if (!open) return
+    recalcPosition()
+  }, [open])
 
   useEffect(() => {
     if (!open) return
     const onOutside = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
-        setOpen(false)
-      }
+      const t = e.target as Node
+      if (btnRef.current?.contains(t)) return
+      if (dialogRef.current?.contains(t)) return
+      setOpen(false)
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpen(false)
     }
+    const onRelayout = () => recalcPosition()
     window.addEventListener('mousedown', onOutside)
     window.addEventListener('keydown', onKey)
+    window.addEventListener('resize', onRelayout)
+    window.addEventListener('scroll', onRelayout, true)
     return () => {
       window.removeEventListener('mousedown', onOutside)
       window.removeEventListener('keydown', onKey)
+      window.removeEventListener('resize', onRelayout)
+      window.removeEventListener('scroll', onRelayout, true)
     }
   }, [open])
 
@@ -50,9 +97,10 @@ export const InfoButton: React.FC<InfoButtonProps> = ({
   const dimPx = size === 'sm' ? 20 : 17
 
   return (
-    <div ref={wrapRef} className="relative inline-flex items-center shrink-0">
+    <div className="relative inline-flex items-center shrink-0">
       <Tooltip content={hint || heading} side={side}>
         <button
+          ref={btnRef}
           type="button"
           aria-label={`Информация: ${heading}`}
           aria-expanded={open}
@@ -77,27 +125,31 @@ export const InfoButton: React.FC<InfoButtonProps> = ({
         </button>
       </Tooltip>
 
-      {open && (
-        <div
-          role="dialog"
-          aria-label={heading}
-          onClick={(e) => e.stopPropagation()}
-          className="absolute right-0 top-full mt-1.5 z-50 w-72 max-w-[82vw] rounded-xl bg-[#11151C] border border-white/15 shadow-[0_12px_36px_rgba(0,0,0,0.75)] p-3 text-left space-y-1.5 vt-modal-enter"
-        >
-          <div className="flex items-start justify-between gap-2">
-            <span className="text-[11px] font-semibold text-[#F8FAFC] leading-snug">{heading}</span>
-            <button
-              type="button"
-              aria-label="Закрыть подсказку"
-              onClick={() => setOpen(false)}
-              className="p-0.5 rounded text-[#64748B] hover:text-[#F8FAFC]"
-            >
-              <X className="w-3 h-3" strokeWidth={1.8} />
-            </button>
-          </div>
-          <p className="text-[11px] text-[#CBD5E1] leading-relaxed whitespace-pre-line">{body}</p>
-        </div>
-      )}
+      {open &&
+        createPortal(
+          <div
+            ref={dialogRef}
+            role="dialog"
+            aria-label={heading}
+            onClick={(e) => e.stopPropagation()}
+            style={{ top: pos.top, left: pos.left, width: pos.maxWidth }}
+            className="fixed z-[120] rounded-xl bg-[#11151C] border border-white/15 shadow-[0_12px_36px_rgba(0,0,0,0.82)] p-3 text-left space-y-1.5 vt-modal-enter"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <span className="text-[11px] font-semibold text-[#F8FAFC] leading-snug">{heading}</span>
+              <button
+                type="button"
+                aria-label="Закрыть подсказку"
+                onClick={() => setOpen(false)}
+                className="p-0.5 rounded text-[#64748B] hover:text-[#F8FAFC] shrink-0"
+              >
+                <X className="w-3 h-3" strokeWidth={1.8} />
+              </button>
+            </div>
+            <p className="text-[11px] text-[#CBD5E1] leading-relaxed whitespace-pre-line">{body}</p>
+          </div>,
+          document.body,
+        )}
     </div>
   )
 }

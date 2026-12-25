@@ -42,7 +42,7 @@ import { formatProtocolLabel, isAegisProfile } from '../utils/protocolLabel'
 import { playSoundEffect } from '../utils/sounds'
 
 interface MainPageProps {
-  onOpenAdvanced: (tab?: string) => void
+  onOpenAdvanced: (tab?: string, subId?: string) => void
 }
 
 export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
@@ -75,6 +75,8 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
     toggleSubPin,
     toggleSubCollapse,
     setAllSubsCollapsed,
+    setSubscriptionOrder,
+    setSubscriptionTags,
     startQuickPingAll,
     setQuickPingModeAndRun,
     forceRefreshAll,
@@ -482,6 +484,9 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
         onToggleSubPin={toggleSubPin}
         onToggleSubCollapse={toggleSubCollapse}
         onSetAllSubsCollapsed={setAllSubsCollapsed}
+        onReorderSubscriptions={setSubscriptionOrder}
+        onUpdateSubscriptionTags={setSubscriptionTags}
+        onOpenSecurityTab={(subId) => onOpenAdvanced('security', subId)}
         onRefreshSingleSub={refreshSingleSub}
         onDeleteSubscription={async (subId) => {
           await deleteSubscription(subId)

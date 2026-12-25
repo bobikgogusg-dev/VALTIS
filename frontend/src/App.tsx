@@ -103,6 +103,7 @@ function mapBackendToastKind(kind?: string): ToastKind {
 function AppShell() {
   const [page, setPage] = useState<'main' | 'advanced'>('main')
   const [advancedInitialTab, setAdvancedInitialTab] = useState<string>('security')
+  const [advancedInitialSubId, setAdvancedInitialSubId] = useState<string>('')
   const [advRetryKey, setAdvRetryKey] = useState(0)
   const LazyAdvancedPage = useMemo(() => lazy(loadAdvancedPage), [advRetryKey])
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -129,8 +130,9 @@ function AppShell() {
   const settings = useSettingsStore((s) => s.settings)
   const syncSettings = useSettingsStore((s) => s.sync)
 
-  const openAdvancedTab = useCallback((tab = 'security') => {
+  const openAdvancedTab = useCallback((tab = 'security', subId = '') => {
     setAdvancedInitialTab(tab)
+    setAdvancedInitialSubId(subId)
     setPage('advanced')
   }, [])
 
@@ -390,7 +392,7 @@ function AppShell() {
               {displayBrandName}
             </span>
             <span className="px-1.5 py-0.5 rounded bg-[#141922] border border-white/[0.08] text-[10px] font-mono text-[#64748B]">
-              1.3.0
+              1.3.1
             </span>
             {providerState?.enabled && brand.show_powered_by && (
               <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#141922] text-[#94A3B8] border border-white/[0.08]">
@@ -410,7 +412,7 @@ function AppShell() {
             >
               <Search className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />
               <span className="hidden md:inline">Команды</span>
-              <kbd className="px-1 py-0.2 rounded bg-[#0B0E13] border border-white/10 text-[9px] text-[#64748B]">
+              <kbd className="px-1 py-0.5 rounded bg-[#0B0E13] border border-white/10 text-[9px] text-[#64748B]">
                 Ctrl+K
               </kbd>
             </button>
@@ -461,7 +463,12 @@ function AppShell() {
               </div>
             }
           >
-            <LazyAdvancedPage key={advRetryKey} initialTab={advancedInitialTab} onBack={() => setPage('main')} />
+            <LazyAdvancedPage
+              key={advRetryKey}
+              initialTab={advancedInitialTab}
+              initialSubId={advancedInitialSubId}
+              onBack={() => setPage('main')}
+            />
           </Suspense>
         </LazyPageErrorBoundary>
       )}
@@ -469,7 +476,7 @@ function AppShell() {
       {/* V4.9 24px Persistent Status Bar */}
       <StatusBar
         brandLabel={displayBrandName}
-        version="1.3.0"
+        version="1.3.1"
         tunnelMode={tunnelModeUpper}
         tunnelPort={tunnelPortText}
         state={status?.state || 'IDLE'}

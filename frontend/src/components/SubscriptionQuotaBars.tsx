@@ -143,7 +143,7 @@ export const SubscriptionQuotaBars: React.FC<SubscriptionQuotaBarsProps> = ({
                   style={{ width: `${pct}%` }}
                 />
                 <div className="relative z-10 h-full px-3 flex items-center justify-center gap-1.5 text-[11px] font-mono font-medium text-[#F1F5F9] tabular-nums">
-                  {isLTE && <span className="text-[9px] px-1 py-0.2 rounded bg-[#38BDF8]/20 text-[#7DD3FC]">LTE</span>}
+                  {isLTE && <span className="text-[9px] px-1 py-0.5 rounded bg-[#38BDF8]/20 text-[#7DD3FC]">LTE</span>}
                   <span className="truncate">{barSummaryText(bar)}</span>
                   {!bar.unlimited && bar.totalBytes > 0 && (
                     <span className="text-[10px] text-[#CBD5E1]/80 hidden sm:inline">({pct}%)</span>
