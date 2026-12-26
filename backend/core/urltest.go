@@ -24,17 +24,18 @@ import (
 )
 
 const (
-	DefaultURLTestPrimary     = "http://cp.cloudflare.com/generate_204"
-	DefaultURLTestFallback    = "http://www.gstatic.com/generate_204"
-	DefaultURLTestTrace       = "http://1.1.1.1/cdn-cgi/trace"
-	DefaultURLTestIpify       = "http://api.ipify.org"
-	DefaultURLTestTimeout     = 3000 * time.Millisecond
-	ActiveVPNURLTestTimeout   = 6000 * time.Millisecond
-	DefaultURLTestConcurrency = 12
-	ActiveVPNMaxConcurrency   = 6
-	MaxURLTestConcurrency     = 16
-	DefaultURLTestProbes      = 2
-	DefaultURLTestRetries     = 1 // Initial attempt + 1 retry on alternate endpoint = 2 fast attempts before honest fallback
+	DefaultURLTestPrimary       = "http://cp.cloudflare.com/generate_204"
+	DefaultURLTestFallback      = "http://www.gstatic.com/generate_204"
+	DefaultURLTestHTTPSFallback = "https://www.gstatic.com/generate_204"
+	DefaultURLTestTrace         = "http://1.1.1.1/cdn-cgi/trace"
+	DefaultURLTestIpify         = "http://api.ipify.org"
+	DefaultURLTestTimeout       = 4500 * time.Millisecond
+	ActiveVPNURLTestTimeout     = 6500 * time.Millisecond
+	DefaultURLTestConcurrency   = 12
+	ActiveVPNMaxConcurrency     = 6
+	MaxURLTestConcurrency       = 16
+	DefaultURLTestProbes        = 1 // Matches Happ/v2rayN/Karing 1-probe speed (avoids 2nd-request timeout inflation)
+	DefaultURLTestRetries       = 1 // Initial attempt + 1 clean retry on transient timeout
 )
 
 type probeEndpoint struct {
@@ -57,8 +58,9 @@ type URLTestOptions struct {
 	Retries          int                  // Default 2 (3 attempts total before timeout); 0 in availability_only
 	ProviderEndpoint string               // Provider remote config ping_endpoint override (highest priority)
 	CustomPingURL    string               // Optional user Cloudflare Worker / custom 204 URL
-	QuickMode        probe.QuickPingMode  // cloudflare_204 (default) | cloudflare_trace | gstatic_204 | dual_real | custom_cloudflare | availability_only | protocol_handshake | tcp_only
+	QuickMode        probe.QuickPingMode  // smart_universal (default) | clash_unified | happ_proxy | cloudflare_204 | ...
 	PingOrder        probe.PingOrder      // top_down (default) | bottom_up | fastest_first | interleaved
+	LoadMode         probe.PingLoadMode   // default (balanced) | blocks (sequential lag-free chunks) | medium | all_at_once
 	Seed             int64                // Deterministic seed for native VALTIS handshakes
 	Registry         *registry.Registry   // Optional custom provider protocol registry
 	Cache            *probe.QuickTTLCache // Optional 15s live TTL cache
@@ -231,13 +233,46 @@ func modeMethodLabel(mode probe.QuickPingMode, proto, providerEP string) string 
 }
 
 // orderProfilesForPing orders profiles strictly according to the user's chosen PingOrder.
-// Default PingOrderTopDown preserves exact list order from top to bottom.
+// Default PingOrderFastPriority checks fast single-outbound nodes first (known fast -> unchecked),
+// then heavy multi-outbound JSON balancers, then previously slow/dead nodes, completing 100% of the list.
 func orderProfilesForPing(profiles []Profile, order probe.PingOrder) []Profile {
 	n := len(profiles)
 	if n <= 1 {
 		return append([]Profile(nil), profiles...)
 	}
 	switch probe.NormalizePingOrder(string(order)) {
+	case probe.PingOrderFastPriority:
+		var fastKnown []Profile
+		var fastUnchecked []Profile
+		var heavyBalancers []Profile
+		var prevFailed []Profile
+		for _, p := range profiles {
+			isHeavy := strings.TrimSpace(p.RawXrayJSON) != "" && !isSingleProxyXrayJSON(p.RawXrayJSON)
+			if p.LatencyMs < 0 {
+				prevFailed = append(prevFailed, p)
+			} else if isHeavy {
+				heavyBalancers = append(heavyBalancers, p)
+			} else if p.LatencyMs > 0 {
+				fastKnown = append(fastKnown, p)
+			} else {
+				fastUnchecked = append(fastUnchecked, p)
+			}
+		}
+		for i := 1; i < len(fastKnown); i++ {
+			cur := fastKnown[i]
+			j := i - 1
+			for j >= 0 && fastKnown[j].LatencyMs > cur.LatencyMs {
+				fastKnown[j+1] = fastKnown[j]
+				j--
+			}
+			fastKnown[j+1] = cur
+		}
+		out := make([]Profile, 0, n)
+		out = append(out, fastKnown...)
+		out = append(out, fastUnchecked...)
+		out = append(out, heavyBalancers...)
+		out = append(out, prevFailed...)
+		return out
 	case probe.PingOrderBottomUp:
 		out := make([]Profile, n)
 		for i := range profiles {
@@ -559,20 +594,40 @@ func RunRealProxyURLTestBatchWithOpts(
 	opts.QuickMode = mode
 	order := probe.NormalizePingOrder(string(opts.PingOrder))
 	opts.PingOrder = order
+	loadMode := probe.NormalizePingLoadMode(string(opts.LoadMode))
+	opts.LoadMode = loadMode
 
-	if opts.Concurrency <= 0 {
-		opts.Concurrency = DefaultURLTestConcurrency
-	}
-	if opts.Concurrency > MaxURLTestConcurrency {
-		opts.Concurrency = MaxURLTestConcurrency
-	}
 	activeTUNs := tunnel.DetectActiveExternalTUNAdapters()
 	tunActive := len(activeTUNs) > 0
 	vpnRunning := opts.OwnVPNActive || tunActive
-	// When an active VPN (own or external TUN like Happ) is running, cap probe concurrency
-	// so nested TLS/XHTTP/gRPC handshakes do not flood the single active VPN tunnel and cause false timeouts.
-	if vpnRunning && opts.Concurrency > ActiveVPNMaxConcurrency {
-		opts.Concurrency = ActiveVPNMaxConcurrency
+
+	// Apply user-selected PingLoadMode (default stays balanced; blocks/medium/all_at_once tailor speed vs lag).
+	switch loadMode {
+	case probe.PingLoadBlocks:
+		opts.Concurrency = 5
+		if vpnRunning {
+			opts.Concurrency = 4
+		}
+	case probe.PingLoadMedium:
+		opts.Concurrency = 6
+		if vpnRunning {
+			opts.Concurrency = 4
+		}
+	case probe.PingLoadAllAtOnce:
+		opts.Concurrency = MaxURLTestConcurrency
+		if vpnRunning {
+			opts.Concurrency = 8
+		}
+	default:
+		if opts.Concurrency <= 0 {
+			opts.Concurrency = DefaultURLTestConcurrency
+		}
+		if opts.Concurrency > MaxURLTestConcurrency {
+			opts.Concurrency = MaxURLTestConcurrency
+		}
+		if vpnRunning && opts.Concurrency > ActiveVPNMaxConcurrency {
+			opts.Concurrency = ActiveVPNMaxConcurrency
+		}
 	}
 
 	if opts.Timeout <= 0 {
@@ -612,6 +667,33 @@ func RunRealProxyURLTestBatchWithOpts(
 		mode, order, opts.OwnVPNActive, activeTUNs, opts.Concurrency, opts.Timeout, len(profiles))
 
 	ordered := orderProfilesForPing(profiles, order)
+
+	// Sequential block mode ("Поэтапно блоками"): processes tidy 4-5 server blocks end-to-end
+	// before moving to the next block so weak PCs / routers / mobile hotspots never lag or spike CPU.
+	if loadMode == probe.PingLoadBlocks && len(ordered) > opts.Concurrency {
+		blockSize := opts.Concurrency
+		if blockSize < 2 {
+			blockSize = 4
+		}
+		subOpts := opts
+		subOpts.LoadMode = probe.PingLoadMedium
+		subOpts.PingOrder = probe.PingOrderTopDown
+		subOpts.Force = false // Cache already cleared once above when opts.Force is true
+		for start := 0; start < len(ordered); start += blockSize {
+			if ctx.Err() != nil {
+				for i := start; i < len(ordered); i++ {
+					onResult(makeURLTestCancelledResult(ordered[i], modeMethodLabel(mode, ordered[i].Protocol, opts.ProviderEndpoint)))
+				}
+				return
+			}
+			end := start + blockSize
+			if end > len(ordered) {
+				end = len(ordered)
+			}
+			RunRealProxyURLTestBatchWithOpts(ctx, ordered[start:end], subOpts, onResult)
+		}
+		return
+	}
 
 	// Ordered result sequencer: for top_down / bottom_up / fastest_first, buffers finished results
 	// so healthy locations emit strictly in exact selected list order (including deduplicated siblings),
@@ -1053,7 +1135,12 @@ func runXrayQuickPing(ctx context.Context, p Profile, opts URLTestOptions, tunAc
 			}
 			out, perr := runHTTPProbeOverDialer(ctx, dialFn, effMode, effCustom, effProv, opts.Timeout)
 			if perr != nil && ctx.Err() == nil && opts.Retries > 0 && effMode != probe.QuickModeAvailability && classifyURLTestError(perr) == "timeout" {
-				rt := time.NewTimer(150 * time.Millisecond)
+				waitDelay := 200 * time.Millisecond
+				if strings.TrimSpace(p.RawXrayJSON) != "" {
+					// Give multi-outbound burstObservatory a brief beat to finish initial selection before retrying.
+					waitDelay = 350 * time.Millisecond
+				}
+				rt := time.NewTimer(waitDelay)
 				select {
 				case <-ctx.Done():
 					rt.Stop()
@@ -1061,8 +1148,8 @@ func runXrayQuickPing(ctx context.Context, p Profile, opts URLTestOptions, tunAc
 				case <-rt.C:
 				}
 				retryBudget := opts.Timeout
-				if retryBudget > 3500*time.Millisecond {
-					retryBudget = 3500 * time.Millisecond
+				if retryBudget < DefaultURLTestTimeout {
+					retryBudget = DefaultURLTestTimeout
 				}
 				if out2, err2 := runHTTPProbeOverDialer(ctx, dialFn, effMode, effCustom, effProv, retryBudget); err2 == nil && out2.LatencyMs > 0 {
 					out, perr = out2, nil
@@ -1773,8 +1860,8 @@ func runOneOutboundURLTest(
 			case <-retryTimer.C:
 			}
 			retryBudget := opts.Timeout
-			if retryBudget > 3000*time.Millisecond {
-				retryBudget = 3000 * time.Millisecond
+			if retryBudget < DefaultURLTestTimeout {
+				retryBudget = DefaultURLTestTimeout
 			}
 			retryCtx, retryCancel := context.WithTimeout(ctx, retryBudget)
 			outR, errR := runHTTPProbeOverDialer(retryCtx, dialFn, mode, customURL, providerEP, retryBudget)

@@ -45,7 +45,7 @@ func TestV140Ping20AllModesStrictVsSmartAndExitIP(t *testing.T) {
 	if eps := buildModeEndpoints(probe.QuickModeCustomCF, "https://example.workers.dev/204", ""); len(eps) != 1 || eps[0].label != "custom-cf" {
 		t.Fatalf("custom_cloudflare must be strict when custom URL is configured, got %+v", eps)
 	}
-	if eps := buildModeEndpoints(probe.QuickModeSmartUniversal, "", "https://owner.example.workers.dev/204"); len(eps) != 3 || eps[0].label != "owner" || eps[1].label != "cloudflare" || eps[2].label != "gstatic" {
+	if eps := buildModeEndpoints(probe.QuickModeSmartUniversal, "", "https://owner.example.workers.dev/204"); len(eps) != 4 || eps[0].label != "owner" || eps[1].label != "cloudflare" || eps[2].label != "gstatic" || eps[3].label != "gstatic-https" {
 		t.Fatalf("smart_universal chain unexpected: %+v", eps)
 	}
 

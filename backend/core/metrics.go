@@ -946,6 +946,10 @@ func (s *CoreService) replaceSubscriptionProfiles(sub Subscription, incoming []P
 			if sub.Description == "" {
 				sub.Description = prev.Description
 			}
+			// Preserve read/hidden state of owner update cards across subscription refreshes!
+			// When the owner publishes a NEW update (UpdatesHash != UpdatesReadHash), the unread bell glows automatically.
+			sub.UpdatesReadHash = prev.UpdatesReadHash
+			sub.UpdatesHidden = prev.UpdatesHidden
 			if len(sub.QuickLinks) == 0 && len(prev.QuickLinks) > 0 {
 				sub.QuickLinks = prev.QuickLinks
 				sub.WebPageURL = prev.WebPageURL
@@ -972,35 +976,62 @@ func (s *CoreService) replaceSubscriptionProfiles(sub Subscription, incoming []P
 	iconByID := make(map[string]string, len(s.profiles))
 	styleByID := make(map[string]*CardStyle, len(s.profiles))
 	chainByID := make(map[string]string, len(s.profiles))
+	iconByName := make(map[string]string)
+	styleByName := make(map[string]*CardStyle)
+	chainByName := make(map[string]string)
 	for _, p := range s.profiles {
+		sameSub := p.SubID == sub.ID || (oldSubID != "" && p.SubID == oldSubID)
+		nk := strings.ToLower(strings.TrimSpace(p.Name))
 		if p.CustomIcon != "" {
 			iconByID[p.ID] = p.CustomIcon
+			if sameSub && nk != "" {
+				iconByName[nk] = p.CustomIcon
+			}
 		}
 		if p.Style != nil {
 			cp := *p.Style
 			styleByID[p.ID] = &cp
+			if sameSub && nk != "" {
+				cp2 := *p.Style
+				styleByName[nk] = &cp2
+			}
 		}
 		if p.ChainEntryID != "" {
 			chainByID[p.ID] = p.ChainEntryID
+			if sameSub && nk != "" {
+				chainByName[nk] = p.ChainEntryID
+			}
 		}
 	}
 	for i := range incoming {
+		nk := strings.ToLower(strings.TrimSpace(incoming[i].Name))
 		if ic, ok := iconByID[incoming[i].ID]; ok {
+			incoming[i].CustomIcon = ic
+		} else if ic, ok := iconByName[nk]; ok {
 			incoming[i].CustomIcon = ic
 		}
 		if st, ok := styleByID[incoming[i].ID]; ok && incoming[i].Style == nil {
 			incoming[i].Style = st
+		} else if st, ok := styleByName[nk]; ok && incoming[i].Style == nil {
+			incoming[i].Style = st
 		}
 		if ch, ok := chainByID[incoming[i].ID]; ok && incoming[i].ChainEntryID == "" {
+			incoming[i].ChainEntryID = ch
+		} else if ch, ok := chainByName[nk]; ok && incoming[i].ChainEntryID == "" {
 			incoming[i].ChainEntryID = ch
 		}
 	}
 
 	incomingIDs := make(map[string]bool, len(incoming))
+	incomingNameSet := make(map[string]bool, len(incoming))
 	for _, np := range incoming {
 		incomingIDs[np.ID] = true
+		if nk := strings.ToLower(strings.TrimSpace(np.Name)); nk != "" {
+			incomingNameSet[nk] = true
+		}
 	}
 	prevSubIDs := make(map[string]bool)
+	prevSubNameSet := make(map[string]bool)
 	var removed []custom.DeletedLocation
 	var removedNames []string
 	kept := make([]Profile, 0, len(s.profiles)+len(incoming))
@@ -1010,16 +1041,23 @@ func (s *CoreService) replaceSubscriptionProfiles(sub Subscription, incoming []P
 			kept = append(kept, p)
 		} else {
 			prevSubIDs[p.ID] = true
+			nk := strings.ToLower(strings.TrimSpace(p.Name))
+			if nk != "" {
+				prevSubNameSet[nk] = true
+			}
 			if !incomingIDs[p.ID] {
-				rName := p.Name
-				if sub.HideServerIP {
-					rName = scrubLockedProfileName(rName, p.Address)
+				// Only treat as truly removed when the location name is NOT still present with rotated params!
+				if nk == "" || !incomingNameSet[nk] {
+					rName := p.Name
+					if sub.HideServerIP {
+						rName = scrubLockedProfileName(rName, p.Address)
+					}
+					removedNames = append(removedNames, rName)
+					removed = append(removed, custom.DeletedLocation{
+						ID: p.ID, Name: p.Name, Protocol: p.Protocol,
+						Address: p.Address, Port: p.Port, RawURI: p.RawURI, Country: p.Country,
+					})
 				}
-				removedNames = append(removedNames, rName)
-				removed = append(removed, custom.DeletedLocation{
-					ID: p.ID, Name: p.Name, Protocol: p.Protocol,
-					Address: p.Address, Port: p.Port, RawURI: p.RawURI, Country: p.Country,
-				})
 			}
 		}
 	}
@@ -1028,43 +1066,12 @@ func (s *CoreService) replaceSubscriptionProfiles(sub Subscription, incoming []P
 		_ = s.customStore.ArchiveDeleted(removed)
 	}
 
-	// Compute refresh diff (added/removed locations + preserved user renames/icons) on subsequent refreshes
-	// Strictly scrub locked IPs from names when HideServerIP is enforced!
-	if replaced {
-		var addedNames []string
-		userRenamed := 0
-		userIcons := 0
-		overrides := s.customStore.AllOverrides()
-		for _, np := range incoming {
-			if !prevSubIDs[np.ID] {
-				aName := np.Name
-				if sub.HideServerIP {
-					aName = scrubLockedProfileName(aName, np.Address)
-				}
-				addedNames = append(addedNames, aName)
-			}
-			if ov, ok := overrides[np.ID]; ok && strings.TrimSpace(ov.CustomName) != "" {
-				userRenamed++
-			}
-			if np.CustomIcon != "" {
-				userIcons++
-			}
-		}
-		if len(addedNames) > 0 || len(removedNames) > 0 || userRenamed > 0 || userIcons > 0 {
-			diff := &SubscriptionRefreshDiff{
-				UpdatedAt:        time.Now().Unix(),
-				AddedNames:       addedNames,
-				RemovedNames:     removedNames,
-				UserRenamedCount: userRenamed,
-				UserIconCount:    userIcons,
-				TotalAfter:       len(incoming),
-			}
-			for i := range s.subscriptions {
-				if s.subscriptions[i].ID == sub.ID {
-					s.subscriptions[i].LastRefreshDiff = diff
-					break
-				}
-			}
+	// Keep subscription list clean: do NOT show noisy auto "+N / -N" location diff spam on refresh
+	// (owners publish structured changelog/update cards via Subscription.Updates with unread bell badge instead).
+	for i := range s.subscriptions {
+		if s.subscriptions[i].ID == sub.ID {
+			s.subscriptions[i].LastRefreshDiff = nil
+			break
 		}
 	}
 
@@ -1474,12 +1481,30 @@ func (s *CoreService) SetSubscriptionExpiryDisplay(subID, format, label string, 
 	return s.GetSubscriptions(), nil
 }
 
-// DismissSubscriptionRefreshDiff hides the "Added / Removed / User Edits" banner for one subscription.
+// DismissSubscriptionRefreshDiff hides the legacy diff banner for one subscription.
 func (s *CoreService) DismissSubscriptionRefreshDiff(subID string) []Subscription {
 	s.mu.Lock()
 	for i := range s.subscriptions {
 		if s.subscriptions[i].ID == subID {
 			s.subscriptions[i].LastRefreshDiff = nil
+			s.saveToDiskLocked()
+			break
+		}
+	}
+	s.mu.Unlock()
+	return s.GetSubscriptions()
+}
+
+// SetSubscriptionUpdatesState toggles visibility and read state of owner-authored update/changelog tabs
+// for one subscription and persists it in DPAPI storage.
+func (s *CoreService) SetSubscriptionUpdatesState(subID string, hidden bool, markRead bool) []Subscription {
+	s.mu.Lock()
+	for i := range s.subscriptions {
+		if s.subscriptions[i].ID == subID {
+			s.subscriptions[i].UpdatesHidden = hidden
+			if markRead && s.subscriptions[i].UpdatesHash != "" {
+				s.subscriptions[i].UpdatesReadHash = s.subscriptions[i].UpdatesHash
+			}
 			s.saveToDiskLocked()
 			break
 		}

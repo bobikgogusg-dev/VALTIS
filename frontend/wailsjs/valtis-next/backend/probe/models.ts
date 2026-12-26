@@ -194,6 +194,57 @@ export class LayerResult {
 }
 
 /**
+ * PingLoadInfo describes a batch ping concurrency/load profile for UI and (i) tooltips.
+ */
+export class PingLoadInfo {
+    "id": PingLoadMode;
+    "name": string;
+    "shortLabel": string;
+    "description": string;
+
+    /** Creates a new PingLoadInfo instance. */
+    constructor($$source: Partial<PingLoadInfo> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = PingLoadMode.$zero;
+        }
+        if (!("name" in $$source)) {
+            this["name"] = "";
+        }
+        if (!("shortLabel" in $$source)) {
+            this["shortLabel"] = "";
+        }
+        if (!("description" in $$source)) {
+            this["description"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new PingLoadInfo instance from a string or object.
+     */
+    static createFrom($$source: any = {}): PingLoadInfo {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new PingLoadInfo($$parsedSource as Partial<PingLoadInfo>);
+    }
+}
+
+/**
+ * PingLoadMode controls batch ping concurrency and pacing (from lag-free sequential blocks to full-burst all-at-once).
+ */
+export enum PingLoadMode {
+    /**
+     * The Go zero value for the underlying type of the enum.
+     */
+    $zero = "",
+
+    PingLoadDefault = "default",
+    PingLoadBlocks = "blocks",
+    PingLoadMedium = "medium",
+    PingLoadAllAtOnce = "all_at_once",
+};
+
+/**
  * PingModeInfo is the single-source-of-truth catalog entry rendered in Settings and (i) info buttons.
  */
 export class PingModeInfo {
@@ -278,6 +329,7 @@ export enum PingOrder {
      */
     $zero = "",
 
+    PingOrderFastPriority = "fast_priority",
     PingOrderTopDown = "top_down",
     PingOrderBottomUp = "bottom_up",
     PingOrderFastestFirst = "fastest_first",
@@ -651,7 +703,7 @@ export class Settings {
     "providerEndpoint": string;
 
     /**
-     * cloudflare_204 (default) | cloudflare_trace | gstatic_204 | dual_real | custom_cloudflare | availability_only | protocol_handshake | tcp_only
+     * smart_universal (default) | clash_unified | happ_proxy | cloudflare_204 | ...
      */
     "quickPingMode": QuickPingMode;
 
@@ -659,6 +711,11 @@ export class Settings {
      * top_down (default) | bottom_up | fastest_first | interleaved
      */
     "pingOrder": PingOrder;
+
+    /**
+     * default (balanced) | blocks (lag-free chunks) | medium | all_at_once
+     */
+    "pingLoadMode": PingLoadMode;
 
     /**
      * optional user Cloudflare Worker / custom 204 URL
@@ -719,6 +776,9 @@ export class Settings {
         }
         if (!("pingOrder" in $$source)) {
             this["pingOrder"] = PingOrder.$zero;
+        }
+        if (!("pingLoadMode" in $$source)) {
+            this["pingLoadMode"] = PingLoadMode.$zero;
         }
         if (!("customPingUrl" in $$source)) {
             this["customPingUrl"] = "";

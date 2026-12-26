@@ -48,13 +48,13 @@ func TestV120PingModeCatalogOrderAndPersistence(t *testing.T) {
 	}
 
 	orders := svc.GetPingOrderCatalog()
-	if len(orders) != 4 || orders[0].ID != probe.PingOrderTopDown {
-		t.Fatalf("expected 4 ping orders starting with top_down, got %+v", orders)
+	if len(orders) != 5 || orders[0].ID != probe.PingOrderFastPriority {
+		t.Fatalf("expected 5 ping orders starting with fast_priority, got %+v", orders)
 	}
 
-	// Default settings: Smart Universal + Top-Down
+	// Default settings: Smart Universal + Fast-Priority
 	def := svc.GetProbeSettings()
-	if def.QuickPingMode != probe.QuickModeSmartUniversal || def.PingOrder != probe.PingOrderTopDown {
+	if def.QuickPingMode != probe.QuickModeSmartUniversal || def.PingOrder != probe.PingOrderFastPriority {
 		t.Fatalf("unexpected defaults: mode=%s order=%s", def.QuickPingMode, def.PingOrder)
 	}
 

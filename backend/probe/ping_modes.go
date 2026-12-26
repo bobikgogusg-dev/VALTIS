@@ -23,11 +23,30 @@ const (
 type PingOrder string
 
 const (
+	PingOrderFastPriority PingOrder = "fast_priority"
 	PingOrderTopDown      PingOrder = "top_down"
 	PingOrderBottomUp     PingOrder = "bottom_up"
 	PingOrderFastestFirst PingOrder = "fastest_first"
 	PingOrderInterleaved  PingOrder = "interleaved"
 )
+
+// PingLoadMode controls batch ping concurrency and pacing (from lag-free sequential blocks to full-burst all-at-once).
+type PingLoadMode string
+
+const (
+	PingLoadDefault   PingLoadMode = "default"
+	PingLoadBlocks    PingLoadMode = "blocks"
+	PingLoadMedium    PingLoadMode = "medium"
+	PingLoadAllAtOnce PingLoadMode = "all_at_once"
+)
+
+// PingLoadInfo describes a batch ping concurrency/load profile for UI and (i) tooltips.
+type PingLoadInfo struct {
+	ID          PingLoadMode `json:"id"`
+	Name        string       `json:"name"`
+	ShortLabel  string       `json:"shortLabel"`
+	Description string       `json:"description"`
+}
 
 // PingModeInfo is the single-source-of-truth catalog entry rendered in Settings and (i) info buttons.
 type PingModeInfo struct {
@@ -82,9 +101,11 @@ func NormalizeQuickPingMode(raw string) QuickPingMode {
 	}
 }
 
-// NormalizePingOrder clamps unknown values to the default top-to-bottom order.
+// NormalizePingOrder clamps unknown values to the default fast-priority order.
 func NormalizePingOrder(raw string) PingOrder {
 	switch PingOrder(strings.ToLower(strings.TrimSpace(raw))) {
+	case PingOrderFastPriority:
+		return PingOrderFastPriority
 	case PingOrderTopDown:
 		return PingOrderTopDown
 	case PingOrderBottomUp:
@@ -94,7 +115,21 @@ func NormalizePingOrder(raw string) PingOrder {
 	case PingOrderInterleaved:
 		return PingOrderInterleaved
 	default:
-		return PingOrderTopDown
+		return PingOrderFastPriority
+	}
+}
+
+// NormalizePingLoadMode clamps unknown values to the default balanced mode.
+func NormalizePingLoadMode(raw string) PingLoadMode {
+	switch PingLoadMode(strings.ToLower(strings.TrimSpace(raw))) {
+	case PingLoadBlocks:
+		return PingLoadBlocks
+	case PingLoadMedium:
+		return PingLoadMedium
+	case PingLoadAllAtOnce:
+		return PingLoadAllAtOnce
+	default:
+		return PingLoadDefault
 	}
 }
 
@@ -242,8 +277,13 @@ func PingModeCatalog() []PingModeInfo {
 func PingOrderCatalog() []PingOrderInfo {
 	return []PingOrderInfo{
 		{
+			ID:          PingOrderFastPriority,
+			Name:        "Сначала быстрые, затем остальные по очереди (по умолчанию)",
+			Description: "Сначала мгновенно проверяет быстрые одиночные локации (мгновенный отклик без ожидания), а затем по приоритету до конца проверяет тяжелые авто-балансировщики и медленные узлы.",
+		},
+		{
 			ID:          PingOrderTopDown,
-			Name:        "Сверху вниз (по умолчанию)",
+			Name:        "Сверху вниз",
 			Description: "Проверяет локации строго по порядку сверху вниз, как они отображаются в вашем списке.",
 		},
 		{
@@ -260,6 +300,36 @@ func PingOrderCatalog() []PingOrderInfo {
 			ID:          PingOrderInterleaved,
 			Name:        "Чередование серверов (анти-флуд)",
 			Description: "Чередует разные IP-адреса, чтобы не нагружать общий мост несколькими пробами подряд.",
+		},
+	}
+}
+
+// PingLoadCatalog returns all selectable batch ping load / concurrency profiles.
+func PingLoadCatalog() []PingLoadInfo {
+	return []PingLoadInfo{
+		{
+			ID:          PingLoadDefault,
+			Name:        "По умолчанию (Сбалансированный)",
+			ShortLabel:  "По умолчанию",
+			Description: "Стандартный баланс скорости и стабильности: до 12 потоков (6 при активном VPN), плавный поток сверху вниз.",
+		},
+		{
+			ID:          PingLoadBlocks,
+			Name:        "Поэтапно блоками (Щадящий, без лагов)",
+			ShortLabel:  "Блоками",
+			Description: "Проверяет локации аккуратными блоками по 4-5 штук, дожидаясь завершения каждого блока. Ноль лагов на слабом ПК, старом роутере или мобильной точке.",
+		},
+		{
+			ID:          PingLoadMedium,
+			Name:        "Средний (Ровный и стабильный)",
+			ShortLabel:  "Средний",
+			Description: "Умеренная нагрузка: до 6 потоков (4 при активном VPN). Хорошо подходит при нестабильном Wi-Fi или LTE, снижает риск таймаутов от перегруза канала.",
+		},
+		{
+			ID:          PingLoadAllAtOnce,
+			Name:        "Все сразу (Максимально быстро)",
+			ShortLabel:  "Все сразу",
+			Description: "Максимальный параллелизм (до 16 потоков, 8 при активном VPN) для быстрого интернета и мощных ПК. Проверяем весь список за считанные секунды.",
 		},
 	}
 }

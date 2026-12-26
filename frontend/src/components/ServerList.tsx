@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  Bell,
   CalendarClock,
   Check,
   ChevronDown,
@@ -57,7 +58,7 @@ import type {
   QuickLink,
   Subscription,
   SubscriptionQuotaBar,
-  SubscriptionRefreshDiff,
+  SubscriptionUpdateCard,
 } from '../../wailsjs/valtis-next/backend/core/models'
 import type { ProbeResult } from '../../wailsjs/valtis-next/backend/probe/models'
 import { QuickStatus } from '../../wailsjs/valtis-next/backend/probe/models'
@@ -123,12 +124,13 @@ interface ServerListProps {
   onUpdateSubscriptionTags?: (subId: string, tags: string[]) => Promise<void>
   onOpenSecurityTab?: (subId: string) => void
   onRefreshSingleSub?: (subId: string) => Promise<void>
+  onPingSingleSub?: (subId: string) => Promise<void>
   onDeleteSubscription?: (subId: string) => Promise<void>
   onFilterChange: (proto: string) => void
   onOpenIconPicker: (profile: Profile) => void
   onOpenSubIconPicker?: (sub: Subscription) => void
   onUpdateSubExpiryDisplay?: (subId: string, format: string, label: string, warnDays: number) => Promise<void>
-  onDismissSubDiff?: (subId: string) => Promise<void>
+  onSetSubUpdatesState?: (subId: string, hidden: boolean, markRead: boolean) => Promise<void>
   onResetSubCustomizations?: (subId: string) => Promise<void>
   onOpenStylePicker: (profile: Profile) => void
   onOpenMetaEditor?: (profile: Profile) => void
@@ -138,8 +140,10 @@ interface ServerListProps {
   onImport: (raw: string) => Promise<boolean>
   onRefresh: () => Promise<void>
   activePingMode?: string
+  activePingLoadMode?: string
   onPingAll: () => Promise<void>
   onPingWithMode?: (mode: string) => Promise<void>
+  onPingLoadModeChange?: (loadMode: string) => Promise<void>
   onForceRefreshPing: () => Promise<void>
   onCancelPing: () => Promise<void>
 }
@@ -275,12 +279,13 @@ export const ServerList: React.FC<ServerListProps> = ({
   onUpdateSubscriptionTags,
   onOpenSecurityTab,
   onRefreshSingleSub,
+  onPingSingleSub,
   onDeleteSubscription,
   onFilterChange,
   onOpenIconPicker,
   onOpenSubIconPicker,
   onUpdateSubExpiryDisplay,
-  onDismissSubDiff,
+  onSetSubUpdatesState,
   onResetSubCustomizations,
   onOpenStylePicker,
   onOpenMetaEditor,
@@ -291,8 +296,10 @@ export const ServerList: React.FC<ServerListProps> = ({
   onRefresh,
   showTrafficBar = true,
   activePingMode = 'smart_universal',
+  activePingLoadMode = 'default',
   onPingAll,
   onPingWithMode,
+  onPingLoadModeChange,
   onForceRefreshPing,
   onCancelPing,
 }) => {
@@ -303,7 +310,7 @@ export const ServerList: React.FC<ServerListProps> = ({
   const [subFilter, setSubFilter] = useState('ALL')
   const [confirmDeleteSub, setConfirmDeleteSub] = useState<{ id: string; title: string } | null>(null)
   const [confirmResetSub, setConfirmResetSub] = useState<{ id: string; title: string } | null>(null)
-  const [expandedDiffIds, setExpandedDiffIds] = useState<Record<string, boolean>>({})
+  const [activeUpdateTabBySub, setActiveUpdateTabBySub] = useState<Record<string, number>>({})
   const [showFilterEditor, setShowFilterEditor] = useState(false)
   const [newFilterLabel, setNewFilterLabel] = useState('')
   const [newFilterType, setNewFilterType] = useState<'protocol' | 'transport' | 'feature'>('transport')
@@ -465,7 +472,10 @@ export const ServerList: React.FC<ServerListProps> = ({
     expiryFormat: string
     expiryLabel: string
     expiryWarnDays: number
-    lastRefreshDiff?: SubscriptionRefreshDiff | null
+    updates: SubscriptionUpdateCard[]
+    updatesHash: string
+    updatesReadHash: string
+    updatesHidden: boolean
     updatedAt: number
     description: string
     quickLinks: QuickLink[]
@@ -613,7 +623,10 @@ export const ServerList: React.FC<ServerListProps> = ({
         expiryFormat: s.expiryFormat || '',
         expiryLabel: s.expiryLabel || '',
         expiryWarnDays: s.expiryWarnDays || 0,
-        lastRefreshDiff: s.lastRefreshDiff || null,
+        updates: Array.isArray(s.updates) ? s.updates : [],
+        updatesHash: s.updatesHash || '',
+        updatesReadHash: s.updatesReadHash || '',
+        updatesHidden: Boolean(s.updatesHidden),
         updatedAt: s.updatedAt || 0,
         description: (s.description || '').trim(),
         quickLinks: Array.isArray(s.quickLinks) ? s.quickLinks : [],
@@ -651,6 +664,10 @@ export const ServerList: React.FC<ServerListProps> = ({
         expiryFormat: 'hidden',
         expiryLabel: '',
         expiryWarnDays: 0,
+        updates: [],
+        updatesHash: '',
+        updatesReadHash: '',
+        updatesHidden: false,
         updatedAt: 0,
         description: '',
         quickLinks: [],
@@ -1158,6 +1175,24 @@ export const ServerList: React.FC<ServerListProps> = ({
                     <option value="protocol_handshake">Handshake (TLS / Aegis)</option>
                     <option value="tcp_only">Happ / v2rayN · TCP (порт)</option>
                   </select>
+                  {onPingLoadModeChange && (
+                    <Tooltip
+                      content="Режим нагрузки при пинге: По умолчанию (баланс), Блоками (щадящий без лагов), Средний (ровный), Все сразу (максимум скорости)"
+                      side="bottom"
+                    >
+                      <select
+                        aria-label="Режим нагрузки теста пинга"
+                        value={activePingLoadMode}
+                        onChange={(e) => void onPingLoadModeChange(e.target.value)}
+                        className="h-7 px-2 rounded-lg bg-[#141922] border border-white/[0.08] text-[10px] font-mono text-[#94A3B8] hover:text-[#EDEDED] focus:outline-none focus:border-[#00FFFF] max-w-[130px]"
+                      >
+                        <option value="default">По умолчанию</option>
+                        <option value="blocks">Блоками (без лагов)</option>
+                        <option value="medium">Средний</option>
+                        <option value="all_at_once">Все сразу (быстро)</option>
+                      </select>
+                    </Tooltip>
+                  )}
                   <InfoButton
                     heading="Методы теста пинга (VALTIS, Clash, Happ, Karing, v2rayN, Hiddify, Incy)"
                     body={
@@ -2164,6 +2199,64 @@ export const ServerList: React.FC<ServerListProps> = ({
                           </button>
                         </Tooltip>
                       )}
+                      {!sec.isManual && sec.updates.length > 0 && onSetSubUpdatesState && (() => {
+                        const hasUnread = Boolean(sec.updatesHash && sec.updatesHash !== sec.updatesReadHash)
+                        return (
+                          <Tooltip
+                            content={
+                              hasUnread
+                                ? 'Новое обновление от владельца ключа (нажмите, чтобы открыть)'
+                                : sec.updatesHidden
+                                  ? 'Показать вкладку обновлений ключа'
+                                  : 'Скрыть вкладку обновлений ключа'
+                            }
+                          >
+                            <button
+                              type="button"
+                              aria-label={
+                                hasUnread
+                                  ? `Открыть новое обновление ключа ${sec.title}`
+                                  : sec.updatesHidden
+                                    ? `Показать обновления ключа ${sec.title}`
+                                    : `Скрыть обновления ключа ${sec.title}`
+                              }
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                const nextHidden = !sec.updatesHidden
+                                void onSetSubUpdatesState(sec.id, nextHidden, !nextHidden || hasUnread)
+                              }}
+                              className={`relative p-1 rounded transition-colors ${
+                                hasUnread
+                                  ? 'text-[#00FFFF] bg-[#00FFFF]/12 hover:bg-[#00FFFF]/20'
+                                  : !sec.updatesHidden
+                                    ? 'text-[#38BDF8] bg-white/[0.06]'
+                                    : 'text-[#64748B] hover:text-[#EDEDED] hover:bg-[#1E1E1E]'
+                              }`}
+                            >
+                              <Bell className="w-3.5 h-3.5" strokeWidth={1.7} />
+                              {hasUnread && (
+                                <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-[#F59E0B] shadow-[0_0_6px_#F59E0B] animate-pulse" />
+                              )}
+                            </button>
+                          </Tooltip>
+                        )
+                      })()}
+                      {onPingSingleSub && (
+                        <Tooltip content={`Проверить пинг только ключа «${sec.title}»`}>
+                          <button
+                            type="button"
+                            aria-label={`Проверить пинг ключа ${sec.title}`}
+                            disabled={busyPing || sec.totalCount === 0}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              void onPingSingleSub(sec.id)
+                            }}
+                            className="p-1 rounded text-[#F59E0B] hover:text-[#FCD34D] hover:bg-[#1E1E1E] transition-colors disabled:opacity-40"
+                          >
+                            <Zap className="w-3.5 h-3.5" strokeWidth={1.7} />
+                          </button>
+                        </Tooltip>
+                      )}
                       {!sec.isManual && onRefreshSingleSub && (
                         <Tooltip content="Обновить подписку">
                           <button
@@ -2283,74 +2376,99 @@ export const ServerList: React.FC<ServerListProps> = ({
                     </div>
                   )}
 
-                  {!sec.isManual && sec.lastRefreshDiff && (() => {
-                    const d = sec.lastRefreshDiff
-                    const added = d.addedNames || []
-                    const removed = d.removedNames || []
-                    const edited = (d.userRenamedCount || 0) + (d.userIconCount || 0)
-                    const isOpen = Boolean(expandedDiffIds[sec.id])
+                  {!sec.isManual && sec.updates.length > 0 && !sec.updatesHidden && (() => {
+                    const cards = sec.updates
+                    const activeIdx = Math.min(activeUpdateTabBySub[sec.id] || 0, cards.length - 1)
+                    const card = cards[activeIdx] || cards[0]
+                    const hasUnread = Boolean(sec.updatesHash && sec.updatesHash !== sec.updatesReadHash)
+                    const toneWrap =
+                      card.tone === 'warn'
+                        ? 'border-[#F59E0B]/35 bg-gradient-to-r from-[#1C160C] via-[#121217] to-[#0E131B]'
+                        : card.tone === 'success'
+                          ? 'border-[#10B981]/35 bg-gradient-to-r from-[#0B1C16] via-[#0E1519] to-[#0E131B]'
+                          : 'border-[#00FFFF]/30 bg-gradient-to-r from-[#0A1922] via-[#0E151D] to-[#0E131B]'
+                    const badgeCls =
+                      card.tone === 'warn'
+                        ? 'bg-[#F59E0B]/20 text-[#FCD34D] border-[#F59E0B]/40'
+                        : card.tone === 'success'
+                          ? 'bg-[#10B981]/20 text-[#6EE7B7] border-[#10B981]/40'
+                          : 'bg-[#00FFFF]/15 text-[#67E8F9] border-[#00FFFF]/35'
                     return (
                       <div
                         onClick={(e) => e.stopPropagation()}
-                        className="ml-6 rounded-lg border border-[#00FFFF]/25 bg-[#0C161D] px-2.5 py-1.5 text-[10px] font-mono space-y-1.5"
+                        className={`ml-6 rounded-xl border px-3 py-2 text-[11px] space-y-1.5 shadow-[0_4px_18px_rgba(0,0,0,0.28)] ${toneWrap}`}
                       >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setExpandedDiffIds((prev) => ({ ...prev, [sec.id]: !isOpen }))}
-                            className="flex flex-wrap items-center gap-2 text-left text-[#CBD5E1] hover:text-white"
-                          >
-                            <span className="text-[#00FFFF] font-semibold">Обновление «{sec.title}»:</span>
-                            {added.length > 0 && <span className="text-[#34D399]">+{added.length} добавлено</span>}
-                            {removed.length > 0 && <span className="text-[#F87171]">-{removed.length} убрано</span>}
-                            {edited > 0 && (
-                              <span className="text-[#FBBF24]">
-                                сохранены ваши правки ({d.userRenamedCount || 0} имен, {d.userIconCount || 0} иконок)
-                              </span>
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1 space-y-1">
+                            {cards.length > 1 && (
+                              <div className="flex flex-wrap items-center gap-1 pb-0.5">
+                                {cards.map((c, idx) => (
+                                  <button
+                                    key={c.id || idx}
+                                    type="button"
+                                    onClick={() => {
+                                      setActiveUpdateTabBySub((prev) => ({ ...prev, [sec.id]: idx }))
+                                      if (hasUnread && onSetSubUpdatesState) {
+                                        void onSetSubUpdatesState(sec.id, false, true)
+                                      }
+                                    }}
+                                    className={`px-2 py-0.5 rounded-md text-[10px] font-mono transition-colors border ${
+                                      idx === activeIdx
+                                        ? 'bg-[#00FFFF]/15 border-[#00FFFF]/45 text-[#F8FAFC]'
+                                        : 'bg-white/[0.03] border-white/[0.07] text-[#94A3B8] hover:text-white'
+                                    }`}
+                                  >
+                                    {c.badge ? `${c.badge} · ` : ''}
+                                    {c.title.length > 26 ? c.title.slice(0, 26) + '...' : c.title}
+                                  </button>
+                                ))}
+                              </div>
                             )}
-                            {(added.length > 0 || removed.length > 0) && (
-                              <span className="text-[#64748B] underline">{isOpen ? 'скрыть список' : 'подробнее'}</span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Bell className="w-3.5 h-3.5 text-[#00FFFF] shrink-0" strokeWidth={1.7} />
+                              {card.badge && (
+                                <span className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold uppercase border ${badgeCls}`}>
+                                  {card.badge}
+                                </span>
+                              )}
+                              <span className="font-semibold text-[#F8FAFC] truncate">{card.title}</span>
+                              {card.date && (
+                                <span className="text-[10px] font-mono text-[#64748B] tabular-nums">{card.date}</span>
+                              )}
+                              {hasUnread && (
+                                <span className="w-1.5 h-1.5 rounded-full bg-[#F59E0B] shadow-[0_0_6px_#F59E0B]" />
+                              )}
+                            </div>
+                            {card.body && (
+                              <p className="text-[11px] text-[#CBD5E1] whitespace-pre-line leading-relaxed">
+                                {card.body}
+                              </p>
                             )}
-                          </button>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            {edited > 0 && onResetSubCustomizations && (
+                            {card.url && (
                               <button
                                 type="button"
-                                onClick={() => setConfirmResetSub({ id: sec.id, title: sec.title })}
-                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#F59E0B]/15 hover:bg-[#F59E0B]/25 border border-[#F59E0B]/35 text-[#FBBF24]"
+                                onClick={() => void OpenExternalURL(card.url!)}
+                                className="inline-flex items-center gap-1 text-[10px] font-mono text-[#38BDF8] hover:text-[#7DD3FC] pt-0.5"
                               >
-                                <RotateCcw className="w-2.5 h-2.5" />
-                                <span>Вернуть как в ключе</span>
+                                <ExternalLink className="w-3 h-3" strokeWidth={1.7} />
+                                <span>Подробнее</span>
                               </button>
                             )}
-                            {onDismissSubDiff && (
+                          </div>
+                          {onSetSubUpdatesState && (
+                            <Tooltip content="Скрыть вкладку (значок колокольчика останется в шапке ключа)" side="left">
                               <button
                                 type="button"
-                                aria-label="Скрыть уведомление об обновлении"
-                                onClick={() => void onDismissSubDiff(sec.id)}
-                                className="p-0.5 rounded text-[#64748B] hover:text-white"
+                                aria-label="Скрыть вкладку обновления"
+                                onClick={() => void onSetSubUpdatesState(sec.id, true, true)}
+                                className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-mono text-[#94A3B8] hover:text-white hover:bg-white/[0.08] transition-colors"
                               >
+                                <span>Скрыть</span>
                                 <X className="w-3 h-3" />
                               </button>
-                            )}
-                          </div>
+                            </Tooltip>
+                          )}
                         </div>
-                        {isOpen && (added.length > 0 || removed.length > 0) && (
-                          <div className="pt-1 border-t border-white/[0.07] space-y-1 text-[10px]">
-                            {added.length > 0 && (
-                              <div className="text-[#6EE7B7]">
-                                <span className="text-[#34D399] font-semibold">Добавлены:</span>{' '}
-                                {added.map((n) => stripFlagEmojis(n)).join(', ')}
-                              </div>
-                            )}
-                            {removed.length > 0 && (
-                              <div className="text-[#FCA5A5]">
-                                <span className="text-[#F87171] font-semibold">Удалены из ключа:</span>{' '}
-                                {removed.map((n) => stripFlagEmojis(n)).join(', ')}
-                              </div>
-                            )}
-                          </div>
-                        )}
                       </div>
                     )
                   })()}

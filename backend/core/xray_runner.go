@@ -27,6 +27,64 @@ import (
 	"valtis-next/backend/protocols/aegis"
 )
 
+// isSingleProxyXrayJSON reports whether rawJSON is a single-outbound Xray JSON config
+// (no balancers/observatory, no dialerProxy/proxySettings chains) that can safely share ONE fast xray.exe batch process!
+func isSingleProxyXrayJSON(rawJSON string) bool {
+	s := strings.TrimSpace(rawJSON)
+	if s == "" {
+		return false
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(s), &doc); err != nil {
+		return false
+	}
+	if _, ok := doc["burstObservatory"].(map[string]any); ok {
+		return false
+	}
+	if _, ok := doc["observatory"].(map[string]any); ok {
+		return false
+	}
+	if rt, ok := doc["routing"].(map[string]any); ok {
+		if bals, ok := rt["balancers"].([]any); ok && len(bals) > 0 {
+			return false
+		}
+	}
+	rawObs, ok := doc["outbounds"].([]any)
+	if !ok || len(rawObs) == 0 {
+		return false
+	}
+	proxyCount := 0
+	for _, it := range rawObs {
+		m, ok := it.(map[string]any)
+		if !ok || m == nil {
+			continue
+		}
+		proto := strings.ToLower(strings.TrimSpace(asJSONString(m["protocol"])))
+		if proto == "" || proto == "freedom" || proto == "blackhole" || proto == "dns" || proto == "loopback" {
+			continue
+		}
+		if ss, ok := m["streamSettings"].(map[string]any); ok {
+			if so, ok := ss["sockopt"].(map[string]any); ok {
+				if dp, dpOK, _ := jsonFieldCI(so, "dialerProxy"); dpOK && hasNonEmptyJSONValue(dp) {
+					return false
+				}
+			}
+		}
+		if ps, psOK, _ := jsonFieldCI(m, "proxySettings"); psOK && ps != nil {
+			if pm, ok := ps.(map[string]any); ok {
+				if tv, tvOK, _ := jsonFieldCI(pm, "tag"); tvOK && hasNonEmptyJSONValue(tv) {
+					return false
+				}
+			}
+		}
+		proxyCount++
+		if proxyCount > 1 {
+			return false
+		}
+	}
+	return proxyCount == 1
+}
+
 // RequiresXrayCore reports whether a profile uses Xray-specific transports, encryption, or full Xray JSON balancers
 // (e.g. XHTTP / SplitHTTP, VLESS ML-KEM-768, AUTO/LTE-AUTO Xray JSON balancers, or VALTIS-Aegis XHTTP/CDN gears).
 func RequiresXrayCore(p Profile) bool {
@@ -770,6 +828,20 @@ func buildHardenedFullXrayConfig(rawJSON string, socksPort int, socksUser, socks
 		catchAll["outboundTag"] = firstProxyTag
 	}
 	cleanRules = append(cleanRules, catchAll)
+
+	// Avoid local DNS hangs inside Xray when all geoip/IP routing rules were stripped (common in Happ JSON exports).
+	hasIPRule := false
+	for _, cr := range cleanRules {
+		if rm, ok := cr.(map[string]any); ok {
+			if _, ok := rm["ip"]; ok {
+				hasIPRule = true
+				break
+			}
+		}
+	}
+	if !hasIPRule && strings.EqualFold(domainStrategy, "IPIfNonMatch") {
+		domainStrategy = "AsIs"
+	}
 
 	routingOut := map[string]any{
 		"domainStrategy": domainStrategy,

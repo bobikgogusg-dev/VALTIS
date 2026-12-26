@@ -138,8 +138,9 @@ type Settings struct {
 	RateLimitSec     int           `json:"rateLimitSec"`     // max 1 probe per location per 30s
 	CacheTTLSec      int           `json:"cacheTtlSec"`      // default 60s cache
 	ProviderEndpoint string        `json:"providerEndpoint"` // optional provider override probe URL
-	QuickPingMode    QuickPingMode `json:"quickPingMode"`    // cloudflare_204 (default) | cloudflare_trace | gstatic_204 | dual_real | custom_cloudflare | availability_only | protocol_handshake | tcp_only
+	QuickPingMode    QuickPingMode `json:"quickPingMode"`    // smart_universal (default) | clash_unified | happ_proxy | cloudflare_204 | ...
 	PingOrder        PingOrder     `json:"pingOrder"`        // top_down (default) | bottom_up | fastest_first | interleaved
+	PingLoadMode     PingLoadMode  `json:"pingLoadMode"`     // default (balanced) | blocks (lag-free chunks) | medium | all_at_once
 	CustomPingURL    string        `json:"customPingUrl"`    // optional user Cloudflare Worker / custom 204 URL
 	SpikeAction      SpikeAction   `json:"spikeAction"`      // recheck (default) | mark_only | off
 	SpikeDeltaMs     int           `json:"spikeDeltaMs"`     // absolute jump threshold in ms (default 80)
@@ -161,7 +162,8 @@ func DefaultSettings() Settings {
 		RateLimitSec:    DefaultRateLimitS,
 		CacheTTLSec:     DefaultCacheTTLS,
 		QuickPingMode:   QuickModeSmartUniversal,
-		PingOrder:       PingOrderTopDown,
+		PingOrder:       PingOrderFastPriority,
+		PingLoadMode:    PingLoadDefault,
 		SpikeAction:     SpikeActionRecheck,
 		SpikeDeltaMs:    DefaultSpikeDeltaMs,
 		SpikeRatio:      DefaultSpikeRatio,
@@ -215,6 +217,7 @@ func (s *Settings) Normalize() {
 	}
 	s.QuickPingMode = NormalizeQuickPingMode(string(s.QuickPingMode))
 	s.PingOrder = NormalizePingOrder(string(s.PingOrder))
+	s.PingLoadMode = NormalizePingLoadMode(string(s.PingLoadMode))
 	if cleanCustom, err := ValidateProbeURL(s.CustomPingURL, true, allowLB); err == nil {
 		s.CustomPingURL = cleanCustom
 	} else {

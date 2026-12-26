@@ -32,6 +32,7 @@ import {
   GetDeviceInfo,
   GetPacketTuning,
   GetPingConfig,
+  GetPingLoadCatalog,
   GetPingModeCatalog,
   GetPingOrderCatalog,
   GetPingStats,
@@ -65,6 +66,7 @@ import type { Config as PingConfig, Stats as PingStats } from '../../wailsjs/val
 import type { Node as PoolNode } from '../../wailsjs/valtis-next/backend/pool/models'
 import type {
   HealthTransitionEvent,
+  PingLoadInfo,
   PingModeInfo,
   PingOrderInfo,
   Settings as ProbeSettings,
@@ -247,6 +249,7 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
   const [pingStats, setPingStats] = useState<PingStats | null>(null)
   const [pingModes, setPingModes] = useState<PingModeInfo[]>([])
   const [pingOrders, setPingOrders] = useState<PingOrderInfo[]>([])
+  const [pingLoads, setPingLoads] = useState<PingLoadInfo[]>([])
   const [spikeActions, setSpikeActions] = useState<SpikeActionInfo[]>([])
   const [probeCfg, setProbeCfg] = useState<ProbeSettings | null>(null)
   const [probeEvents, setProbeEvents] = useState<HealthTransitionEvent[]>([])
@@ -282,7 +285,7 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
 
   const loadAdvancedData = useCallback(async () => {
     try {
-      const [pc, ps, prCfg, prEv, prLogs, pk, cp, cs, pn, sh, presets, dev, pmCat, poCat, spCat] = await Promise.all([
+      const [pc, ps, prCfg, prEv, prLogs, pk, cp, cs, pn, sh, presets, dev, pmCat, poCat, plCat, spCat] = await Promise.all([
         GetPingConfig(),
         GetPingStats(),
         GetProbeSettings(),
@@ -297,12 +300,14 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
         GetDeviceInfo().catch(() => null),
         GetPingModeCatalog().catch(() => []),
         GetPingOrderCatalog().catch(() => []),
+        GetPingLoadCatalog().catch(() => []),
         GetSpikeActionCatalog().catch(() => []),
       ])
       setPingCfg(pc)
       setPingStats(ps)
       setPingModes(pmCat || [])
       setPingOrders(poCat || [])
+      setPingLoads(plCat || [])
       setSpikeActions(spCat || [])
       setProbeCfg(prCfg)
       setProbeEvents(prEv || [])
@@ -697,26 +702,27 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
                 </div>
 
                 {/* Custom Cloudflare Worker URL + Batch Ping Order (default: Top-to-Bottom) */}
-                <div className="px-4 py-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="px-4 py-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <label className="space-y-1">
                     <div className="flex items-center gap-1.5">
                       <span className="text-[11px] text-[#CBD5E1] font-medium">Порядок проверки локаций</span>
                       <InfoButton
                         heading="Порядок проверки списка локаций"
-                        body="По умолчанию VALTIS проверяет локации строго сверху вниз, чтобы верхние серверы заполнялись первыми. Можно переключить на снизу вверх, сначала быстрые или чередование серверов."
+                        body="По умолчанию VALTIS сначала мгновенно проверяет быстрые одиночные локации (сразу появляются на экране без ожидания), а затем по приоритету до самого конца проверяет тяжелые авто-балансировщики и медленные узлы. В настройках можно переключить на строго сверху вниз, снизу вверх, сначала быстрые или чередование."
                         side="bottom"
                       />
                     </div>
                     <select
                       aria-label="Порядок проверки локаций"
-                      value={probeCfg.pingOrder || 'top_down'}
+                      value={probeCfg.pingOrder || 'fast_priority'}
                       onChange={(e) => setProbeCfg({ ...probeCfg, pingOrder: e.target.value as ProbeSettings['pingOrder'] })}
                       className="w-full px-2.5 py-1.5 rounded-md bg-[#0A0A0A] border border-[#262626] text-[#EDEDED] focus:outline-none focus:border-[#00FFFF]"
                     >
                       {(pingOrders.length > 0
                         ? pingOrders
                         : [
-                            { id: 'top_down', name: 'Сверху вниз (по умолчанию)', description: '' },
+                            { id: 'fast_priority', name: 'Сначала быстрые, затем остальные (по умолчанию)', description: '' },
+                            { id: 'top_down', name: 'Сверху вниз', description: '' },
                             { id: 'bottom_up', name: 'Снизу вверх', description: '' },
                             { id: 'fastest_first', name: 'Сначала быстрые', description: '' },
                             { id: 'interleaved', name: 'Чередование серверов', description: '' },
@@ -724,6 +730,42 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
                       ).map((ord) => (
                         <option key={ord.id} value={ord.id}>
                           {ord.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="space-y-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] text-[#CBD5E1] font-medium">Режим нагрузки пинга</span>
+                      <InfoButton
+                        heading="Режим нагрузки (скорость и плавность теста)"
+                        body={
+                          '• По умолчанию: сбалансированная скорость и стабильность.\n' +
+                          '• Поэтапно блоками: по 4-5 серверов пачкой с паузой между блоками (ноль лагов на слабом ПК, старом роутере или мобильном интернете).\n' +
+                          '• Средний: ровный поток (до 6 потоков / 4 при VPN) для нестабильного Wi-Fi или LTE.\n' +
+                          '• Все сразу: максимальный параллелизм (до 16 потоков) для быстрого интернета и мощных ПК.'
+                        }
+                        side="bottom"
+                      />
+                    </div>
+                    <select
+                      aria-label="Режим нагрузки теста пинга"
+                      value={probeCfg.pingLoadMode || 'default'}
+                      onChange={(e) => setProbeCfg({ ...probeCfg, pingLoadMode: e.target.value as ProbeSettings['pingLoadMode'] })}
+                      className="w-full px-2.5 py-1.5 rounded-md bg-[#0A0A0A] border border-[#262626] text-[#EDEDED] focus:outline-none focus:border-[#00FFFF]"
+                    >
+                      {(pingLoads.length > 0
+                        ? pingLoads
+                        : [
+                            { id: 'default', name: 'По умолчанию (Сбалансированный)', description: '' },
+                            { id: 'blocks', name: 'Поэтапно блоками (Щадящий, без лагов)', description: '' },
+                            { id: 'medium', name: 'Средний (Ровный и стабильный)', description: '' },
+                            { id: 'all_at_once', name: 'Все сразу (Максимально быстро)', description: '' },
+                          ]
+                      ).map((lm) => (
+                        <option key={lm.id} value={lm.id}>
+                          {lm.name}
                         </option>
                       ))}
                     </select>

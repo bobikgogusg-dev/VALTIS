@@ -29,7 +29,9 @@ import {
   SetSubscriptionIcon,
   SetSubscriptionOrder,
   SetSubscriptionTags,
+  SetSubscriptionUpdatesState,
   StartFullProbe,
+  StartQuickPingForSubscription,
   StartQuickPingWithMode,
   ToggleSubscriptionCollapse,
   ToggleSubscriptionPin,
@@ -159,7 +161,9 @@ interface ServersStore {
   setSubscriptionTags: (subId: string, tags: string[]) => Promise<void>
   startQuickPingAll: (force?: boolean) => Promise<void>
   startQuickPingWithMode: (mode: string, force?: boolean) => Promise<void>
+  startQuickPingForSubscription: (subId: string, force?: boolean) => Promise<void>
   setQuickPingModeAndRun: (mode: string) => Promise<void>
+  setPingLoadMode: (loadMode: string) => Promise<void>
   forceRefreshAll: () => Promise<void>
   cancelQuickPing: () => Promise<void>
   pingAll: () => Promise<void>
@@ -173,6 +177,7 @@ interface ServersStore {
   setSubscriptionIcon: (subId: string, icon: string) => Promise<void>
   setSubscriptionExpiryDisplay: (subId: string, format: string, label: string, warnDays: number) => Promise<void>
   dismissSubRefreshDiff: (subId: string) => Promise<void>
+  setSubUpdatesState: (subId: string, hidden: boolean, markRead: boolean) => Promise<void>
   resetSubCustomizations: (subId: string) => Promise<void>
   setProfileStyle: (profileId: string, style: CardStyle) => Promise<void>
   setProtocolFilter: (proto: string) => void
@@ -865,7 +870,7 @@ export const useServersStore = create<ServersStore>((set, get) => ({
       probeProgress: { running: true, done: 0, total, currentName: '' },
     })
     try {
-      const targetMode = (mode || get().probeSettings?.quickPingMode || 'cloudflare_204').trim()
+      const targetMode = (mode || get().probeSettings?.quickPingMode || 'smart_universal').trim()
       const prog = await StartQuickPingWithMode(targetMode, force, runToken)
       if (get().activeRunToken !== runToken) return
       if (!prog.running) {
@@ -880,6 +885,64 @@ export const useServersStore = create<ServersStore>((set, get) => ({
         error: e instanceof Error ? e.message : String(e),
       })
     }
+  },
+
+  startQuickPingForSubscription: async (subId: string, force = true) => {
+    const cleanSub = (subId || '').trim()
+    if (!cleanSub) {
+      await get().startQuickPingAll(force)
+      return
+    }
+    const allProfs = get().profiles
+    const knownSubIds = new Set(get().subscriptions.map((s) => s.id))
+    const scoped =
+      cleanSub === '__manual__'
+        ? allProfs.filter((p) => !p.subId || !knownSubIds.has(p.subId))
+        : allProfs.filter((p) => p.subId === cleanSub)
+    if (scoped.length === 0) return
+
+    const refMap: Record<string, boolean> = {}
+    for (const p of scoped) {
+      refMap[p.id] = true
+    }
+    const runToken = `sub-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    set({
+      busyPing: true,
+      refreshingIds: refMap,
+      error: '',
+      activeRunToken: runToken,
+      probeProgress: { running: true, done: 0, total: scoped.length, currentName: '' },
+    })
+    try {
+      const targetMode = (get().probeSettings?.quickPingMode || 'smart_universal').trim()
+      const prog = await StartQuickPingForSubscription(cleanSub, targetMode, force, runToken)
+      if (get().activeRunToken !== runToken) return
+      if (!prog.running) {
+        set({ busyPing: false, refreshingIds: {}, probeProgress: prog })
+      }
+    } catch (e: unknown) {
+      if (get().activeRunToken !== runToken) return
+      set({
+        busyPing: false,
+        refreshingIds: {},
+        probeProgress: null,
+        error: e instanceof Error ? e.message : String(e),
+      })
+    }
+  },
+
+  setPingLoadMode: async (loadMode: string) => {
+    const clean = (loadMode || 'default').trim()
+    try {
+      const cur = get().probeSettings || (await GetProbeSettings())
+      if (cur) {
+        const updated = await UpdateProbeSettings({
+          ...cur,
+          pingLoadMode: clean as ProbeSettings['pingLoadMode'],
+        })
+        if (updated) set({ probeSettings: updated })
+      }
+    } catch {}
   },
 
   setQuickPingModeAndRun: async (mode: string) => {
@@ -1057,6 +1120,11 @@ export const useServersStore = create<ServersStore>((set, get) => ({
 
   dismissSubRefreshDiff: async (subId: string) => {
     const subs = await DismissSubscriptionRefreshDiff(subId)
+    set({ subscriptions: Array.isArray(subs) ? subs : get().subscriptions })
+  },
+
+  setSubUpdatesState: async (subId: string, hidden: boolean, markRead: boolean) => {
+    const subs = await SetSubscriptionUpdatesState(subId, hidden, markRead)
     set({ subscriptions: Array.isArray(subs) ? subs : get().subscriptions })
   },
 

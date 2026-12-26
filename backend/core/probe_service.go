@@ -124,6 +124,11 @@ func (s *CoreService) GetPingOrderCatalog() []probe.PingOrderInfo {
 	return probe.PingOrderCatalog()
 }
 
+// GetPingLoadCatalog returns all selectable batch ping load/concurrency profiles (default, blocks, medium, all_at_once).
+func (s *CoreService) GetPingLoadCatalog() []probe.PingLoadInfo {
+	return probe.PingLoadCatalog()
+}
+
 // GetSpikeActionCatalog returns all selectable ping spike handling policies with (i) explanations.
 func (s *CoreService) GetSpikeActionCatalog() []probe.SpikeActionInfo {
 	return probe.SpikeActionCatalog()
@@ -199,8 +204,18 @@ func (s *CoreService) StartQuickPingAll(force bool) ProbeProgress {
 }
 
 // StartQuickPingWithMode launches a non-blocking, cancellable batch ping or availability check
-// using the specified mode and correlated client runToken (strictly prevents stale events from prior runs).
+// across ALL profiles using the specified mode and correlated client runToken.
 func (s *CoreService) StartQuickPingWithMode(modeRaw string, force bool, runToken string) ProbeProgress {
+	return s.startQuickPingScoped("", modeRaw, force, runToken)
+}
+
+// StartQuickPingForSubscription launches a non-blocking, cancellable batch ping strictly for ONE subscription
+// (pass "__manual__" for manual/non-subscription keys), triggered by the per-key ping button.
+func (s *CoreService) StartQuickPingForSubscription(subID, modeRaw string, force bool, runToken string) ProbeProgress {
+	return s.startQuickPingScoped(strings.TrimSpace(subID), modeRaw, force, runToken)
+}
+
+func (s *CoreService) startQuickPingScoped(subID, modeRaw string, force bool, runToken string) ProbeProgress {
 	s.ensureProbeEngine()
 	pSettings := s.probeOrch.Settings()
 	mode := probe.NormalizeQuickPingMode(modeRaw)
@@ -208,6 +223,7 @@ func (s *CoreService) StartQuickPingWithMode(modeRaw string, force bool, runToke
 		mode = pSettings.QuickPingMode
 	}
 	order := pSettings.PingOrder
+	loadMode := pSettings.PingLoadMode
 	customURL := pSettings.CustomPingURL
 	s.mu.Lock()
 	if s.quickCancel != nil {
@@ -220,7 +236,26 @@ func (s *CoreService) StartQuickPingWithMode(modeRaw string, force bool, runToke
 	if token == "" {
 		token = fmt.Sprintf("b-%d", batchID)
 	}
-	profs := append([]Profile(nil), s.profiles...)
+	var profs []Profile
+	if subID == "" {
+		profs = append([]Profile(nil), s.profiles...)
+	} else if subID == "__manual__" {
+		knownSubs := make(map[string]bool, len(s.subscriptions))
+		for _, sub := range s.subscriptions {
+			knownSubs[sub.ID] = true
+		}
+		for _, p := range s.profiles {
+			if p.SubID == "" || !knownSubs[p.SubID] {
+				profs = append(profs, p)
+			}
+		}
+	} else {
+		for _, p := range s.profiles {
+			if p.SubID == subID {
+				profs = append(profs, p)
+			}
+		}
+	}
 	lockedSubIDs := make(map[string]bool)
 	for _, sub := range s.subscriptions {
 		if sub.HideServerIP {
@@ -384,6 +419,7 @@ func (s *CoreService) StartQuickPingWithMode(modeRaw string, force bool, runToke
 				CustomPingURL:    customURL,
 				QuickMode:        mode,
 				PingOrder:        order,
+				LoadMode:         loadMode,
 				Seed:             seed,
 				Registry:         reg,
 				Cache:            s.urlTestCache,

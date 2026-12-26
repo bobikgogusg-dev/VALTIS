@@ -302,12 +302,23 @@ export const PingTest: React.FC<PingTestProps> = ({
       'Настроить реакцию на скачки и пороги (+мс / множитель) можно в Настройки -> Пинг и пробы.'
     : ''
 
+  const hardDeadTag = (() => {
+    if (!isHardDead) return ''
+    if (rawReason.includes('refused')) return 'отказ'
+    if (rawReason.includes('tls_handshake_fail')) return 'TLS'
+    if (rawReason.includes('config_invalid') || rawReason.includes('unsupported_transport')) return 'конфиг'
+    if (rawReason.includes('xray_missing')) return 'Xray'
+    return 'недоступно'
+  })()
+
   const statusInfoHeading = isTCPDegraded
-    ? 'TCP доступен, но VPN-пинг не проверен'
+    ? 'TCP доступен, но VPN-пинг н/д'
     : isMeasureTimeout
-      ? 'Таймаут замера пинга (не значит, что не работает)'
+      ? isAvailOnly
+        ? 'Н/Д (недоступно за 2.0с)'
+        : 'Н/Д · таймаут замера (не значит, что не работает)'
       : isHardDead
-        ? 'Локация не отвечает'
+        ? 'Н/Д (локация недоступна)'
         : ''
 
   const statusInfoBody = isTCPDegraded
@@ -400,9 +411,19 @@ export const PingTest: React.FC<PingTestProps> = ({
                 <span className="text-[10px] font-normal text-[#8A8A8A]">(пинг н/д)</span>
               </>
             ) : isMeasureTimeout ? (
-              <span>Таймаут замера</span>
+              <>
+                <span>Н/Д</span>{' '}
+                <span className="text-[10px] font-normal text-[#F59E0B]/80">
+                  ({isAvailOnly ? 'недоступно' : 'таймаут'})
+                </span>
+              </>
             ) : isHardDead ? (
-              <span>Не работает</span>
+              <>
+                <span>Н/Д</span>{' '}
+                <span className="text-[10px] font-normal text-[#EF4444]/85">
+                  ({hardDeadTag === 'недоступно' ? 'недоступно' : `недоступно · ${hardDeadTag}`})
+                </span>
+              </>
             ) : isUnknown ? (
               <span className="text-[#5A5A5A]">отменено</span>
             ) : (

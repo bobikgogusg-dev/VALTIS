@@ -9,6 +9,8 @@ export {
     HostKind,
     LayerName,
     LayerResult,
+    PingLoadInfo,
+    PingLoadMode,
     PingModeInfo,
     PingOrder,
     PingOrderInfo,

@@ -104,11 +104,25 @@ func (c *SubscriptionTSPUConfig) Normalize() {
 	}
 }
 
-// SubscriptionRefreshDiff records exact additions, removals, and preserved user edits after refreshing a subscription.
+// SubscriptionUpdateCard represents an owner-authored update / changelog card
+// delivered via subscription headers (`valtis-updates` / `x-valtis-updates` / `valtis-update-title`).
+// Users can hide/collapse the card; unread updates glow the notification bell badge on the subscription header.
+type SubscriptionUpdateCard struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	Body  string `json:"body"`
+	Badge string `json:"badge,omitempty"` // e.g. "NEW", "ВАЖНО", "v2.0"
+	Tone  string `json:"tone,omitempty"`  // "info" | "success" | "warn"
+	Date  string `json:"date,omitempty"`  // e.g. "26.12.2026"
+	URL   string `json:"url,omitempty"`   // validated https:// / http:// / tg:// link
+}
+
+// SubscriptionRefreshDiff records exact additions, removals, parameter updates, and preserved user edits after refreshing a subscription.
 type SubscriptionRefreshDiff struct {
 	UpdatedAt        int64    `json:"updatedAt"`
 	AddedNames       []string `json:"addedNames,omitempty"`
 	RemovedNames     []string `json:"removedNames,omitempty"`
+	UpdatedNames     []string `json:"updatedNames,omitempty"`
 	UserRenamedCount int      `json:"userRenamedCount,omitempty"`
 	UserIconCount    int      `json:"userIconCount,omitempty"`
 	TotalAfter       int      `json:"totalAfter"`
@@ -161,6 +175,10 @@ type Subscription struct {
 	ExpiryUserTouched   bool                     `json:"expiryUserTouched,omitempty"`
 	RoutingLink         string                   `json:"routingLink,omitempty"`
 	LastRefreshDiff     *SubscriptionRefreshDiff `json:"lastRefreshDiff,omitempty"`
+	Updates             []SubscriptionUpdateCard `json:"updates,omitempty"`
+	UpdatesHash         string                   `json:"updatesHash,omitempty"`
+	UpdatesReadHash     string                   `json:"updatesReadHash,omitempty"`
+	UpdatesHidden       bool                     `json:"updatesHidden,omitempty"`
 }
 
 // FetchOptions controls HWID, User-Agent spoofing, and optional active-tunnel proxy routing
@@ -556,6 +574,121 @@ func decodeSubMetaValue(raw string) string {
 	return strings.TrimSpace(t)
 }
 
+func sanitizeUpdateTone(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "success", "green", "ok":
+		return "success"
+	case "warn", "warning", "amber", "important":
+		return "warn"
+	default:
+		return "info"
+	}
+}
+
+func parseOwnerUpdatesMetadata(pickMeta func(keys ...string) string, sub *Subscription) {
+	if sub == nil {
+		return
+	}
+	var parsed []SubscriptionUpdateCard
+
+	// Format A: JSON array or single JSON object in `valtis-updates` / `x-valtis-updates` / `sub-updates` / `changelog`
+	rawUpdates := strings.TrimSpace(pickMeta("valtis-updates", "x-valtis-updates", "sub-updates", "profile-updates", "x-valtis-changelog", "changelog"))
+	if rawUpdates != "" {
+		rawUpdates = strings.ReplaceAll(rawUpdates, `\n`, "\n")
+		if strings.HasPrefix(rawUpdates, "[") {
+			var arr []SubscriptionUpdateCard
+			if json.Unmarshal([]byte(rawUpdates), &arr) == nil {
+				parsed = append(parsed, arr...)
+			}
+		} else if strings.HasPrefix(rawUpdates, "{") {
+			var one SubscriptionUpdateCard
+			if json.Unmarshal([]byte(rawUpdates), &one) == nil {
+				parsed = append(parsed, one)
+			}
+		} else {
+			// Plain text fallback: "Title | Body" or multiline text
+			title := "Обновление ключа"
+			body := rawUpdates
+			if parts := strings.SplitN(rawUpdates, "|", 2); len(parts) == 2 && strings.TrimSpace(parts[0]) != "" && strings.TrimSpace(parts[1]) != "" {
+				title = strings.TrimSpace(parts[0])
+				body = strings.TrimSpace(parts[1])
+			}
+			parsed = append(parsed, SubscriptionUpdateCard{
+				Title: title,
+				Body:  body,
+				Badge: "NEW",
+				Tone:  "info",
+			})
+		}
+	}
+
+	// Format B: Simple individual headers (`valtis-update-title` + `valtis-update-body` + optional badge/tone/date/url)
+	uTitle := strings.TrimSpace(pickMeta("valtis-update-title", "x-valtis-update-title", "update-title"))
+	uBody := strings.TrimSpace(pickMeta("valtis-update-body", "x-valtis-update-body", "update-body"))
+	if uTitle != "" || uBody != "" {
+		uBody = strings.ReplaceAll(uBody, `\n`, "\n")
+		parsed = append(parsed, SubscriptionUpdateCard{
+			Title: firstNonEmpty(uTitle, "Обновление ключа"),
+			Body:  uBody,
+			Badge: strings.TrimSpace(pickMeta("valtis-update-badge", "x-valtis-update-badge")),
+			Tone:  strings.TrimSpace(pickMeta("valtis-update-tone", "x-valtis-update-tone")),
+			Date:  strings.TrimSpace(pickMeta("valtis-update-date", "x-valtis-update-date")),
+			URL:   strings.TrimSpace(pickMeta("valtis-update-url", "x-valtis-update-url")),
+		})
+	}
+
+	if len(parsed) == 0 {
+		return
+	}
+
+	const maxUpdateCards = 5
+	clean := make([]SubscriptionUpdateCard, 0, min(len(parsed), maxUpdateCards))
+	var hashBuf strings.Builder
+	for i, c := range parsed {
+		if len(clean) >= maxUpdateCards {
+			break
+		}
+		title := sanitizeMetadataText(c.Title, 120)
+		body := sanitizeMetadataText(strings.ReplaceAll(c.Body, `\n`, "\n"), 4096)
+		if title == "" && body == "" {
+			continue
+		}
+		if title == "" {
+			title = fmt.Sprintf("Обновление #%d", i+1)
+		}
+		badge := sanitizeMetadataText(c.Badge, 24)
+		dateStr := sanitizeMetadataText(c.Date, 32)
+		tone := sanitizeUpdateTone(c.Tone)
+		safeURL := sanitizeMetaURL(c.URL)
+		cid := sanitizeMetadataText(c.ID, 48)
+		if cid == "" {
+			cid = shortID(fmt.Sprintf("upd|%d|%s|%s|%s", i, title, body, dateStr))
+		}
+		card := SubscriptionUpdateCard{
+			ID:    cid,
+			Title: title,
+			Body:  body,
+			Badge: badge,
+			Tone:  tone,
+			Date:  dateStr,
+			URL:   safeURL,
+		}
+		clean = append(clean, card)
+		hashBuf.WriteString(card.ID)
+		hashBuf.WriteByte('|')
+		hashBuf.WriteString(card.Title)
+		hashBuf.WriteByte('|')
+		hashBuf.WriteString(card.Body)
+		hashBuf.WriteByte('|')
+		hashBuf.WriteString(card.Date)
+		hashBuf.WriteByte('\n')
+	}
+	if len(clean) > 0 {
+		sub.Updates = clean
+		sub.UpdatesHash = shortID("subupd|" + hashBuf.String())
+	}
+}
+
 func isSafeExternalURL(raw string) bool {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
@@ -687,6 +820,9 @@ func parseSubMetadata(h http.Header, rawBody string, sub *Subscription) {
 
 	// 1c. Per-Subscription Owner TSPU 16 KB Policy & Admin Lock (`lock-tspu-settings`, `tspu-16kb`, `tspu-fragment`, etc.)
 	parseOwnerTSPUMetadata(pickMeta, sub)
+
+	// 1c-2. Per-Subscription Owner Update / Changelog Cards (`valtis-updates`, `x-valtis-updates`, `valtis-update-title`/`body`)
+	parseOwnerUpdatesMetadata(pickMeta, sub)
 
 	// 1d. Per-Subscription Owner Pin, Sequence Order, Hashtags, Routing Profile, and Update Interval
 	if pinRaw := strings.ToLower(strings.TrimSpace(pickMeta("sub-pinned", "x-valtis-pinned", "profile-pinned", "pinned"))); pinRaw != "" {

@@ -57,6 +57,7 @@ export {
     SubscriptionRefreshDiff,
     SubscriptionTSPUConfig,
     SubscriptionTSPUEntry,
+    SubscriptionUpdateCard,
     TSPUGovernanceView,
     TUNServiceInfo,
     TrafficCountersState,

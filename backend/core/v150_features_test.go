@@ -105,38 +105,55 @@ func TestV150_ClashUnifiedKeepAliveAndClientCatalog(t *testing.T) {
 	}
 }
 
-func TestV150_SubscriptionRefreshDiffAndResetToKeyDefaults(t *testing.T) {
+func TestV150_OwnerUpdateCardsBellBadgeAndResetToKeyDefaults(t *testing.T) {
 	dir := t.TempDir()
 	svc := NewCoreService(NewSingBoxEngine(state.NewStateService()))
 	if err := svc.AttachStorage(filepath.Join(dir, "state.dat")); err != nil {
 		t.Fatalf("AttachStorage failed: %v", err)
 	}
+	// 1. Parse owner update cards from HTTP header (JSON array with 2 cards)
+	hdr := http.Header{}
+	hdr.Set("valtis-updates", `[{"id":"u1","title":"Добавили LTE-AUTO","body":"Теперь есть автовыбор для белых списков","badge":"NEW","tone":"success","date":"26.12.2026","url":"https://example.com/news"},{"id":"u2","title":"Защита ТСПУ","body":"Включен анти-16КБ профиль","badge":"ВАЖНО","tone":"warn"}]`)
+	subParsed := &Subscription{ID: "sub-a", Name: "Alpha", URL: "https://a.invalid/sub", OwnerTags: []string{"OwnerTag"}}
+	parseSubMetadata(hdr, "", subParsed)
+	if len(subParsed.Updates) != 2 || subParsed.UpdatesHash == "" {
+		t.Fatalf("expected 2 parsed owner update cards + hash, got %+v", subParsed.Updates)
+	}
+
 	p1 := Profile{ID: "p1", SubID: "sub-a", Name: "DE #1", Protocol: "vless"}
 	p2 := Profile{ID: "p2", SubID: "sub-a", Name: "PL #2", Protocol: "vless"}
-	svc.replaceSubscriptionProfiles(Subscription{ID: "sub-a", Name: "Alpha", URL: "https://a.invalid/sub", OwnerTags: []string{"OwnerTag"}}, []Profile{p1, p2})
+	svc.replaceSubscriptionProfiles(*subParsed, []Profile{p1, p2})
 
 	// User renames p1 and sets custom icon on p1 + custom sub icon
 	_, _ = svc.SetLocationOverride("p1", custom.LocationOverride{CustomName: "Моя Германия"})
 	_, _ = svc.SetProfileIcon("p1", "flag:DE")
 	_, _ = svc.SetSubscriptionIcon("sub-a", "flag:EU")
 
-	// Refresh removes p2 and adds p3
+	// Hide update card & mark read -> unread dot must clear, hidden stays persisted!
+	subs := svc.SetSubscriptionUpdatesState("sub-a", true, true)
+	if !subs[0].UpdatesHidden || subs[0].UpdatesReadHash != subParsed.UpdatesHash {
+		t.Fatalf("expected updates hidden & read hash persisted, got %+v", subs[0])
+	}
+
+	// Refresh with rotated profiles + a BRAND NEW owner update -> noisy LastRefreshDiff stays nil,
+	// hidden stays true, AND UpdatesHash != UpdatesReadHash so unread bell glows!
+	hdr2 := http.Header{}
+	hdr2.Set("valtis-updates", `[{"id":"u3","title":"Новые узлы Hysteria2","body":"Финляндия и Швеция доступны","badge":"NEW","tone":"info"}]`)
+	subParsed2 := &Subscription{ID: "sub-a", Name: "Alpha", URL: "https://a.invalid/sub", OwnerTags: []string{"OwnerTag"}}
+	parseSubMetadata(hdr2, "", subParsed2)
 	p3 := Profile{ID: "p3", SubID: "sub-a", Name: "FI #3", Protocol: "vless"}
-	svc.replaceSubscriptionProfiles(Subscription{ID: "sub-a", Name: "Alpha", URL: "https://a.invalid/sub", OwnerTags: []string{"OwnerTag"}}, []Profile{p1, p3})
+	svc.replaceSubscriptionProfiles(*subParsed2, []Profile{p1, p3})
 
-	subs := svc.GetSubscriptions()
-	if len(subs) != 1 || subs[0].LastRefreshDiff == nil {
-		t.Fatalf("expected LastRefreshDiff on refresh, got %+v", subs)
+	subs2 := svc.GetSubscriptions()
+	if subs2[0].LastRefreshDiff != nil {
+		t.Fatalf("expected noisy auto location diff to stay nil, got %+v", subs2[0].LastRefreshDiff)
 	}
-	diff := subs[0].LastRefreshDiff
-	if len(diff.AddedNames) != 1 || diff.AddedNames[0] != "FI #3" || len(diff.RemovedNames) != 1 || diff.RemovedNames[0] != "PL #2" {
-		t.Fatalf("unexpected added/removed diff: %+v", diff)
-	}
-	if diff.UserRenamedCount != 1 || diff.UserIconCount != 1 {
-		t.Fatalf("expected 1 user rename & 1 user icon preserved, got %+v", diff)
+	if !subs2[0].UpdatesHidden || subs2[0].UpdatesHash == subs2[0].UpdatesReadHash {
+		t.Fatalf("expected new owner update to trigger unread state while preserving hidden flag: hash=%q read=%q hidden=%v",
+			subs2[0].UpdatesHash, subs2[0].UpdatesReadHash, subs2[0].UpdatesHidden)
 	}
 
-	// ResetSubscriptionCustomizations ("Вернуть всё как в ключе") must clear custom name, icon, sub icon, and diff!
+	// ResetSubscriptionCustomizations ("Вернуть всё как в ключе") must clear custom name, icon, sub icon!
 	profsAfter, err := svc.ResetSubscriptionCustomizations("sub-a")
 	if err != nil {
 		t.Fatalf("ResetSubscriptionCustomizations failed: %v", err)
@@ -150,8 +167,8 @@ func TestV150_SubscriptionRefreshDiffAndResetToKeyDefaults(t *testing.T) {
 		t.Fatalf("expected custom location name cleared, got %+v", ov)
 	}
 	subsAfter := svc.GetSubscriptions()
-	if subsAfter[0].CustomIcon != "" || subsAfter[0].LastRefreshDiff != nil {
-		t.Fatalf("expected sub custom icon & diff cleared, got %+v", subsAfter[0])
+	if subsAfter[0].CustomIcon != "" {
+		t.Fatalf("expected sub custom icon cleared, got %+v", subsAfter[0])
 	}
 }
 

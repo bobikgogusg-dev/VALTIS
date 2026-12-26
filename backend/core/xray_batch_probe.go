@@ -68,7 +68,7 @@ func buildModeEndpoints(mode probe.QuickPingMode, customURL, providerEP string) 
 	cleanProv, _ := probe.ValidateProbeURL(providerEP, false, allowLB)
 	switch mode {
 	case probe.QuickModeSmartUniversal:
-		out := make([]probeEndpoint, 0, 4)
+		out := make([]probeEndpoint, 0, 5)
 		if cleanCustom != "" {
 			out = append(out, probeEndpoint{label: "custom", url: cleanCustom})
 		}
@@ -78,6 +78,7 @@ func buildModeEndpoints(mode probe.QuickPingMode, customURL, providerEP string) 
 		out = append(out,
 			probeEndpoint{label: "cloudflare", url: DefaultURLTestPrimary},
 			probeEndpoint{label: "gstatic", url: DefaultURLTestFallback},
+			probeEndpoint{label: "gstatic-https", url: DefaultURLTestHTTPSFallback},
 		)
 		return out
 	case probe.QuickModeCloudflareTrace:
@@ -93,12 +94,13 @@ func buildModeEndpoints(mode probe.QuickPingMode, customURL, providerEP string) 
 	case probe.QuickModeHappProxy:
 		return []probeEndpoint{
 			{label: "happ-cf", url: DefaultURLTestPrimary},
-			{label: "happ-google", url: DefaultURLTestFallback},
+			{label: "happ-google", url: DefaultURLTestHTTPSFallback},
+			{label: "happ-google-http", url: DefaultURLTestFallback},
 		}
 	case probe.QuickModeClashUnified:
 		return []probeEndpoint{
 			{label: "mihomo-cf", url: DefaultURLTestPrimary},
-			{label: "mihomo-google", url: DefaultURLTestFallback},
+			{label: "mihomo-google", url: DefaultURLTestHTTPSFallback},
 		}
 	case probe.QuickModeDualReal:
 		return []probeEndpoint{
@@ -140,7 +142,7 @@ func endpointStatusExpectation(mode probe.QuickPingMode, ep probeEndpoint) probe
 	case probe.QuickModeHappProxy, probe.QuickModeClashUnified:
 		return expectStrict204
 	case probe.QuickModeCloudflare204, probe.QuickModeGstatic204, probe.QuickModeDualReal, probe.QuickModeSmartUniversal:
-		if ep.label == "cloudflare" || ep.label == "gstatic" {
+		if ep.label == "cloudflare" || ep.label == "gstatic" || ep.label == "gstatic-https" {
 			return expectStrict204
 		}
 		return expect200Or204
@@ -606,10 +608,16 @@ func startSharedXrayBatch(ctx context.Context, profiles []Profile) (*sharedXrayB
 				continue
 			}
 			tag, _ := m["tag"].(string)
+			proto := strings.ToLower(strings.TrimSpace(asJSONString(m["protocol"])))
+			if tag == "frag" {
+				fragOb = m
+				continue
+			}
 			if tag == "proxy" {
 				proxyOb = m
-			} else if tag == "frag" {
-				fragOb = m
+			} else if proxyOb == nil && proto != "" && proto != "freedom" && proto != "blackhole" && proto != "dns" && proto != "loopback" {
+				// Accept single-outbound Happ JSON profiles regardless of custom outbound tag (e.g. "vless-out", "hy2-fi")
+				proxyOb = m
 			}
 		}
 		if proxyOb == nil {
@@ -774,7 +782,9 @@ func runXrayGroupsShared(
 	var batchGroups []*xrayRouteGroup
 	var fullJSONGroups []*xrayRouteGroup
 	for _, g := range groups {
-		if strings.TrimSpace(g.rep.RawXrayJSON) != "" {
+		// Single-outbound Happ JSON configs (XHTTP / Hysteria2 without balancers/chains) share ONE fast xray.exe batch!
+		// Only multi-outbound balancers / dialerProxy chains (AUTO / LTE-AUTO) require dedicated full-JSON sidecars.
+		if strings.TrimSpace(g.rep.RawXrayJSON) != "" && !isSingleProxyXrayJSON(g.rep.RawXrayJSON) {
 			fullJSONGroups = append(fullJSONGroups, g)
 		} else {
 			batchGroups = append(batchGroups, g)
@@ -877,10 +887,27 @@ func runXrayGroupsShared(
 		}
 
 		conc := opts.Concurrency
-		maxConc := 6
-		if vpnRunning {
-			// Cap XHTTP probes to 3 when a VPN TUN is active so nested XHTTP+REALITY handshakes never starve each other.
-			maxConc = 3
+		maxConc := 8
+		switch probe.NormalizePingLoadMode(string(opts.LoadMode)) {
+		case probe.PingLoadBlocks:
+			maxConc = 4
+			if vpnRunning {
+				maxConc = 3
+			}
+		case probe.PingLoadMedium:
+			maxConc = 6
+			if vpnRunning {
+				maxConc = 4
+			}
+		case probe.PingLoadAllAtOnce:
+			maxConc = 14
+			if vpnRunning {
+				maxConc = 8
+			}
+		default:
+			if vpnRunning {
+				maxConc = 4
+			}
 		}
 		if conc <= 0 || conc > maxConc {
 			conc = maxConc

@@ -104,7 +104,9 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
     setSubscriptionOrder,
     setSubscriptionTags,
     startQuickPingAll,
+    startQuickPingForSubscription,
     setQuickPingModeAndRun,
+    setPingLoadMode,
     forceRefreshAll,
     cancelQuickPing,
     startFullProbe,
@@ -115,7 +117,7 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
     setCustomIcon,
     setSubscriptionIcon,
     setSubscriptionExpiryDisplay,
-    dismissSubRefreshDiff,
+    setSubUpdatesState,
     resetSubCustomizations,
     setProfileStyle,
     setProtocolFilter,
@@ -530,6 +532,7 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
         onUpdateSubscriptionTags={setSubscriptionTags}
         onOpenSecurityTab={(subId) => onOpenAdvanced('security', subId)}
         onRefreshSingleSub={refreshSingleSub}
+        onPingSingleSub={(subId) => startQuickPingForSubscription(subId, true)}
         onDeleteSubscription={async (subId) => {
           await deleteSubscription(subId)
           try {
@@ -540,7 +543,7 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
         onOpenIconPicker={(p) => setIconTarget(p)}
         onOpenSubIconPicker={(sub) => setSubIconTarget(sub)}
         onUpdateSubExpiryDisplay={setSubscriptionExpiryDisplay}
-        onDismissSubDiff={dismissSubRefreshDiff}
+        onSetSubUpdatesState={setSubUpdatesState}
         onResetSubCustomizations={async (subId) => {
           await resetSubCustomizations(subId)
           try {
@@ -567,8 +570,10 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
         onImport={importRaw}
         onRefresh={refreshSubscription}
         activePingMode={probeSettings?.quickPingMode || 'smart_universal'}
+        activePingLoadMode={probeSettings?.pingLoadMode || 'default'}
         onPingAll={() => startQuickPingAll(true)}
         onPingWithMode={(mode) => setQuickPingModeAndRun(mode)}
+        onPingLoadModeChange={(lm) => setPingLoadMode(lm)}
         onForceRefreshPing={forceRefreshAll}
         onCancelPing={cancelQuickPing}
       />

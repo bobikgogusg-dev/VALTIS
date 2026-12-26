@@ -1,7 +1,6 @@
 import type { Profile, Subscription } from '../../wailsjs/valtis-next/backend/core/models'
 import type { LocationOverride } from '../../wailsjs/valtis-next/backend/custom/models'
 import { QuickStatus, type ProbeResult } from '../../wailsjs/valtis-next/backend/probe/models'
-import { isAegisProfile } from './protocolLabel'
 
 export interface TagChipInfo {
   tag: string
@@ -17,8 +16,6 @@ export const PRESET_LOCATION_TAGS = [
   'YouTube',
   'AI',
   'LTE',
-  'РУ-Мост',
-  'VIP',
   '4K',
   'Работа',
   'Резерв',
@@ -34,6 +31,40 @@ interface SmartTagRule {
 const NUMBERED_LTE_RE = /(?:^|[^a-zа-я0-9])(?:lte|лте|4g|5g)[0-9+]*(?:gb|гб)?(?:$|[^a-zа-я0-9])/i
 const EXPLICIT_HASHTAG_RE = /(?:^|\s)#([\p{L}\p{N}_-]{2,24})/gu
 
+function isConfirmedHardDeadProbe(pr?: ProbeResult): boolean {
+  if (!pr) return false
+  if (pr.quickStatus === QuickStatus.QuickStatusOK || pr.quickStatus === QuickStatus.QuickStatusDegraded || pr.quickStatus === QuickStatus.QuickStatusUnknown) {
+    return false
+  }
+  if (pr.tcpFallbackOk) return false
+  if (pr.autoDisabled) return true
+  const reason = (pr.healthReason || '').toLowerCase()
+  return (
+    reason.includes('refused') ||
+    reason.includes('tls_handshake_fail') ||
+    reason.includes('config_invalid') ||
+    reason.includes('unsupported_transport') ||
+    reason.includes('xray_missing')
+  )
+}
+
+function isMeasureTimeoutProbe(pr?: ProbeResult): boolean {
+  if (!pr) return false
+  if (pr.quickStatus === QuickStatus.QuickStatusOK || pr.quickStatus === QuickStatus.QuickStatusUnknown) {
+    return false
+  }
+  if (pr.latencyMs >= 0 && (pr.protocolTested ? pr.protocolWorking : pr.quickStatus === QuickStatus.QuickStatusDegraded)) {
+    return false
+  }
+  if (isConfirmedHardDeadProbe(pr)) return false
+  return Boolean(
+    pr.quickStatus === QuickStatus.QuickStatusTimeout ||
+      pr.quickStatus === QuickStatus.QuickStatusError ||
+      pr.tcpFallbackOk ||
+      (pr.protocolTested && !pr.protocolWorking),
+  )
+}
+
 const SMART_TAG_RULES: SmartTagRule[] = [
   {
     tag: 'Работают',
@@ -43,6 +74,7 @@ const SMART_TAG_RULES: SmartTagRule[] = [
       if (pr) {
         return Boolean(
           !pr.autoDisabled &&
+            pr.latencyMs >= 0 &&
             (pr.protocolTested
               ? pr.protocolWorking
               : pr.quickStatus === QuickStatus.QuickStatusOK || pr.quickStatus === QuickStatus.QuickStatusDegraded),
@@ -50,6 +82,18 @@ const SMART_TAG_RULES: SmartTagRule[] = [
       }
       return p.latencyMs > 0
     },
+  },
+  {
+    tag: 'Таймаут',
+    tone: 'amber',
+    tooltip: 'Таймаут замера пинга (не удалось замерить за отведенное время, но локация может работать)',
+    match: (_n, _p, pr) => isMeasureTimeoutProbe(pr),
+  },
+  {
+    tag: 'Не работают',
+    tone: 'rose',
+    tooltip: '100% нерабочие локации (отказ сервера, битый конфиг, ошибка TLS/REALITY или 3 отказа подряд)',
+    match: (_n, _p, pr) => isConfirmedHardDeadProbe(pr),
   },
   {
     tag: 'Авто',
@@ -92,36 +136,6 @@ const SMART_TAG_RULES: SmartTagRule[] = [
     tooltip: 'Узлы для ИИ-сервисов (ChatGPT, Claude, Gemini, Google, AntiGravity)',
     match: (n) =>
       /(?:^|[^a-zа-я0-9])(ai|ии|gpt|chatgpt|openai|claude|gemini|antigravity|google)(?:$|[^a-zа-я0-9])/i.test(n),
-  },
-  {
-    tag: 'РУ-Мост',
-    tone: 'cyan',
-    tooltip: 'Маршруты через российский мост/ретранслятор (через РФ, Bridge)',
-    match: (n) =>
-      n.includes('через рф') ||
-      n.includes('ру-мост') ||
-      n.includes('ру мост') ||
-      n.includes('мост') ||
-      n.includes('bridge') ||
-      n.includes('relay'),
-  },
-  {
-    tag: 'Прямой',
-    tone: 'slate',
-    tooltip: 'Прямые маршруты до зарубежного сервера (напрямую, Direct)',
-    match: (n) => n.includes('напрямую') || /(?:^|[^a-z])direct(?:$|[^a-z])/i.test(n),
-  },
-  {
-    tag: 'VIP',
-    tone: 'gold',
-    tooltip: 'Скоростные/премиум узлы (25Гб/с, 10Гб/с, VIP, Pro, Aegis)',
-    match: (n, p) =>
-      /(?:^|[^a-zа-я0-9])(vip|pro|premium|премиум)(?:$|[^a-zа-я0-9])/i.test(n) ||
-      n.includes('25гб') ||
-      n.includes('10гб') ||
-      n.includes('25g') ||
-      n.includes('10g') ||
-      isAegisProfile(p),
   },
 ]
 

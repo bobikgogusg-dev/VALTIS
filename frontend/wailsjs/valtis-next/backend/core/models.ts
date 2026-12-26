@@ -2252,6 +2252,10 @@ export class Subscription {
     "expiryUserTouched"?: boolean;
     "routingLink"?: string;
     "lastRefreshDiff"?: SubscriptionRefreshDiff | null;
+    "updates"?: SubscriptionUpdateCard[];
+    "updatesHash"?: string;
+    "updatesReadHash"?: string;
+    "updatesHidden"?: boolean;
 
     /** Creates a new Subscription instance. */
     constructor($$source: Partial<Subscription> = {}) {
@@ -2299,6 +2303,7 @@ export class Subscription {
         const $$createField33_0 = $$createType38;
         const $$createField34_0 = $$createType40;
         const $$createField43_0 = $$createType42;
+        const $$createField44_0 = $$createType44;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("quickLinks" in $$parsedSource) {
             $$parsedSource["quickLinks"] = $$createField7_0($$parsedSource["quickLinks"]);
@@ -2326,6 +2331,9 @@ export class Subscription {
         }
         if ("lastRefreshDiff" in $$parsedSource) {
             $$parsedSource["lastRefreshDiff"] = $$createField43_0($$parsedSource["lastRefreshDiff"]);
+        }
+        if ("updates" in $$parsedSource) {
+            $$parsedSource["updates"] = $$createField44_0($$parsedSource["updates"]);
         }
         return new Subscription($$parsedSource as Partial<Subscription>);
     }
@@ -2516,10 +2524,10 @@ export class SubscriptionPolicyEntry {
      * Creates a new SubscriptionPolicyEntry instance from a string or object.
      */
     static createFrom($$source: any = {}): SubscriptionPolicyEntry {
-        const $$createField6_0 = $$createType43;
+        const $$createField6_0 = $$createType45;
         const $$createField7_0 = $$createType37;
         const $$createField8_0 = $$createType39;
-        const $$createField9_0 = $$createType44;
+        const $$createField9_0 = $$createType46;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("locks" in $$parsedSource) {
             $$parsedSource["locks"] = $$createField6_0($$parsedSource["locks"]);
@@ -2653,8 +2661,8 @@ export class SubscriptionPolicyView {
      * Creates a new SubscriptionPolicyView instance from a string or object.
      */
     static createFrom($$source: any = {}): SubscriptionPolicyView {
-        const $$createField1_0 = $$createType44;
-        const $$createField2_0 = $$createType46;
+        const $$createField1_0 = $$createType46;
+        const $$createField2_0 = $$createType48;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("global" in $$parsedSource) {
             $$parsedSource["global"] = $$createField1_0($$parsedSource["global"]);
@@ -2739,12 +2747,13 @@ export class SubscriptionQuotaBar {
 }
 
 /**
- * SubscriptionRefreshDiff records exact additions, removals, and preserved user edits after refreshing a subscription.
+ * SubscriptionRefreshDiff records exact additions, removals, parameter updates, and preserved user edits after refreshing a subscription.
  */
 export class SubscriptionRefreshDiff {
     "updatedAt": number;
     "addedNames"?: string[];
     "removedNames"?: string[];
+    "updatedNames"?: string[];
     "userRenamedCount"?: number;
     "userIconCount"?: number;
     "totalAfter": number;
@@ -2767,12 +2776,16 @@ export class SubscriptionRefreshDiff {
     static createFrom($$source: any = {}): SubscriptionRefreshDiff {
         const $$createField1_0 = $$createType2;
         const $$createField2_0 = $$createType2;
+        const $$createField3_0 = $$createType2;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("addedNames" in $$parsedSource) {
             $$parsedSource["addedNames"] = $$createField1_0($$parsedSource["addedNames"]);
         }
         if ("removedNames" in $$parsedSource) {
             $$parsedSource["removedNames"] = $$createField2_0($$parsedSource["removedNames"]);
+        }
+        if ("updatedNames" in $$parsedSource) {
+            $$parsedSource["updatedNames"] = $$createField3_0($$parsedSource["updatedNames"]);
         }
         return new SubscriptionRefreshDiff($$parsedSource as Partial<SubscriptionRefreshDiff>);
     }
@@ -2907,6 +2920,60 @@ export class SubscriptionTSPUEntry {
 }
 
 /**
+ * SubscriptionUpdateCard represents an owner-authored update / changelog card
+ * delivered via subscription headers (`valtis-updates` / `x-valtis-updates` / `valtis-update-title`).
+ * Users can hide/collapse the card; unread updates glow the notification bell badge on the subscription header.
+ */
+export class SubscriptionUpdateCard {
+    "id": string;
+    "title": string;
+    "body": string;
+
+    /**
+     * e.g. "NEW", "ВАЖНО", "v2.0"
+     */
+    "badge"?: string;
+
+    /**
+     * "info" | "success" | "warn"
+     */
+    "tone"?: string;
+
+    /**
+     * e.g. "26.12.2026"
+     */
+    "date"?: string;
+
+    /**
+     * validated https:// / http:// / tg:// link
+     */
+    "url"?: string;
+
+    /** Creates a new SubscriptionUpdateCard instance. */
+    constructor($$source: Partial<SubscriptionUpdateCard> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = "";
+        }
+        if (!("title" in $$source)) {
+            this["title"] = "";
+        }
+        if (!("body" in $$source)) {
+            this["body"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new SubscriptionUpdateCard instance from a string or object.
+     */
+    static createFrom($$source: any = {}): SubscriptionUpdateCard {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new SubscriptionUpdateCard($$parsedSource as Partial<SubscriptionUpdateCard>);
+    }
+}
+
+/**
  * TSPUGovernanceView is the authoritative backend snapshot for the Security / TSPU 16 KB tab.
  */
 export class TSPUGovernanceView {
@@ -2963,7 +3030,7 @@ export class TSPUGovernanceView {
     static createFrom($$source: any = {}): TSPUGovernanceView {
         const $$createField5_0 = $$createType35;
         const $$createField6_0 = $$createType35;
-        const $$createField7_0 = $$createType48;
+        const $$createField7_0 = $$createType50;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("effectiveTspu" in $$parsedSource) {
             $$parsedSource["effectiveTspu"] = $$createField5_0($$parsedSource["effectiveTspu"]);
@@ -3086,9 +3153,9 @@ export class TrafficCountersState {
      * Creates a new TrafficCountersState instance from a string or object.
      */
     static createFrom($$source: any = {}): TrafficCountersState {
-        const $$createField13_0 = $$createType50;
-        const $$createField14_0 = $$createType51;
-        const $$createField15_0 = $$createType51;
+        const $$createField13_0 = $$createType52;
+        const $$createField14_0 = $$createType53;
+        const $$createField15_0 = $$createType53;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("custom" in $$parsedSource) {
             $$parsedSource["custom"] = $$createField13_0($$parsedSource["custom"]);
@@ -3145,7 +3212,7 @@ export class TrafficSnapshot {
      * Creates a new TrafficSnapshot instance from a string or object.
      */
     static createFrom($$source: any = {}): TrafficSnapshot {
-        const $$createField7_0 = $$createType53;
+        const $$createField7_0 = $$createType55;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("connections" in $$parsedSource) {
             $$parsedSource["connections"] = $$createField7_0($$parsedSource["connections"]);
@@ -3205,7 +3272,7 @@ export class UserPreset {
     static createFrom($$source: any = {}): UserPreset {
         const $$createField4_0 = $$createType7;
         const $$createField8_0 = $$createType5;
-        const $$createField12_0 = $$createType54;
+        const $$createField12_0 = $$createType56;
         const $$createField13_0 = $$createType36;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("appearance" in $$parsedSource) {
@@ -3267,7 +3334,7 @@ export class VPN9StepReport {
      * Creates a new VPN9StepReport instance from a string or object.
      */
     static createFrom($$source: any = {}): VPN9StepReport {
-        const $$createField8_0 = $$createType56;
+        const $$createField8_0 = $$createType58;
         const $$createField9_0 = $$createType2;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("steps" in $$parsedSource) {
@@ -3360,17 +3427,19 @@ const $$createType39 = SubscriptionOwnerPolicy.createFrom;
 const $$createType40 = $Create.Nullable($$createType39);
 const $$createType41 = SubscriptionRefreshDiff.createFrom;
 const $$createType42 = $Create.Nullable($$createType41);
-const $$createType43 = SubscriptionPolicyLocks.createFrom;
-const $$createType44 = EffectiveSubscriptionPolicy.createFrom;
-const $$createType45 = SubscriptionPolicyEntry.createFrom;
-const $$createType46 = $Create.Array($$createType45);
-const $$createType47 = SubscriptionTSPUEntry.createFrom;
+const $$createType43 = SubscriptionUpdateCard.createFrom;
+const $$createType44 = $Create.Array($$createType43);
+const $$createType45 = SubscriptionPolicyLocks.createFrom;
+const $$createType46 = EffectiveSubscriptionPolicy.createFrom;
+const $$createType47 = SubscriptionPolicyEntry.createFrom;
 const $$createType48 = $Create.Array($$createType47);
-const $$createType49 = CustomTrafficCounter.createFrom;
+const $$createType49 = SubscriptionTSPUEntry.createFrom;
 const $$createType50 = $Create.Array($$createType49);
-const $$createType51 = $Create.Array($Create.Any);
-const $$createType52 = ActiveConnection.createFrom;
-const $$createType53 = $Create.Array($$createType52);
-const $$createType54 = automation$0.Config.createFrom;
-const $$createType55 = DiagStepResult.createFrom;
-const $$createType56 = $Create.Array($$createType55);
+const $$createType51 = CustomTrafficCounter.createFrom;
+const $$createType52 = $Create.Array($$createType51);
+const $$createType53 = $Create.Array($Create.Any);
+const $$createType54 = ActiveConnection.createFrom;
+const $$createType55 = $Create.Array($$createType54);
+const $$createType56 = automation$0.Config.createFrom;
+const $$createType57 = DiagStepResult.createFrom;
+const $$createType58 = $Create.Array($$createType57);
