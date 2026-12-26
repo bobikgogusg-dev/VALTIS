@@ -458,9 +458,10 @@ jobs:
           \`\`\`
           EOF
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/* --clobber
-            gh release edit "$TAG" --title "VALTIS ${TAG} (Windows, Linux, macOS)" --notes-file release_notes.md
+          REPO="${{ github.repository }}"
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --repo "$REPO" --clobber
+            gh release edit "$TAG" --repo "$REPO" --title "VALTIS ${TAG} (Windows, Linux, macOS)" --notes-file release_notes.md
           else
-            gh release create "$TAG" release-assets/* --title "VALTIS ${TAG} (Windows, Linux, macOS)" --notes-file release_notes.md
+            gh release create "$TAG" release-assets/* --repo "$REPO" --title "VALTIS ${TAG} (Windows, Linux, macOS)" --notes-file release_notes.md
           fi
