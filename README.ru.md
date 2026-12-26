@@ -121,7 +121,7 @@ Open-source кроссплатформенный VPN-клиент для ПК (*
 powershell -ExecutionPolicy Bypass -File .\scripts\build_all.ps1 -Arch amd64
 
 # Проверка хеша перед запуском
-Get-FileHash .\VALTIS-1.3.0-x64.msi -Algorithm SHA256
+Get-FileHash .\VALTIS-1.3.3-x64.msi -Algorithm SHA256
 ```
 
 ## Лицензия
