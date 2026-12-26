@@ -20,13 +20,42 @@ permissions:
   contents: write
 
 jobs:
-  build-windows:
-    runs-on: windows-latest
+  prepare-meta:
+    runs-on: ubuntu-24.04
     outputs:
-      artifact_id: ${{ steps.upload_unsigned.outputs.artifact-id }}
       version: ${{ steps.meta.outputs.version }}
       commit: ${{ steps.meta.outputs.commit }}
       build_date: ${{ steps.meta.outputs.build_date }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve reproducible release metadata
+        id: meta
+        run: |
+          VER="${{ github.event.inputs.release_version }}"
+          if [[ -z "$VER" ]]; then
+            TAG="${{ github.ref_name }}"
+            VER="${TAG#v}"
+            if [[ -z "$VER" || "$VER" == "main" ]]; then VER="1.5.0"; fi
+          fi
+          COMMIT="$(git rev-parse --short HEAD)"
+          UNIX="$(git show -s --format=%ct HEAD)"
+          BDATE="$(date -u -d "@${UNIX}" +"%Y-%m-%dT%H:%M:%SZ")"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "commit=${COMMIT}" >> "$GITHUB_OUTPUT"
+          echo "build_date=${BDATE}" >> "$GITHUB_OUTPUT"
+
+  build-windows:
+    needs: prepare-meta
+    runs-on: windows-latest
+    outputs:
+      artifact_id: ${{ steps.upload_unsigned.outputs.artifact-id }}
+      version: ${{ needs.prepare-meta.outputs.version }}
+      commit: ${{ needs.prepare-meta.outputs.commit }}
+      build_date: ${{ needs.prepare-meta.outputs.build_date }}
     env:
       GO_TAGS: "with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,badlinkname"
       PROD_TAGS: "production,with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,wv2runtime.browser,badlinkname"
@@ -54,23 +83,6 @@ jobs:
           go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
           go install github.com/tc-hib/go-winres@v0.3.3
 
-      - name: Resolve reproducible release metadata
-        id: meta
-        shell: pwsh
-        run: |
-          $ver = "${{ github.event.inputs.release_version }}"
-          if ([string]::IsNullOrWhiteSpace($ver)) {
-            $tag = "${{ github.ref_name }}"
-            $ver = $tag -replace '^v', ''
-            if ([string]::IsNullOrWhiteSpace($ver) -or $ver -eq 'main') { $ver = "1.3.0" }
-          }
-          $commit = (git rev-parse --short HEAD)
-          $unix = (git show -s --format=%ct HEAD)
-          $bdate = [DateTimeOffset]::FromUnixTimeSeconds([long]$unix).UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ")
-          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "commit=$commit" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "build_date=$bdate" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-
       - name: Generate Wails bindings and build frontend
         shell: pwsh
         run: |
@@ -91,9 +103,9 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $ver = "${{ steps.meta.outputs.version }}"
-          $commit = "${{ steps.meta.outputs.commit }}"
-          $bdate = "${{ steps.meta.outputs.build_date }}"
+          $ver = "${{ needs.prepare-meta.outputs.version }}"
+          $commit = "${{ needs.prepare-meta.outputs.commit }}"
+          $bdate = "${{ needs.prepare-meta.outputs.build_date }}"
           $ldflags = "-H windowsgui -checklinkname=0 -X main.version=$ver -X main.commit=$commit -X main.buildDate=$bdate"
           $map = @{ amd64 = "windows-x64"; arm64 = "windows-arm64"; "386" = "windows-x86" }
           New-Item -ItemType Directory -Force -Path dist-unsigned | Out-Null
@@ -121,7 +133,7 @@ jobs:
           ./scripts/ensure_xray.ps1 -Arch all
           dotnet tool install --global wix --version 5.0.2
           wix extension add -g WixToolset.UI.wixext/5.0.2
-          $ver = "${{ steps.meta.outputs.version }}"
+          $ver = "${{ needs.prepare-meta.outputs.version }}"
           ./scripts/build_msi.ps1 -Arch all -Version $ver -BuildsRoot dist-unsigned
 
           $wMap = @{ "windows-x64" = "x64"; "windows-arm64" = "arm64"; "windows-x86" = "x86" }
@@ -147,7 +159,7 @@ jobs:
           path: dist-unsigned/
 
   build-linux:
-    needs: build-windows
+    needs: prepare-meta
     strategy:
       fail-fast: false
       matrix:
@@ -200,9 +212,9 @@ jobs:
 
       - name: Compile native Linux VALTIS binary (${{ matrix.arch }})
         run: |
-          VER="${{ needs.build-windows.outputs.version }}"
-          COMMIT="${{ needs.build-windows.outputs.commit }}"
-          BDATE="${{ needs.build-windows.outputs.build_date }}"
+          VER="${{ needs.prepare-meta.outputs.version }}"
+          COMMIT="${{ needs.prepare-meta.outputs.commit }}"
+          BDATE="${{ needs.prepare-meta.outputs.build_date }}"
           LDFLAGS="-checklinkname=0 -X main.version=${VER} -X main.commit=${COMMIT} -X main.buildDate=${BDATE}"
           mkdir -p dist-linux/bin
           CGO_ENABLED=1 GOOS=linux GOARCH="${{ matrix.arch }}" \
@@ -211,7 +223,7 @@ jobs:
 
       - name: Bundle Xray-core and build .deb, .rpm, .AppImage, .tar.gz
         run: |
-          VER="${{ needs.build-windows.outputs.version }}"
+          VER="${{ needs.prepare-meta.outputs.version }}"
           chmod +x scripts/ensure_xray_unix.sh scripts/package_linux.sh
           ./scripts/ensure_xray_unix.sh linux "${{ matrix.arch }}" "dist-linux/bin/xray"
           ./scripts/package_linux.sh "${{ matrix.arch }}" "${VER}" \
@@ -227,8 +239,8 @@ jobs:
           path: dist-linux/out/
 
   build-macos:
-    needs: build-windows
-    runs-on: macos-latest
+    needs: prepare-meta
+    runs-on: macos-15-intel
     env:
       GO_TAGS: "with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,badlinkname"
       PROD_TAGS: "production,with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,badlinkname"
@@ -263,9 +275,9 @@ jobs:
 
       - name: Compile native macOS arm64 + Intel amd64 + Universal binaries
         run: |
-          VER="${{ needs.build-windows.outputs.version }}"
-          COMMIT="${{ needs.build-windows.outputs.commit }}"
-          BDATE="${{ needs.build-windows.outputs.build_date }}"
+          VER="${{ needs.prepare-meta.outputs.version }}"
+          COMMIT="${{ needs.prepare-meta.outputs.commit }}"
+          BDATE="${{ needs.prepare-meta.outputs.build_date }}"
           LDFLAGS="-checklinkname=0 -X main.version=${VER} -X main.commit=${COMMIT} -X main.buildDate=${BDATE}"
           mkdir -p dist-macos/bin dist-macos/out
 
@@ -287,7 +299,7 @@ jobs:
 
       - name: Bundle Xray-core and package .dmg + .pkg for arm64, amd64, and universal
         run: |
-          VER="${{ needs.build-windows.outputs.version }}"
+          VER="${{ needs.prepare-meta.outputs.version }}"
           chmod +x scripts/ensure_xray_unix.sh scripts/package_macos.sh
           ./scripts/ensure_xray_unix.sh darwin arm64 dist-macos/bin/xray-arm64
           ./scripts/ensure_xray_unix.sh darwin amd64 dist-macos/bin/xray-amd64
@@ -305,7 +317,7 @@ jobs:
           path: dist-macos/out/
 
   build-cli:
-    needs: build-windows
+    needs: prepare-meta
     runs-on: ubuntu-24.04
     env:
       GO_TAGS: "with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,badlinkname"
@@ -322,9 +334,9 @@ jobs:
 
       - name: Cross-compile valtis-cli headless binaries (32-bit, ARMv7, FreeBSD, Linux, macOS, Windows)
         run: |
-          VER="${{ needs.build-windows.outputs.version }}"
-          COMMIT="${{ needs.build-windows.outputs.commit }}"
-          BDATE="${{ needs.build-windows.outputs.build_date }}"
+          VER="${{ needs.prepare-meta.outputs.version }}"
+          COMMIT="${{ needs.prepare-meta.outputs.commit }}"
+          BDATE="${{ needs.prepare-meta.outputs.build_date }}"
           LDFLAGS="-checklinkname=0 -X main.version=${VER} -X main.commit=${COMMIT} -X main.buildDate=${BDATE}"
           mkdir -p dist-cli
 
@@ -401,7 +413,7 @@ jobs:
           path: signed/
 
   publish-release:
-    needs: [build-windows, build-linux, build-macos, build-cli, sign-windows]
+    needs: [prepare-meta, build-windows, build-linux, build-macos, build-cli, sign-windows]
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository (for CHANGELOG.md & git history)
@@ -432,7 +444,7 @@ jobs:
             cp -f all-artifacts/smart-installers/install-valtis.ps1 release-assets/
             cp -f all-artifacts/smart-installers/install-valtis.sh release-assets/
           fi
-          tar -C all-artifacts -czf "release-assets/VALTIS-${{ needs.build-windows.outputs.version }}-cli-headless-all.tar.gz" cli-headless
+          tar -C all-artifacts -czf "release-assets/VALTIS-${{ needs.prepare-meta.outputs.version }}-cli-headless-all.tar.gz" cli-headless
 
           # Fail closed if any expected platform installer family is missing
           for pattern in "VALTIS-*-x64.msi" "VALTIS-*-arm64.msi" "VALTIS-*-x86.msi" "VALTIS-*-linux-amd64.deb" "VALTIS-*-linux-arm64.deb" "VALTIS-*-macos-universal.dmg" "VALTIS-*-cli-headless-all.tar.gz"; do
@@ -455,7 +467,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.publish_release == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VER: ${{ needs.build-windows.outputs.version }}
+          VER: ${{ needs.prepare-meta.outputs.version }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
