@@ -203,7 +203,11 @@ func modeMethodLabel(mode probe.QuickPingMode, proto, providerEP string) string 
 		if strings.TrimSpace(providerEP) != "" {
 			return "Умный (Владелец) · " + short
 		}
-		return "Умный авто · " + short
+		return "VALTIS Smart · " + short
+	case probe.QuickModeClashUnified:
+		return "Clash Unified · " + short
+	case probe.QuickModeHappProxy:
+		return "Happ Proxy · " + short
 	case probe.QuickModeAvailability:
 		return "Доступность · " + short
 	case probe.QuickModeCloudflareTrace:
@@ -1718,7 +1722,7 @@ func runOneOutboundURLTest(
 	if targetProbes < 1 {
 		targetProbes = DefaultURLTestProbes
 	}
-	if mode == probe.QuickModeAvailability || mode == probe.QuickModeDualReal || mode == probe.QuickModeCloudflareTrace || isHeavyHost {
+	if mode == probe.QuickModeAvailability || mode == probe.QuickModeDualReal || mode == probe.QuickModeCloudflareTrace || mode == probe.QuickModeClashUnified || isHeavyHost {
 		targetProbes = 1
 	} else if isSharedHost && targetProbes > 2 {
 		targetProbes = 2

@@ -11,13 +11,17 @@ const DEFAULT_APPEARANCE: AppearanceSettings = {
   listDensity: 'normal',
   fontScale: 100,
   showRouteMap: true,
+  routeMapMode: '3d',
+  routeMapCollapsed: false,
   showTrafficBar: true,
+  trafficBarStyle: 'happ',
   showStatusBar: true,
   beginnerTourCompleted: false,
   expiryFormat: 'date_days',
   expiryBadgeStyle: 'badge',
   expiryWarnDays: 7,
   expiryLabel: '',
+  protocolFilters: [],
 }
 
 function hexToRgbTriplet(hex: string): string {

@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: "Release version (e.g. 1.4.5)"
+        description: "Release version (e.g. 1.5.0)"
         required: false
-        default: "1.4.5"
+        default: "1.5.0"
       publish_release:
         description: "Publish/update GitHub Release with all OS installers"
         required: false
@@ -228,7 +228,7 @@ jobs:
 
   build-macos:
     needs: build-windows
-    runs-on: macos-14
+    runs-on: macos-latest
     env:
       GO_TAGS: "with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,badlinkname"
       PROD_TAGS: "production,with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,badlinkname"

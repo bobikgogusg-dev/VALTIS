@@ -25,8 +25,8 @@ func TestV140Ping20AllModesStrictVsSmartAndExitIP(t *testing.T) {
 	defer probe.SetAllowLoopbackProbeURLForTest(false)
 
 	cat := probe.PingModeCatalog()
-	if len(cat) != 9 {
-		t.Fatalf("expected 9 ping modes in catalog, got %d", len(cat))
+	if len(cat) != 11 {
+		t.Fatalf("expected 11 ping modes in catalog, got %d", len(cat))
 	}
 	if cat[0].ID != probe.QuickModeSmartUniversal || cat[0].TopRank != 1 || !cat[0].Recommended {
 		t.Fatalf("expected smart_universal as Top #1 recommended default, got %+v", cat[0])

@@ -20,16 +20,41 @@ export enum AutoConnectMode {
 };
 
 /**
- * Config stores Auto-Connect, Auto-Update Subscription, and Notification preferences (Invariant #11/#14).
+ * Config stores Auto-Connect, Auto-Update Subscription, Startup Auto-Tasks, and Notification preferences (Invariant #11/#14).
  */
 export class Config {
+    /**
+     * Start VALTIS automatically with Windows/Linux/macOS
+     */
+    "launchOnOsStart": boolean;
+
+    /**
+     * Start hidden in system tray
+     */
+    "startMinimized": boolean;
+
     /**
      * off | on | on_os_start
      */
     "autoConnect": AutoConnectMode;
 
     /**
-     * default true
+     * Refresh subscriptions automatically when app opens
+     */
+    "autoRefreshOnOpen": boolean;
+
+    /**
+     * Run ping test automatically when app opens
+     */
+    "autoPingOnOpen": boolean;
+
+    /**
+     * Run ping test automatically right after subscription refresh
+     */
+    "autoPingAfterRefresh": boolean;
+
+    /**
+     * Background auto-refresh even while VPN is connected
      */
     "subAutoUpdate": boolean;
 
@@ -53,12 +78,32 @@ export class Config {
      */
     "notifyOnConnectError": boolean;
     "seed": number;
+
+    /**
+     * 2 = v1.5.0 startup auto-task defaults applied
+     */
+    "schemaVer"?: number;
     "locked"?: boolean;
 
     /** Creates a new Config instance. */
     constructor($$source: Partial<Config> = {}) {
+        if (!("launchOnOsStart" in $$source)) {
+            this["launchOnOsStart"] = false;
+        }
+        if (!("startMinimized" in $$source)) {
+            this["startMinimized"] = false;
+        }
         if (!("autoConnect" in $$source)) {
             this["autoConnect"] = AutoConnectMode.$zero;
+        }
+        if (!("autoRefreshOnOpen" in $$source)) {
+            this["autoRefreshOnOpen"] = false;
+        }
+        if (!("autoPingOnOpen" in $$source)) {
+            this["autoPingOnOpen"] = false;
+        }
+        if (!("autoPingAfterRefresh" in $$source)) {
+            this["autoPingAfterRefresh"] = false;
         }
         if (!("subAutoUpdate" in $$source)) {
             this["subAutoUpdate"] = false;

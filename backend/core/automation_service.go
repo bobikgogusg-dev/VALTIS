@@ -7,34 +7,44 @@ import (
 	"valtis-next/backend/automation"
 )
 
+func (s *CoreService) buildAutostartCmd(cfg automation.Config) string {
+	exe, _ := os.Executable()
+	if exe == "" {
+		return ""
+	}
+	args := ""
+	if cfg.AutoConnect != automation.AutoConnectOff {
+		args += " --auto-connect"
+	}
+	if cfg.StartMinimized {
+		args += " --minimized"
+	}
+	return fmt.Sprintf(`"%s"%s`, exe, args)
+}
+
 func (s *CoreService) ensureAutomation() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.autoMgr == nil {
-		exe, _ := os.Executable()
-		cmd := ""
-		if exe != "" {
-			cmd = fmt.Sprintf(`"%s" --auto-connect`, exe)
-		}
 		cfg := automation.DefaultConfig()
 		if s.loadedAutomation != nil {
 			cfg = *s.loadedAutomation
 		}
 		cfg.Seed = s.settings.Seed
-		s.autoMgr = automation.NewManager(cfg, cmd, nil)
+		s.autoMgr = automation.NewManager(cfg, s.buildAutostartCmd(cfg), nil)
 	}
 }
 
-// GetAutomationConfig returns Auto-Connect, Subscription Auto-Update, and Notification preferences.
+// GetAutomationConfig returns Auto-Connect, Subscription Auto-Update, Startup Auto-Tasks, and Notification preferences.
 func (s *CoreService) GetAutomationConfig() automation.Config {
 	s.ensureAutomation()
 	return s.autoMgr.Config()
 }
 
-// UpdateAutomationConfig saves automation settings and updates Windows HKCU Run entry when on_os_start is chosen.
+// UpdateAutomationConfig saves automation settings and updates OS startup registration atomically.
 func (s *CoreService) UpdateAutomationConfig(cfg automation.Config) (automation.Config, error) {
 	s.ensureAutomation()
-	updated, err := s.autoMgr.Update(cfg)
+	updated, err := s.autoMgr.UpdateWithCmd(cfg, s.buildAutostartCmd(cfg))
 	if err == nil {
 		s.mu.Lock()
 		s.saveToDiskLocked()

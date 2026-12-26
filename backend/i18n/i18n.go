@@ -30,7 +30,7 @@ var messages = map[string]map[string]string{
 		"err.sub_empty":            "Подписка пуста или повреждена: сохранён предыдущий кэш",
 		"err.telemetry_disabled":   "Отчёты о сбоях отключены пользователем (opt-in по умолчанию OFF)",
 		"err.pool_no_healthy":      "Нет доступных серверов в пуле провайдера",
-		"msg.about_title":          "VALTIS_NEXT — модульная VPN-платформа на Go + sing-box",
+		"msg.about_title":          "VALTIS_NEXT: модульная VPN-платформа на Go + sing-box",
 	},
 	LangEN: {
 		"err.service_unavailable":  "ValtisNext service is not running: install it once as Administrator (scripts\\install_service.ps1)",

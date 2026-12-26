@@ -40,10 +40,12 @@ import {
   Search,
   Send,
   Shield,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Tag,
   Trash2,
+  X,
   Zap,
 } from 'lucide-react'
 import { OpenExternalURL } from '../../wailsjs/valtis-next/backend/core/coreservice'
@@ -51,9 +53,11 @@ import type {
   LocationCustomizationSnapshot,
   ProbeProgress,
   Profile,
+  ProtocolFilterChip,
   QuickLink,
   Subscription,
   SubscriptionQuotaBar,
+  SubscriptionRefreshDiff,
 } from '../../wailsjs/valtis-next/backend/core/models'
 import type { ProbeResult } from '../../wailsjs/valtis-next/backend/probe/models'
 import { Health, QuickStatus } from '../../wailsjs/valtis-next/backend/probe/models'
@@ -124,6 +128,8 @@ interface ServerListProps {
   onOpenIconPicker: (profile: Profile) => void
   onOpenSubIconPicker?: (sub: Subscription) => void
   onUpdateSubExpiryDisplay?: (subId: string, format: string, label: string, warnDays: number) => Promise<void>
+  onDismissSubDiff?: (subId: string) => Promise<void>
+  onResetSubCustomizations?: (subId: string) => Promise<void>
   onOpenStylePicker: (profile: Profile) => void
   onOpenMetaEditor?: (profile: Profile) => void
   onReorder?: (orderedIds: string[]) => Promise<void>
@@ -138,18 +144,56 @@ interface ServerListProps {
   onCancelPing: () => Promise<void>
 }
 
-const FILTERS = [
-  { id: 'ALL', label: 'Все' },
-  { id: 'valtis-aegis', label: 'VALTIS-Aegis' },
-  { id: 'anytls', label: 'AnyTLS' },
-  { id: 'vless', label: 'VLESS' },
-  { id: 'vmess', label: 'VMess' },
-  { id: 'trojan', label: 'Trojan' },
-  { id: 'shadowsocks', label: 'SS' },
-  { id: 'hysteria2', label: 'HY2' },
-  { id: 'wireguard', label: 'WG' },
-  { id: 'amneziawg', label: 'AWG' },
+const DEFAULT_PROTOCOL_FILTERS: ProtocolFilterChip[] = [
+  { id: 'ALL', label: 'Все', matchType: 'all', matchValue: 'all', hidden: false, custom: false },
+  { id: 'proto:vless', label: 'VLESS', matchType: 'protocol', matchValue: 'vless', hidden: false, custom: false },
+  { id: 'tr:xhttp', label: 'XHTTP', matchType: 'transport', matchValue: 'xhttp', hidden: false, custom: false },
+  { id: 'tr:vision', label: 'Vision', matchType: 'transport', matchValue: 'vision', hidden: false, custom: false },
+  { id: 'tr:grpc', label: 'gRPC', matchType: 'transport', matchValue: 'grpc', hidden: false, custom: false },
+  { id: 'tr:ws', label: 'WS', matchType: 'transport', matchValue: 'ws', hidden: false, custom: false },
+  { id: 'tr:httpupgrade', label: 'HTTPUpgrade', matchType: 'transport', matchValue: 'httpupgrade', hidden: false, custom: false },
+  { id: 'feat:mlkem', label: 'ML-KEM', matchType: 'feature', matchValue: 'mlkem', hidden: false, custom: false },
+  { id: 'feat:json', label: 'JSON / Auto', matchType: 'feature', matchValue: 'json', hidden: false, custom: false },
+  { id: 'proto:valtis-aegis', label: 'VALTIS-Aegis', matchType: 'protocol', matchValue: 'valtis-aegis', hidden: false, custom: false },
+  { id: 'proto:anytls', label: 'AnyTLS', matchType: 'protocol', matchValue: 'anytls', hidden: false, custom: false },
+  { id: 'proto:trojan', label: 'Trojan', matchType: 'protocol', matchValue: 'trojan', hidden: false, custom: false },
+  { id: 'proto:vmess', label: 'VMess', matchType: 'protocol', matchValue: 'vmess', hidden: false, custom: false },
+  { id: 'proto:shadowsocks', label: 'SS', matchType: 'protocol', matchValue: 'shadowsocks', hidden: false, custom: false },
+  { id: 'proto:hysteria2', label: 'HY2', matchType: 'protocol', matchValue: 'hysteria2', hidden: false, custom: false },
+  { id: 'proto:tuic', label: 'TUIC', matchType: 'protocol', matchValue: 'tuic', hidden: false, custom: false },
+  { id: 'proto:wireguard', label: 'WG', matchType: 'protocol', matchValue: 'wireguard', hidden: false, custom: false },
+  { id: 'proto:amneziawg', label: 'AWG', matchType: 'protocol', matchValue: 'amneziawg', hidden: false, custom: false },
 ]
+
+function matchesProtocolFilterChip(p: Profile, chip: ProtocolFilterChip): boolean {
+  if (chip.matchType === 'all' || chip.id === 'ALL') return true
+  const val = (chip.matchValue || '').toLowerCase()
+  const ob = (p.outbound || {}) as Record<string, unknown>
+  const tr = (ob.transport || {}) as Record<string, unknown>
+  const trType = typeof tr.type === 'string' ? tr.type.toLowerCase() : ''
+  const obFlow = typeof ob.flow === 'string' ? ob.flow.toLowerCase() : ''
+  const rawLow = (p.rawUri || '').toLowerCase()
+  const labelLow = formatProtocolLabel(p).toLowerCase()
+
+  if (chip.matchType === 'protocol') {
+    if (val === 'valtis-aegis') return isAegisProfile(p)
+    return (p.protocol || '').toLowerCase() === val
+  }
+  if (chip.matchType === 'transport') {
+    if (val === 'xhttp') return trType === 'xhttp' || trType === 'splithttp' || rawLow.includes('type=xhttp') || rawLow.includes('type=splithttp') || labelLow.includes('xhttp')
+    if (val === 'vision') return obFlow.includes('vision') || rawLow.includes('vision') || labelLow.includes('vision')
+    if (val === 'grpc') return trType === 'grpc' || rawLow.includes('type=grpc') || labelLow.includes('grpc')
+    if (val === 'ws') return trType === 'ws' || rawLow.includes('type=ws') || labelLow.includes('· ws')
+    if (val === 'httpupgrade') return trType === 'httpupgrade' || rawLow.includes('type=httpupgrade')
+    return trType === val || labelLow.includes(val)
+  }
+  if (chip.matchType === 'feature') {
+    if (val === 'mlkem') return rawLow.includes('mlkem') || labelLow.includes('ml-kem')
+    if (val === 'json') return Boolean(p.rawXrayJson) || p.name.toLowerCase().includes('авто') || p.name.toLowerCase().includes('auto')
+    return labelLow.includes(val) || p.name.toLowerCase().includes(val)
+  }
+  return true
+}
 
 function protocolDescription(p: Profile): string {
   const aegisGear = detectAegisGear(p)
@@ -236,6 +280,8 @@ export const ServerList: React.FC<ServerListProps> = ({
   onOpenIconPicker,
   onOpenSubIconPicker,
   onUpdateSubExpiryDisplay,
+  onDismissSubDiff,
+  onResetSubCustomizations,
   onOpenStylePicker,
   onOpenMetaEditor,
   onReorder,
@@ -256,6 +302,12 @@ export const ServerList: React.FC<ServerListProps> = ({
   const [tagFilter, setTagFilter] = useState('ALL')
   const [subFilter, setSubFilter] = useState('ALL')
   const [confirmDeleteSub, setConfirmDeleteSub] = useState<{ id: string; title: string } | null>(null)
+  const [confirmResetSub, setConfirmResetSub] = useState<{ id: string; title: string } | null>(null)
+  const [expandedDiffIds, setExpandedDiffIds] = useState<Record<string, boolean>>({})
+  const [showFilterEditor, setShowFilterEditor] = useState(false)
+  const [newFilterLabel, setNewFilterLabel] = useState('')
+  const [newFilterType, setNewFilterType] = useState<'protocol' | 'transport' | 'feature'>('transport')
+  const [newFilterValue, setNewFilterValue] = useState('')
   const [qrState, setQrState] = useState<{ open: boolean; mode: 'scan' | 'show'; profile: Profile | null }>({
     open: false,
     mode: 'scan',
@@ -331,13 +383,20 @@ export const ServerList: React.FC<ServerListProps> = ({
     [profiles, subscriptions, overrides, probeResults],
   )
 
+  const appearance = useAppearanceStore((s) => s.appearance)
+  const updateAppearance = useAppearanceStore((s) => s.update)
+
+  const protocolFilterChips = useMemo<ProtocolFilterChip[]>(() => {
+    const saved = appearance.protocolFilters
+    return Array.isArray(saved) && saved.length > 0 ? saved : DEFAULT_PROTOCOL_FILTERS
+  }, [appearance.protocolFilters])
+
   const filtered = useMemo(() => {
+    const activeChip = protocolFilterChips.find((c) => c.id === protocolFilter)
     let base =
-      protocolFilter === 'ALL'
+      protocolFilter === 'ALL' || !activeChip
         ? profiles
-        : protocolFilter === 'valtis-aegis'
-          ? profiles.filter((p) => isAegisProfile(p))
-          : profiles.filter((p) => p.protocol === protocolFilter)
+        : profiles.filter((p) => matchesProtocolFilterChip(p, activeChip))
     if (tagFilter !== 'ALL') {
       base = base.filter((p) => tagsByProfileId.get(p.id)?.has(tagFilter))
     }
@@ -367,7 +426,7 @@ export const ServerList: React.FC<ServerListProps> = ({
       const bDead = probeResults[b.id]?.autoDisabled ? 1 : 0
       return aDead - bDead
     })
-  }, [profiles, subscriptions, protocolFilter, tagFilter, searchQuery, overrides, probeResults, autoDisableDead, tagsByProfileId])
+  }, [profiles, subscriptions, protocolFilter, protocolFilterChips, tagFilter, searchQuery, overrides, probeResults, autoDisableDead, tagsByProfileId])
 
   const handleDropOn = async (targetId: string) => {
     setDragOverId(null)
@@ -384,16 +443,16 @@ export const ServerList: React.FC<ServerListProps> = ({
 
   const protoCounts = useMemo(() => {
     const counts: Record<string, number> = { ALL: profiles.length }
-    for (const p of profiles) {
-      counts[p.protocol] = (counts[p.protocol] || 0) + 1
-      if (isAegisProfile(p) && p.protocol !== 'valtis-aegis') {
-        counts['valtis-aegis'] = (counts['valtis-aegis'] || 0) + 1
+    for (const chip of protocolFilterChips) {
+      if (chip.id === 'ALL') continue
+      let c = 0
+      for (const p of profiles) {
+        if (matchesProtocolFilterChip(p, chip)) c++
       }
+      counts[chip.id] = c
     }
     return counts
-  }, [profiles])
-
-  const appearance = useAppearanceStore((s) => s.appearance)
+  }, [profiles, protocolFilterChips])
 
   interface SubSection {
     id: string
@@ -406,6 +465,7 @@ export const ServerList: React.FC<ServerListProps> = ({
     expiryFormat: string
     expiryLabel: string
     expiryWarnDays: number
+    lastRefreshDiff?: SubscriptionRefreshDiff | null
     updatedAt: number
     description: string
     quickLinks: QuickLink[]
@@ -553,6 +613,7 @@ export const ServerList: React.FC<ServerListProps> = ({
         expiryFormat: s.expiryFormat || '',
         expiryLabel: s.expiryLabel || '',
         expiryWarnDays: s.expiryWarnDays || 0,
+        lastRefreshDiff: s.lastRefreshDiff || null,
         updatedAt: s.updatedAt || 0,
         description: (s.description || '').trim(),
         quickLinks: Array.isArray(s.quickLinks) ? s.quickLinks : [],
@@ -818,6 +879,16 @@ export const ServerList: React.FC<ServerListProps> = ({
             },
           ]
         : []),
+      ...(!sec.isManual && onResetSubCustomizations
+        ? [
+            {
+              id: 'sub-reset-custom',
+              label: 'Вернуть всё как в ключе (сбросить имена/иконки)',
+              icon: <RotateCcw className="w-3.5 h-3.5 text-[#F59E0B]" strokeWidth={1.6} />,
+              onSelect: () => setConfirmResetSub({ id: sec.id, title: sec.title }),
+            },
+          ]
+        : []),
       ...(onToggleSubPin
         ? [
             {
@@ -1047,7 +1118,7 @@ export const ServerList: React.FC<ServerListProps> = ({
                   content={
                     profiles.length === 0
                       ? 'Недоступно: список серверов пуст'
-                      : 'Быстрая проверка доступности (работает / не работает, 1 запрос через туннель, 1.8с)'
+                      : 'Быстрая проверка доступности (работает / не работает, 1 запрос через туннель, 2.0с)'
                   }
                   side="bottom"
                 >
@@ -1073,29 +1144,33 @@ export const ServerList: React.FC<ServerListProps> = ({
                     disabled={profiles.length === 0}
                     value={activePingMode}
                     onChange={(e) => void onPingWithMode(e.target.value)}
-                    className="h-7 px-2 rounded-lg bg-[#141922] border border-white/[0.08] text-[10px] font-mono text-[#CBD5E1] focus:outline-none focus:border-[#00FFFF] max-w-[148px]"
+                    className="h-7 px-2 rounded-lg bg-[#141922] border border-white/[0.08] text-[10px] font-mono text-[#CBD5E1] focus:outline-none focus:border-[#00FFFF] max-w-[175px]"
                   >
-                    <option value="smart_universal">Топ #1 · Умный авто</option>
-                    <option value="cloudflare_204">Топ #2 · CF 204</option>
-                    <option value="cloudflare_trace">Топ #3 · CF Trace</option>
-                    <option value="gstatic_204">Топ #4 · Google 204</option>
-                    <option value="dual_real">Топ #5 · CF+Google</option>
+                    <option value="smart_universal">Топ #1 · VALTIS Smart</option>
+                    <option value="clash_unified">Топ #2 · Clash / Mihomo Unified</option>
+                    <option value="happ_proxy">Топ #3 · Happ Via Proxy</option>
+                    <option value="cloudflare_204">Топ #4 · Karing / CF 204</option>
+                    <option value="gstatic_204">Топ #5 · v2rayN / Google 204</option>
+                    <option value="cloudflare_trace">Hiddify · CF Trace + IP</option>
+                    <option value="dual_real">Incy / Throne · Dual 204</option>
                     <option value="custom_cloudflare">Свой URL / Worker</option>
-                    <option value="availability_only">Только доступность</option>
-                    <option value="protocol_handshake">Handshake</option>
-                    <option value="tcp_only">TCP (может врать)</option>
+                    <option value="availability_only">Доступность (2.0с)</option>
+                    <option value="protocol_handshake">Handshake (TLS / Aegis)</option>
+                    <option value="tcp_only">Happ / v2rayN · TCP (порт)</option>
                   </select>
                   <InfoButton
-                    heading="Топ-5 честных методов пинга и доступности"
+                    heading="Методы теста пинга (VALTIS, Clash, Happ, Karing, v2rayN, Hiddify, Incy)"
                     body={
-                      '1. Умный авто (по умолчанию): URL владельца/ваш -> Cloudflare 204 -> резерв Google 204.\n' +
-                      '2. CF 204 (строгий): реальный HTTP 204 строго до Cloudflare.\n' +
-                      '3. CF Trace: строгий HTTPS + датацентр Cloudflare (FRA, AMS) и Exit IP.\n' +
-                      '4. Google 204 (строгий): проверяет реальный выход на Google/YouTube.\n' +
-                      '5. CF+Google: параллельная двойная проверка без удвоения времени.\n' +
-                      '• Свой URL / Worker: ваш бесплатный Cloudflare Worker или URL владельца.\n' +
+                      '1. VALTIS Smart (Топ #1): URL владельца -> Cloudflare 204 -> резерв Google 204.\n' +
+                      '2. Clash / Mihomo Unified (Топ #2): 2-й keep-alive HTTP 204 запрос после прогрева (чистый RTT без шума 1-го рукопожатия).\n' +
+                      '3. Happ Via Proxy (Топ #3): реальный HTTP 204 через активный прокси-туннель как в Happ.\n' +
+                      '4. Karing / CF 204 (Топ #4): строгий URLTest через Cloudflare 204 (sing-box/Karing).\n' +
+                      '5. v2rayN Google 204 (Топ #5): классический Real Delay до gstatic.com/generate_204.\n' +
+                      '• Hiddify CF Trace: строгий HTTPS + датацентр (colo) и выходной IP.\n' +
+                      '• Incy / Throne / NekoBox Dual: параллельная проверка CF + Google (среднее).\n' +
                       '• Доступность: 1 быстрый запрос (2.0с), только «Доступна / Недоступна».\n' +
-                      '• Порядок по умолчанию: сверху вниз (меняется в Настройки -> Пинг и пробы).'
+                      '• Handshake: прямое TLS/Aegis рукопожатие до VPS без внешнего сайта.\n' +
+                      '• Happ / v2rayN TCP: только открытый TCP-порт (быстро, но может врать).'
                     }
                     side="bottom"
                   />
@@ -1213,10 +1288,11 @@ export const ServerList: React.FC<ServerListProps> = ({
           </div>
         </div>
 
-        {/* Protocol filter chips */}
+        {/* Customizable Protocol & Transport filter chips */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1">
-            {FILTERS.map((f) => {
+            {protocolFilterChips.map((f) => {
+              if (f.hidden && protocolFilter !== f.id) return null
               const cnt = protoCounts[f.id] || 0
               if (f.id !== 'ALL' && cnt === 0 && protocolFilter !== f.id) return null
               return (
@@ -1235,6 +1311,21 @@ export const ServerList: React.FC<ServerListProps> = ({
                 </button>
               )
             })}
+            <Tooltip content="Настроить фильтры протоколов и транспортов (порядок, скрыть, переименовать, добавить)">
+              <button
+                type="button"
+                aria-label="Настроить фильтры протоколов"
+                onClick={() => setShowFilterEditor((v) => !v)}
+                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono transition-colors ${
+                  showFilterEditor
+                    ? 'bg-[#00FFFF]/15 text-[#00FFFF] border border-[#00FFFF]/40'
+                    : 'text-[#64748B] hover:text-[#EDEDED] border border-transparent hover:bg-[#141414]'
+                }`}
+              >
+                <SlidersHorizontal className="w-3 h-3" strokeWidth={1.6} />
+                <span className="hidden sm:inline">Фильтры</span>
+              </button>
+            </Tooltip>
           </div>
 
           {sections.length > 0 && (
@@ -1296,6 +1387,179 @@ export const ServerList: React.FC<ServerListProps> = ({
           )}
         </div>
       </div>
+
+      {/* Customizable Protocol & Transport Filter Editor Panel */}
+      {showFilterEditor && (
+        <div className="shrink-0 px-4 py-2.5 border-b border-[#262626] bg-[#11151E] space-y-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-[11px] font-semibold text-[#F8FAFC]">
+              Настройка фильтров протоколов и транспортов (порядок, переименование, скрыть/удалить)
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  void updateAppearance({ protocolFilters: DEFAULT_PROTOCOL_FILTERS })
+                  onFilterChange('ALL')
+                }}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[10px] font-mono text-[#CBD5E1]"
+              >
+                <RotateCcw className="w-3 h-3" strokeWidth={1.6} />
+                <span>По умолчанию</span>
+              </button>
+              <button
+                type="button"
+                aria-label="Закрыть редактор фильтров"
+                onClick={() => setShowFilterEditor(false)}
+                className="p-1 rounded text-[#94A3B8] hover:text-white hover:bg-white/10"
+              >
+                <X className="w-3.5 h-3.5" strokeWidth={1.7} />
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto">
+            {protocolFilterChips.map((chip, idx) => {
+              const isAll = chip.id === 'ALL'
+              const moveChip = (delta: number) => {
+                const target = idx + delta
+                if (target <= 0 || target >= protocolFilterChips.length) return
+                const next = [...protocolFilterChips]
+                const [item] = next.splice(idx, 1)
+                next.splice(target, 0, item)
+                void updateAppearance({ protocolFilters: next })
+              }
+              return (
+                <div
+                  key={chip.id}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-mono ${
+                    chip.hidden
+                      ? 'bg-[#0A0D12] border-white/[0.05] text-[#64748B] opacity-60'
+                      : 'bg-[#161C27] border-white/15 text-[#E2E8F0]'
+                  }`}
+                >
+                  {!isAll && (
+                    <button
+                      type="button"
+                      disabled={idx <= 1}
+                      onClick={() => moveChip(-1)}
+                      className="text-[#94A3B8] hover:text-white disabled:opacity-25"
+                    >
+                      <ArrowUp className="w-2.5 h-2.5" />
+                    </button>
+                  )}
+                  {!isAll && (
+                    <button
+                      type="button"
+                      disabled={idx >= protocolFilterChips.length - 1}
+                      onClick={() => moveChip(1)}
+                      className="text-[#94A3B8] hover:text-white disabled:opacity-25"
+                    >
+                      <ArrowDown className="w-2.5 h-2.5" />
+                    </button>
+                  )}
+                  <input
+                    type="text"
+                    maxLength={20}
+                    disabled={isAll}
+                    defaultValue={chip.label}
+                    key={`${chip.id}:${chip.label}`}
+                    onBlur={(e) => {
+                      const clean = e.target.value.trim()
+                      if (!clean || clean === chip.label) {
+                        e.target.value = chip.label
+                        return
+                      }
+                      const next = protocolFilterChips.map((c) =>
+                        c.id === chip.id ? { ...c, label: clean } : c,
+                      )
+                      void updateAppearance({ protocolFilters: next })
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        ;(e.target as HTMLInputElement).blur()
+                      }
+                    }}
+                    className="w-20 bg-transparent border-b border-transparent focus:border-[#00FFFF] focus:outline-none text-[#F8FAFC] disabled:opacity-70"
+                  />
+                  {!isAll && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = protocolFilterChips.map((c) =>
+                          c.id === chip.id ? { ...c, hidden: !c.hidden } : c,
+                        )
+                        if (!chip.hidden && protocolFilter === chip.id) onFilterChange('ALL')
+                        void updateAppearance({ protocolFilters: next })
+                      }}
+                      className="text-[#94A3B8] hover:text-[#00FFFF]"
+                    >
+                      {chip.hidden ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                    </button>
+                  )}
+                  {chip.custom && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = protocolFilterChips.filter((c) => c.id !== chip.id)
+                        if (protocolFilter === chip.id) onFilterChange('ALL')
+                        void updateAppearance({ protocolFilters: next })
+                      }}
+                      className="text-[#94A3B8] hover:text-rose-400"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-white/[0.06]">
+            <select
+              value={newFilterType}
+              onChange={(e) => setNewFilterType(e.target.value as 'protocol' | 'transport' | 'feature')}
+              className="px-2 py-1 rounded bg-[#0B0E13] border border-white/10 text-[10px] font-mono text-white"
+            >
+              <option value="transport">Транспорт (xhttp/grpc/ws...)</option>
+              <option value="protocol">Протокол (vless/trojan...)</option>
+              <option value="feature">Фича / слово (mlkem/json/eu...)</option>
+            </select>
+            <input
+              value={newFilterValue}
+              onChange={(e) => setNewFilterValue(e.target.value)}
+              placeholder="Значение (напр.: xhttp)"
+              className="px-2 py-1 rounded bg-[#0B0E13] border border-white/10 text-[10px] font-mono text-white w-36"
+            />
+            <input
+              value={newFilterLabel}
+              onChange={(e) => setNewFilterLabel(e.target.value)}
+              placeholder="Название кнопки"
+              className="px-2 py-1 rounded bg-[#0B0E13] border border-white/10 text-[10px] font-mono text-white w-32"
+            />
+            <button
+              type="button"
+              disabled={!newFilterValue.trim()}
+              onClick={() => {
+                const mv = newFilterValue.trim().toLowerCase()
+                const lbl = (newFilterLabel.trim() || newFilterValue.trim()).slice(0, 20)
+                const id = `custom:${newFilterType}:${mv}:${Date.now()}`
+                const next: ProtocolFilterChip[] = [
+                  ...protocolFilterChips,
+                  { id, label: lbl, matchType: newFilterType, matchValue: mv, hidden: false, custom: true },
+                ]
+                void updateAppearance({ protocolFilters: next })
+                setNewFilterLabel('')
+                setNewFilterValue('')
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#00FFFF]/15 hover:bg-[#00FFFF]/25 border border-[#00FFFF]/35 text-[10px] font-mono text-[#00FFFF] disabled:opacity-40"
+            >
+              <Plus className="w-3 h-3" />
+              <span>Добавить</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Restore Archived Locations Panel */}
       {showRestore && deletedList.length > 0 && onRestoreDeleted && (
@@ -2019,6 +2283,78 @@ export const ServerList: React.FC<ServerListProps> = ({
                     </div>
                   )}
 
+                  {!sec.isManual && sec.lastRefreshDiff && (() => {
+                    const d = sec.lastRefreshDiff
+                    const added = d.addedNames || []
+                    const removed = d.removedNames || []
+                    const edited = (d.userRenamedCount || 0) + (d.userIconCount || 0)
+                    const isOpen = Boolean(expandedDiffIds[sec.id])
+                    return (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="ml-6 rounded-lg border border-[#00FFFF]/25 bg-[#0C161D] px-2.5 py-1.5 text-[10px] font-mono space-y-1.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setExpandedDiffIds((prev) => ({ ...prev, [sec.id]: !isOpen }))}
+                            className="flex flex-wrap items-center gap-2 text-left text-[#CBD5E1] hover:text-white"
+                          >
+                            <span className="text-[#00FFFF] font-semibold">Обновление «{sec.title}»:</span>
+                            {added.length > 0 && <span className="text-[#34D399]">+{added.length} добавлено</span>}
+                            {removed.length > 0 && <span className="text-[#F87171]">-{removed.length} убрано</span>}
+                            {edited > 0 && (
+                              <span className="text-[#FBBF24]">
+                                сохранены ваши правки ({d.userRenamedCount || 0} имен, {d.userIconCount || 0} иконок)
+                              </span>
+                            )}
+                            {(added.length > 0 || removed.length > 0) && (
+                              <span className="text-[#64748B] underline">{isOpen ? 'скрыть список' : 'подробнее'}</span>
+                            )}
+                          </button>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {edited > 0 && onResetSubCustomizations && (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmResetSub({ id: sec.id, title: sec.title })}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#F59E0B]/15 hover:bg-[#F59E0B]/25 border border-[#F59E0B]/35 text-[#FBBF24]"
+                              >
+                                <RotateCcw className="w-2.5 h-2.5" />
+                                <span>Вернуть как в ключе</span>
+                              </button>
+                            )}
+                            {onDismissSubDiff && (
+                              <button
+                                type="button"
+                                aria-label="Скрыть уведомление об обновлении"
+                                onClick={() => void onDismissSubDiff(sec.id)}
+                                className="p-0.5 rounded text-[#64748B] hover:text-white"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        {isOpen && (added.length > 0 || removed.length > 0) && (
+                          <div className="pt-1 border-t border-white/[0.07] space-y-1 text-[10px]">
+                            {added.length > 0 && (
+                              <div className="text-[#6EE7B7]">
+                                <span className="text-[#34D399] font-semibold">Добавлены:</span>{' '}
+                                {added.map((n) => stripFlagEmojis(n)).join(', ')}
+                              </div>
+                            )}
+                            {removed.length > 0 && (
+                              <div className="text-[#FCA5A5]">
+                                <span className="text-[#F87171] font-semibold">Удалены из ключа:</span>{' '}
+                                {removed.map((n) => stripFlagEmojis(n)).join(', ')}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })()}
+
                   {sec.quotaBars.length > 0 && (
                     <SubscriptionQuotaBars
                       bars={sec.quotaBars}
@@ -2351,6 +2687,22 @@ export const ServerList: React.FC<ServerListProps> = ({
           }
         }}
         onCancel={() => setConfirmDeleteSub(null)}
+      />
+
+      {/* Reset Subscription Customizations ("Вернуть всё как в ключе") Confirmation Modal */}
+      <ConfirmModal
+        open={Boolean(confirmResetSub)}
+        heading={`Вернуть всё как в ключе для «${confirmResetSub?.title || ''}»?`}
+        description="Все ваши переименования локаций, свои иконки, стили карточек, формат срока и пользовательские теги этой подписки будут сброшены к оригинальным значениям из ключа."
+        confirmLabel="Вернуть как в ключе"
+        onConfirm={() => {
+          const target = confirmResetSub
+          setConfirmResetSub(null)
+          if (target && onResetSubCustomizations) {
+            void onResetSubCustomizations(target.id)
+          }
+        }}
+        onCancel={() => setConfirmResetSub(null)}
       />
 
       {/* QR Code Scanner / Generator / Encrypted Link Modal */}

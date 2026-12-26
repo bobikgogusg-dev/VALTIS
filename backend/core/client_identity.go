@@ -17,7 +17,7 @@ var ClientIdentityPresets = []ClientIdentityPreset{
 	{
 		ID:          "valtis",
 		Label:       "VALTIS (по умолчанию)",
-		UserAgent:   "Valtis/1.4.5 (sing-box; v2rayN; HiddifyNext)",
+		UserAgent:   "Valtis/1.5.0 (sing-box; v2rayN; HiddifyNext)",
 		Description: "Родной User-Agent VALTIS с совместимостью для sing-box/v2rayN/Hiddify панелей",
 	},
 	{
@@ -153,7 +153,7 @@ func (s *CoreService) SetClientIdentity(mode, customName string) ClientSettings 
 	titleFn := s.windowTitleFn
 	s.mu.Unlock()
 	if titleFn != nil {
-		titleFn(ResolveClientDisplayTitle(m, clean) + " 1.4.5")
+		titleFn(ResolveClientDisplayTitle(m, clean) + " 1.5.0")
 	}
 	if s.engine != nil {
 		ua, _ := ResolveClientUserAgent(m, clean)

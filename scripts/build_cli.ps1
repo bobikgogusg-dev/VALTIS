@@ -5,7 +5,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "1.4.5",
+    [string]$Version = "1.5.0",
     [string]$OutDir = "..\VALTIS_Builds\cli-headless"
 )
 

@@ -7,6 +7,8 @@ type QuickPingMode string
 
 const (
 	QuickModeSmartUniversal  QuickPingMode = "smart_universal"
+	QuickModeClashUnified    QuickPingMode = "clash_unified"
+	QuickModeHappProxy       QuickPingMode = "happ_proxy"
 	QuickModeCloudflare204   QuickPingMode = "cloudflare_204"
 	QuickModeCloudflareTrace QuickPingMode = "cloudflare_trace"
 	QuickModeGstatic204      QuickPingMode = "gstatic_204"
@@ -32,7 +34,8 @@ type PingModeInfo struct {
 	ID                 QuickPingMode `json:"id"`
 	Name               string        `json:"name"`
 	ShortLabel         string        `json:"shortLabel"`
-	TopRank            int           `json:"topRank"` // 1..5 for Top-5 honest methods, 0 otherwise
+	ClientOrigin       string        `json:"clientOrigin"` // Official proxy client(s) using this method
+	TopRank            int           `json:"topRank"`      // 1..5 for Top-5 honest methods, 0 otherwise
 	Honest             bool          `json:"honest"`
 	IsAvailabilityOnly bool          `json:"isAvailabilityOnly"`
 	Recommended        bool          `json:"recommended"`
@@ -54,6 +57,10 @@ func NormalizeQuickPingMode(raw string) QuickPingMode {
 	switch QuickPingMode(strings.ToLower(strings.TrimSpace(raw))) {
 	case QuickModeSmartUniversal:
 		return QuickModeSmartUniversal
+	case QuickModeClashUnified:
+		return QuickModeClashUnified
+	case QuickModeHappProxy:
+		return QuickModeHappProxy
 	case QuickModeCloudflare204:
 		return QuickModeCloudflare204
 	case QuickModeCloudflareTrace:
@@ -91,69 +98,99 @@ func NormalizePingOrder(raw string) PingOrder {
 	}
 }
 
-// PingModeCatalog returns all 9 supported ping and availability modes with honest explanations.
+// PingModeCatalog returns all 11 supported ping and availability modes with official proxy-client attribution.
 func PingModeCatalog() []PingModeInfo {
 	return []PingModeInfo{
 		{
 			ID:           QuickModeSmartUniversal,
-			Name:         "Умный универсальный (Авто-режим)",
-			ShortLabel:   "Умный авто",
+			Name:         "Умный универсальный (VALTIS Авто)",
+			ShortLabel:   "VALTIS Smart",
+			ClientOrigin: "VALTIS",
 			TopRank:      1,
 			Honest:       true,
 			Recommended:  true,
 			Endpoint:     "Свой / Владелец -> Cloudflare 204 -> Google 204",
-			WhatItChecks: "Прогоняет реальный запрос через VPN-туннель по умной цепочке: сначала эндпоинт владельца ключа или ваш URL (если задан), затем Cloudflare 204, и при его недоступности честно переходит на Google 204 с пометкой резервного узла.",
-			Pros:         "Топ #1 по умолчанию: работает без ложных таймаутов даже при блокировке Cloudflare на отдельных узлах, уважает кастомный URL владельца подписки и не обманывается открытым TCP-портом.",
+			WhatItChecks: "Прогоняет реальный запрос через VPN-туннель по умной цепочке: сначала эндпоинт владельца ключа или ваш URL (если задан), затем Cloudflare 204, и при его недоступности честно переходит на Google 204.",
+			Pros:         "Топ #1 по умолчанию: работает без ложных таймаутов даже при блокировке Cloudflare на отдельных узлах, уважает кастомный URL владельца подписки.",
 			Cons:         "При резервном переходе на Google 204 пинг занимает на 1-2с больше (но честно помечается как резерв).",
 		},
 		{
-			ID:           QuickModeCloudflare204,
-			Name:         "Cloudflare 204 (строгий URLTest)",
-			ShortLabel:   "CF 204",
+			ID:           QuickModeClashUnified,
+			Name:         "Clash / Mihomo · Unified Delay (Keep-Alive)",
+			ShortLabel:   "Clash Unified",
+			ClientOrigin: "Clash Meta / Mihomo",
 			TopRank:      2,
 			Honest:       true,
+			Endpoint:     "http://cp.cloudflare.com/generate_204 (2-й keep-alive запрос)",
+			WhatItChecks: "Фирменный метод Clash Meta / Mihomo (`unified-delay: true`): 1-м запросом прогревает TCP/TLS/REALITY туннель, а 2-м запросом по тому же keep-alive соединению измеряет чистый RTT без шума первичного рукопожатия.",
+			Pros:         "Топ #2: честное сравнение разных протоколов (VLESS Vision, XHTTP, gRPC, AnyTLS, Hysteria2) по реальной задержке в работе без перекоса на 1-й пакет.",
+			Cons:         "Делает 2 HTTP-запроса внутри одного сокета (чуть дольше при массовом замере 100+ узлов).",
+		},
+		{
+			ID:           QuickModeHappProxy,
+			Name:         "Happ · Via Proxy 204",
+			ShortLabel:   "Happ Proxy",
+			ClientOrigin: "Happ",
+			TopRank:      3,
+			Honest:       true,
+			Endpoint:     "http://cp.cloudflare.com/generate_204 -> Google 204",
+			WhatItChecks: "Официальный метод «Via Proxy» из Happ: открывает реальный маршрут через прокси-туннель (включая TLS/REALITY/XHTTP) до HTTP 204 с резервным переходом на Google 204.",
+			Pros:         "Топ #3: цифры максимально совпадают с замером «Via Proxy» в приложении Happ, проверяет полный рабочий тракт.",
+			Cons:         "Включает время первичного TLS/REALITY рукопожатия (поэтому выше, чем Clash Unified Delay).",
+		},
+		{
+			ID:           QuickModeCloudflare204,
+			Name:         "Karing / sing-box · Cloudflare 204 (строгий)",
+			ShortLabel:   "Karing / CF 204",
+			ClientOrigin: "Karing / sing-box",
+			TopRank:      4,
+			Honest:       true,
 			Endpoint:     "http://cp.cloudflare.com/generate_204",
-			WhatItChecks: "Прогоняет реальный HTTP-запрос через VPN-туннель строго до Cloudflare 204 без подмены на другие сайты. Принимает только чистый HTTP 204 без редиректов.",
-			Pros:         "Топ #2: эталон скорости и честности через Anycast Cloudflare, 0 байт тела ответа, строгий контроль доступности Cloudflare.",
+			WhatItChecks: "Стандартный строгий URLTest из sing-box и Karing: реальный HTTP-запрос через VPN-туннель строго до Cloudflare 204 без подмены на другие сайты.",
+			Pros:         "Топ #4: эталон скорости через Anycast Cloudflare, 0 байт тела ответа, строгий контроль доступности Cloudflare.",
 			Cons:         "Если на конкретном сервере заблокирован именно Cloudflare, покажет таймаут без авто-переключения на Google.",
 		},
 		{
-			ID:           QuickModeCloudflareTrace,
-			Name:         "Cloudflare HTTPS Trace + Exit IP",
-			ShortLabel:   "CF Trace",
-			TopRank:      3,
-			Honest:       true,
-			Endpoint:     "https://www.cloudflare.com/cdn-cgi/trace",
-			WhatItChecks: "Делает строгий HTTPS/TLS-запрос через туннель, проверяет сертификат Cloudflare и возвращает датацентр (colo) и реальный выходной IP узла.",
-			Pros:         "Топ #3: невозможно подделать провайдерским HTTP-перехватом; сразу показывает реальный датацентр и выходной IP (если владелец не скрыл IP).",
-			Cons:         "Включает TLS-рукопожатие до Cloudflare, поэтому на 30-70 мс выше чистого HTTP 204.",
-		},
-		{
 			ID:           QuickModeGstatic204,
-			Name:         "Google gstatic 204 (строгий)",
-			ShortLabel:   "Google 204",
-			TopRank:      4,
+			Name:         "v2rayN / Karing · Real Delay (Google 204)",
+			ShortLabel:   "v2rayN Google",
+			ClientOrigin: "v2rayN / Karing",
+			TopRank:      5,
 			Honest:       true,
 			Endpoint:     "http://www.gstatic.com/generate_204",
-			WhatItChecks: "Проверяет реальный проход через VPN-туннель строго до инфраструктуры Google (стандарт Android/Chromium connectivity check) без подмены на Cloudflare.",
-			Pros:         "Топ #4: идеально показывает, открываются ли через эту локацию Google, YouTube и Play-сервисы.",
+			WhatItChecks: "Классический Real Delay (真连接延迟) из v2rayN и Karing: проверяет реальный проход через VPN-туннель строго до Google gstatic 204.",
+			Pros:         "Топ #5: сразу показывает, открываются ли через эту локацию Google, YouTube и сервисы Android/Chrome.",
 			Cons:         "Если Google не отвечает на конкретном сервере, честно вернет таймаут.",
 		},
 		{
-			ID:           QuickModeDualReal,
-			Name:         "Двойная проверка (Cloudflare + Google)",
-			ShortLabel:   "CF + Google",
-			TopRank:      5,
+			ID:           QuickModeCloudflareTrace,
+			Name:         "Hiddify · CF HTTPS Trace + Exit IP",
+			ShortLabel:   "Hiddify Trace",
+			ClientOrigin: "Hiddify",
+			TopRank:      0,
 			Honest:       true,
-			Endpoint:     "Cloudflare 204 + Google 204 (параллельно)",
-			WhatItChecks: "Одновременно запускает реальные 204-запросы через туннель к Cloudflare и Google и берет более быстрый живой ответ, не удваивая время ожидания.",
-			Pros:         "Топ #5: максимальная надежность и честная скорость, защищает от частичной блокировки одного из CDN.",
-			Cons:         "Создает 2 параллельных HTTP-запроса на каждую локацию.",
+			Endpoint:     "https://www.cloudflare.com/cdn-cgi/trace",
+			WhatItChecks: "Строгий HTTPS/TLS-запрос через туннель (как диагностика Hiddify): проверяет сертификат Cloudflare и возвращает датацентр (colo) и реальный выходной IP узла.",
+			Pros:         "Невозможно подделать провайдерским HTTP-перехватом; сразу показывает реальный датацентр и выходной IP (если владелец не скрыл IP).",
+			Cons:         "Включает TLS-рукопожатие до Cloudflare, поэтому на 30-70 мс выше чистого HTTP 204.",
+		},
+		{
+			ID:           QuickModeDualReal,
+			Name:         "Incy / Throne / NekoBox · Двойной URLTest",
+			ShortLabel:   "Incy / Dual",
+			ClientOrigin: "Incy / Throne / NekoBox",
+			TopRank:      0,
+			Honest:       true,
+			Endpoint:     "Cloudflare 204 + Google 204 (параллельно, среднее)",
+			WhatItChecks: "Одновременно запускает реальные 204-запросы через туннель к Cloudflare и Google, требует ответа от обоих и возвращает среднюю задержку (строгий стиль URLTest из Throne/NekoBox/Incy).",
+			Pros:         "Подтверждает, что через локацию одновременно работают и Cloudflare, и Google без частичных блокировок.",
+			Cons:         "Создает 2 параллельных HTTP-запроса и пометит узел сбойным, если недоступен хотя бы один из двух CDN.",
 		},
 		{
 			ID:           QuickModeCustomCF,
 			Name:         "Свой Cloudflare Worker / URL владельца",
 			ShortLabel:   "Свой URL",
+			ClientOrigin: "Кастом / Владелец",
 			TopRank:      0,
 			Honest:       true,
 			Endpoint:     "Пользовательский URL или ping-endpoint владельца подписки",
@@ -163,8 +200,9 @@ func PingModeCatalog() []PingModeInfo {
 		},
 		{
 			ID:                 QuickModeAvailability,
-			Name:               "Проверка доступности (Жив / Мертв)",
+			Name:               "Проверка доступности (Жив / Мертв · 2.0с)",
 			ShortLabel:         "Доступность",
+			ClientOrigin:       "VALTIS Fast Check",
 			TopRank:            0,
 			Honest:             true,
 			IsAvailabilityOnly: true,
@@ -175,8 +213,9 @@ func PingModeCatalog() []PingModeInfo {
 		},
 		{
 			ID:           QuickModeProtoHandshake,
-			Name:         "Проверка рукопожатия протокола (TLS / Aegis)",
+			Name:         "Рукопожатие протокола (TLS / VALTIS-Aegis)",
 			ShortLabel:   "Handshake",
+			ClientOrigin: "TLS / VALTIS-Aegis",
 			TopRank:      0,
 			Honest:       true,
 			Endpoint:     "Прямое TLS SNI / VALTIS-Aegis рукопожатие",
@@ -186,12 +225,13 @@ func PingModeCatalog() []PingModeInfo {
 		},
 		{
 			ID:           QuickModeTCPOnly,
-			Name:         "TCP Ping (только порт, может врать)",
+			Name:         "Happ / v2rayN · TCP Ping (только порт, может врать)",
 			ShortLabel:   "TCP порт",
+			ClientOrigin: "Happ / v2rayN (TCP)",
 			TopRank:      0,
 			Honest:       false,
 			Endpoint:     "TCP SYN -> SYN-ACK до host:port",
-			WhatItChecks: "Проверяет только то, что TCP-порт на сервере открыт и отвечает SYN-ACK. НЕ проверяет ключи, UUID, шифрование, REALITY и выход в сеть.",
+			WhatItChecks: "Классический TCP Ping из Happ и v2rayN: проверяет только то, что TCP-порт на сервере открыт и отвечает SYN-ACK. НЕ проверяет ключи, UUID, шифрование, REALITY и выход в сеть.",
 			Pros:         "Мгновенный (< 1с на 100 узлов) и почти не расходует CPU/RAM.",
 			Cons:         "Часто врет: может показать «25ms», даже если ключ просрочен, Xray упал или ТСПУ рвет трафик после рукопожатия. Используйте только для грубой проверки сети.",
 		},

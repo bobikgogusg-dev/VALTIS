@@ -440,8 +440,8 @@ func resolveEffectiveSubPolicy(global EffectiveSubscriptionPolicy, sub Subscript
 		up = *sub.Policy
 	}
 
-	// 1. Ping: Owner Lock > User Override > Owner Default > Global (per-field inheritance when unlocked — xhigh #10 fix!)
-	// Under LockPing, NEVER inherit the user's global CustomPingURL — use strictly validated owner metadata!
+	// 1. Ping: Owner Lock > User Override > Owner Default > Global (per-field inheritance when unlocked, xhigh #10 fix!)
+	// Under LockPing, NEVER inherit the user's global CustomPingURL: use strictly validated owner metadata!
 	if op.LockPing {
 		if op.PingMode != "" {
 			eff.PingMode = op.PingMode
@@ -479,8 +479,8 @@ func resolveEffectiveSubPolicy(global EffectiveSubscriptionPolicy, sub Subscript
 		eff.RoutingProfile = ownerRP
 	}
 
-	// 3. DNS: Owner Lock > User Override > Owner Default > Global (per-field inheritance when unlocked — xhigh #10 fix!)
-	// Under LockDNS, NEVER inherit user's global CustomDNS — strictly use validated owner metadata!
+	// 3. DNS: Owner Lock > User Override > Owner Default > Global (per-field inheritance when unlocked, xhigh #10 fix!)
+	// Under LockDNS, NEVER inherit user's global CustomDNS: strictly use validated owner metadata!
 	if op.LockDNS {
 		if op.DNSMode != "" {
 			eff.DNSMode = op.DNSMode

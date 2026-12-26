@@ -175,6 +175,7 @@ type CoreService struct {
 	ruleSet            routing.RuleSet
 	routingEng         *routing.Engine
 	customRuleSets     []routing.CustomRuleSet
+	userPresets        []UserPreset
 	storagePath        string
 	killSwitchProvider KillSwitchStatusProvider
 	pingEngine         *ping.Engine
@@ -999,23 +1000,74 @@ func (s *CoreService) replaceSubscriptionProfiles(sub Subscription, incoming []P
 	for _, np := range incoming {
 		incomingIDs[np.ID] = true
 	}
+	prevSubIDs := make(map[string]bool)
 	var removed []custom.DeletedLocation
+	var removedNames []string
 	kept := make([]Profile, 0, len(s.profiles)+len(incoming))
 	for _, p := range s.profiles {
 		sameSub := p.SubID == sub.ID || (oldSubID != "" && p.SubID == oldSubID)
 		if !sameSub {
 			kept = append(kept, p)
-		} else if !incomingIDs[p.ID] {
-			removed = append(removed, custom.DeletedLocation{
-				ID: p.ID, Name: p.Name, Protocol: p.Protocol,
-				Address: p.Address, Port: p.Port, RawURI: p.RawURI, Country: p.Country,
-			})
+		} else {
+			prevSubIDs[p.ID] = true
+			if !incomingIDs[p.ID] {
+				rName := p.Name
+				if sub.HideServerIP {
+					rName = scrubLockedProfileName(rName, p.Address)
+				}
+				removedNames = append(removedNames, rName)
+				removed = append(removed, custom.DeletedLocation{
+					ID: p.ID, Name: p.Name, Protocol: p.Protocol,
+					Address: p.Address, Port: p.Port, RawURI: p.RawURI, Country: p.Country,
+				})
+			}
 		}
 	}
 	s.ensureCustomStoreLocked()
 	if len(removed) > 0 {
 		_ = s.customStore.ArchiveDeleted(removed)
 	}
+
+	// Compute refresh diff (added/removed locations + preserved user renames/icons) on subsequent refreshes
+	// Strictly scrub locked IPs from names when HideServerIP is enforced!
+	if replaced {
+		var addedNames []string
+		userRenamed := 0
+		userIcons := 0
+		overrides := s.customStore.AllOverrides()
+		for _, np := range incoming {
+			if !prevSubIDs[np.ID] {
+				aName := np.Name
+				if sub.HideServerIP {
+					aName = scrubLockedProfileName(aName, np.Address)
+				}
+				addedNames = append(addedNames, aName)
+			}
+			if ov, ok := overrides[np.ID]; ok && strings.TrimSpace(ov.CustomName) != "" {
+				userRenamed++
+			}
+			if np.CustomIcon != "" {
+				userIcons++
+			}
+		}
+		if len(addedNames) > 0 || len(removedNames) > 0 || userRenamed > 0 || userIcons > 0 {
+			diff := &SubscriptionRefreshDiff{
+				UpdatedAt:        time.Now().Unix(),
+				AddedNames:       addedNames,
+				RemovedNames:     removedNames,
+				UserRenamedCount: userRenamed,
+				UserIconCount:    userIcons,
+				TotalAfter:       len(incoming),
+			}
+			for i := range s.subscriptions {
+				if s.subscriptions[i].ID == sub.ID {
+					s.subscriptions[i].LastRefreshDiff = diff
+					break
+				}
+			}
+		}
+	}
+
 	s.profiles = append(kept, incoming...)
 	s.applyCustomOrderLocked()
 
@@ -1422,6 +1474,74 @@ func (s *CoreService) SetSubscriptionExpiryDisplay(subID, format, label string, 
 	return s.GetSubscriptions(), nil
 }
 
+// DismissSubscriptionRefreshDiff hides the "Added / Removed / User Edits" banner for one subscription.
+func (s *CoreService) DismissSubscriptionRefreshDiff(subID string) []Subscription {
+	s.mu.Lock()
+	for i := range s.subscriptions {
+		if s.subscriptions[i].ID == subID {
+			s.subscriptions[i].LastRefreshDiff = nil
+			s.saveToDiskLocked()
+			break
+		}
+	}
+	s.mu.Unlock()
+	return s.GetSubscriptions()
+}
+
+// ResetSubscriptionCustomizations restores all location names, custom icons, card styles, subscription icon,
+// expiry overrides, and tags for a subscription back to the exact original values provided by the key.
+func (s *CoreService) ResetSubscriptionCustomizations(subID string) ([]Profile, error) {
+	s.mu.Lock()
+	found := false
+	for i := range s.subscriptions {
+		if s.subscriptions[i].ID == subID {
+			sub := &s.subscriptions[i]
+			sub.IconUserTouched = false
+			sub.CustomIcon = sub.OwnerIcon
+			sub.ExpiryUserTouched = false
+			sub.ExpiryFormat = ""
+			sub.ExpiryLabel = ""
+			sub.ExpiryWarnDays = 0
+			sub.PinUserTouched = false
+			if sub.OwnerPinned != nil {
+				sub.Pinned = *sub.OwnerPinned
+			} else {
+				sub.Pinned = false
+			}
+			sub.Tags = append([]string(nil), sub.OwnerTags...)
+			sub.LastRefreshDiff = nil
+			found = true
+			break
+		}
+	}
+	if !found {
+		s.mu.Unlock()
+		return s.GetProfiles(), errors.New("core: subscription not found")
+	}
+	// Protect shared profile IDs that also exist in another subscription from losing their overrides
+	otherSubIDs := make(map[string]bool)
+	for _, p := range s.profiles {
+		if p.SubID != subID {
+			otherSubIDs[p.ID] = true
+		}
+	}
+	s.ensureCustomStoreLocked()
+	var idsToClear []string
+	for i := range s.profiles {
+		if s.profiles[i].SubID == subID {
+			s.profiles[i].CustomIcon = ""
+			s.profiles[i].Style = nil
+			if !otherSubIDs[s.profiles[i].ID] {
+				idsToClear = append(idsToClear, s.profiles[i].ID)
+			}
+		}
+	}
+	clearErr := s.customStore.ClearOverrides(idsToClear)
+	s.saveToDiskLocked()
+	s.mu.Unlock()
+	return s.GetProfiles(), clearErr
+}
+
 // GetSettings returns current client settings.
 func (s *CoreService) GetSettings() ClientSettings {
 	s.mu.RLock()
@@ -1449,6 +1569,12 @@ func (s *CoreService) UpdateSettings(next ClientSettings) ClientSettings {
 	// Mandatory HWID policy: HWID tracking cannot be disabled in VALTIS.
 	next.SendHWID = true
 	// Preserve auxiliary fields managed by dedicated endpoints when omitted by partial callers.
+	if next.Appearance == nil {
+		next.Appearance = s.settings.Appearance
+	}
+	if next.ServiceToggles == nil {
+		next.ServiceToggles = s.settings.ServiceToggles
+	}
 	if next.HideServerIPs == nil {
 		next.HideServerIPs = s.settings.HideServerIPs
 	}

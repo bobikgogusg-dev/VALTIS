@@ -104,6 +104,16 @@ func (c *SubscriptionTSPUConfig) Normalize() {
 	}
 }
 
+// SubscriptionRefreshDiff records exact additions, removals, and preserved user edits after refreshing a subscription.
+type SubscriptionRefreshDiff struct {
+	UpdatedAt        int64    `json:"updatedAt"`
+	AddedNames       []string `json:"addedNames,omitempty"`
+	RemovedNames     []string `json:"removedNames,omitempty"`
+	UserRenamedCount int      `json:"userRenamedCount,omitempty"`
+	UserIconCount    int      `json:"userIconCount,omitempty"`
+	TotalAfter       int      `json:"totalAfter"`
+}
+
 // Subscription stores remote subscription metadata (Happ / Remnawave / Marzban / Hiddify / VALTIS headers)
 // plus per-subscription pin/collapse/order/hashtag and TSPU 16 KB owner-governance state.
 type Subscription struct {
@@ -150,6 +160,7 @@ type Subscription struct {
 	ExpiryWarnDays      int                      `json:"expiryWarnDays,omitempty"`
 	ExpiryUserTouched   bool                     `json:"expiryUserTouched,omitempty"`
 	RoutingLink         string                   `json:"routingLink,omitempty"`
+	LastRefreshDiff     *SubscriptionRefreshDiff `json:"lastRefreshDiff,omitempty"`
 }
 
 // FetchOptions controls HWID, User-Agent spoofing, and optional active-tunnel proxy routing
@@ -281,7 +292,7 @@ func FetchSubscriptionContext(ctx context.Context, subURL string, opts FetchOpti
 	}
 	uaList := []string{
 		"Happ/4.7.2/Windows",
-		"Valtis/1.4.5 (sing-box; v2rayN; HiddifyNext)",
+		"Valtis/1.5.0 (sing-box; v2rayN; HiddifyNext)",
 		"v2rayN/7.10",
 		"HiddifyNext/2.5.7 (Windows)",
 	}

@@ -26,7 +26,7 @@ import (
 
 // Build metadata injected via reproducible -ldflags at release time.
 var (
-	version   = "1.4.5"
+	version   = "1.5.0"
 	commit    = "dev"
 	buildDate = ""
 )
@@ -93,6 +93,7 @@ func main() {
 	uninstallService := flag.Bool("uninstall-service", false, "Stop and uninstall LocalSystem Windows Service (ValtisNext) and exit")
 	dryRunFW := flag.Bool("dry-run-firewall", false, "Dev-only flag to simulate firewall rules (ignored in production builds)")
 	autoConnect := flag.Bool("auto-connect", false, "Automatically connect active/best profile on startup")
+	startMinimized := flag.Bool("minimized", false, "Start hidden in system tray")
 	showVersion := flag.Bool("version", false, "Print version information and exit")
 	flag.Parse()
 
@@ -283,8 +284,9 @@ func main() {
 		go handleDeepLinks(append([]string(nil), args...))
 	}
 
-	// Auto-connect on launch or Windows OS startup when enabled.
-	if *autoConnect || coreSvc.GetAutomationConfig().AutoConnect != "off" {
+	autoCfg := coreSvc.GetAutomationConfig()
+	// Auto-connect on launch (or via --auto-connect passed by OS startup registration).
+	if *autoConnect || autoCfg.AutoConnect == "on" {
 		go func() {
 			if id := coreSvc.GetActiveProfileID(); id != "" {
 				_, _ = coreSvc.StartProfile(id)
@@ -307,6 +309,7 @@ func main() {
 		Height:           winH,
 		MinWidth:         minW,
 		MinHeight:        minH,
+		Hidden:           *startMinimized || autoCfg.StartMinimized,
 		BackgroundColour: application.NewRGB(9, 11, 14),
 		URL:              "/",
 	})

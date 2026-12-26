@@ -4,6 +4,7 @@ import { feature, mesh } from 'topojson-client'
 import type { Topology, GeometryCollection } from 'topojson-specification'
 import worldAtlasRaw from 'world-atlas/countries-110m.json'
 import { Tooltip } from './ui/Tooltip'
+import { useAppearanceStore } from '../stores/useAppearanceStore'
 
 interface RouteMapStageProps {
   countryCode?: string
@@ -272,15 +273,16 @@ export const RouteMapStage: React.FC<RouteMapStageProps> = ({
   latencyText,
   state,
 }) => {
-  const [is3D, setIs3D] = useState(true)
+  const appearance = useAppearanceStore((s) => s.appearance)
+  const updateAppearance = useAppearanceStore((s) => s.update)
+  const is3D = (appearance.routeMapMode || '3d') !== '2d'
+  const collapsed = Boolean(appearance.routeMapCollapsed)
   const [hoverCountry, setHoverCountry] = useState<string>('')
-  const [collapsed, setCollapsed] = useState<boolean>(() => {
-    try {
-      return window.localStorage.getItem(STORAGE_COLLAPSED_KEY) === '1'
-    } catch {
-      return false
-    }
-  })
+
+  const setIs3D = (next: boolean | ((prev: boolean) => boolean)) => {
+    const val = typeof next === 'function' ? next(is3D) : next
+    void updateAppearance({ routeMapMode: val ? '3d' : '2d' })
+  }
 
   const isConnected = state === 'CONNECTED'
   const isConnecting = state === 'CONNECTING' || state === 'RECONNECTING'
@@ -290,13 +292,11 @@ export const RouteMapStage: React.FC<RouteMapStageProps> = ({
   const strokeColor = isConnected ? '#10B981' : isConnecting ? '#06E5E5' : '#38BDF8'
 
   const toggleCollapsed = () => {
-    setCollapsed((prev) => {
-      const next = !prev
-      try {
-        window.localStorage.setItem(STORAGE_COLLAPSED_KEY, next ? '1' : '0')
-      } catch {}
-      return next
-    })
+    const next = !collapsed
+    try {
+      window.localStorage.setItem(STORAGE_COLLAPSED_KEY, next ? '1' : '0')
+    } catch {}
+    void updateAppearance({ routeMapCollapsed: next })
   }
 
   // 2D Equirectangular Route Arc

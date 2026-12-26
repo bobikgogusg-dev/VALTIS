@@ -120,6 +120,26 @@ func (s *Store) SetOverride(id string, ov LocationOverride) error {
 	return s.saveOverridesLocked()
 }
 
+// ClearOverrides removes overrides for multiple profile IDs in a single atomic disk write.
+func (s *Store) ClearOverrides(ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := false
+	for _, id := range ids {
+		if _, ok := s.overrides[id]; ok {
+			delete(s.overrides, id)
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return s.saveOverridesLocked()
+}
+
 // Groups returns user-created group folder names.
 func (s *Store) Groups() []string {
 	s.mu.RLock()

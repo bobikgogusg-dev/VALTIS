@@ -21,28 +21,40 @@ const (
 	RetryOnErrorDelay       = 15 * time.Minute
 )
 
-// Config stores Auto-Connect, Auto-Update Subscription, and Notification preferences (Invariant #11/#14).
+// Config stores Auto-Connect, Auto-Update Subscription, Startup Auto-Tasks, and Notification preferences (Invariant #11/#14).
 type Config struct {
-	AutoConnect           AutoConnectMode `json:"autoConnect"`           // off | on | on_os_start
-	SubAutoUpdate         bool            `json:"subAutoUpdate"`         // default true
-	SubIntervalHours      int             `json:"subIntervalHours"`      // 1..24h, default 12h +/- 2h jitter
-	NotifyOnDegrade       bool            `json:"notifyOnDegrade"`       // default true
-	NotifyOnSubUpdate     bool            `json:"notifyOnSubUpdate"`     // default true
-	NotifyOnConnectError  bool            `json:"notifyOnConnectError"`  // default true
-	Seed                  int64           `json:"seed"`
-	Locked                bool            `json:"locked,omitempty"`
+	LaunchOnOSStart      bool            `json:"launchOnOsStart"`      // Start VALTIS automatically with Windows/Linux/macOS
+	StartMinimized       bool            `json:"startMinimized"`       // Start hidden in system tray
+	AutoConnect          AutoConnectMode `json:"autoConnect"`          // off | on | on_os_start
+	AutoRefreshOnOpen    bool            `json:"autoRefreshOnOpen"`    // Refresh subscriptions automatically when app opens
+	AutoPingOnOpen       bool            `json:"autoPingOnOpen"`       // Run ping test automatically when app opens
+	AutoPingAfterRefresh bool            `json:"autoPingAfterRefresh"` // Run ping test automatically right after subscription refresh
+	SubAutoUpdate        bool            `json:"subAutoUpdate"`        // Background auto-refresh even while VPN is connected
+	SubIntervalHours     int             `json:"subIntervalHours"`     // 1..24h, default 12h +/- 2h jitter
+	NotifyOnDegrade      bool            `json:"notifyOnDegrade"`      // default true
+	NotifyOnSubUpdate    bool            `json:"notifyOnSubUpdate"`    // default true
+	NotifyOnConnectError bool            `json:"notifyOnConnectError"` // default true
+	Seed                 int64           `json:"seed"`
+	SchemaVer            int             `json:"schemaVer,omitempty"` // 2 = v1.5.0 startup auto-task defaults applied
+	Locked               bool            `json:"locked,omitempty"`
 }
 
 // DefaultConfig returns safe automation defaults.
 func DefaultConfig() Config {
 	return Config{
+		LaunchOnOSStart:      false,
+		StartMinimized:       false,
 		AutoConnect:          AutoConnectOff,
+		AutoRefreshOnOpen:    false,
+		AutoPingOnOpen:       true,
+		AutoPingAfterRefresh: true,
 		SubAutoUpdate:        true,
 		SubIntervalHours:     DefaultSubIntervalHours,
 		NotifyOnDegrade:      true,
 		NotifyOnSubUpdate:    true,
 		NotifyOnConnectError: true,
 		Seed:                 42,
+		SchemaVer:            2,
 	}
 }
 
@@ -53,6 +65,9 @@ func (c *Config) Normalize() {
 	default:
 		c.AutoConnect = AutoConnectOff
 	}
+	if c.AutoConnect == AutoConnectOnOSStart {
+		c.LaunchOnOSStart = true
+	}
 	if c.SubIntervalHours < MinSubIntervalHours {
 		c.SubIntervalHours = MinSubIntervalHours
 	}
@@ -61,6 +76,11 @@ func (c *Config) Normalize() {
 	}
 	if c.Seed == 0 {
 		c.Seed = 42
+	}
+	if c.SchemaVer < 2 {
+		c.AutoPingOnOpen = true
+		c.AutoPingAfterRefresh = true
+		c.SchemaVer = 2
 	}
 }
 
@@ -101,15 +121,23 @@ func (m *Manager) Config() Config {
 	return m.cfg
 }
 
-// Update saves automation settings and synchronizes Windows HKCU Run startup registration.
+// Update saves automation settings and synchronizes OS startup registration.
 func (m *Manager) Update(next Config) (Config, error) {
+	return m.UpdateWithCmd(next, "")
+}
+
+// UpdateWithCmd atomically updates execCmd, config, and OS startup registration under m.mu without replacing the Manager pointer.
+func (m *Manager) UpdateWithCmd(next Config, execCmd string) (Config, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.cfg.Locked {
 		return m.cfg, errors.New("automation: locked by provider policy")
 	}
 	next.Normalize()
-	if next.AutoConnect == AutoConnectOnOSStart {
+	if execCmd != "" {
+		m.execCmd = execCmd
+	}
+	if next.LaunchOnOSStart || next.AutoConnect == AutoConnectOnOSStart {
 		if err := m.registrar.Enable("ValtisNext", m.execCmd); err != nil {
 			return m.cfg, err
 		}

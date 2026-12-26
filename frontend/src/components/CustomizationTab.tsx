@@ -1,14 +1,21 @@
 import React, { useCallback, useEffect, useState } from 'react'
-import { Download, Layout, Lock, Palette, RotateCcw, ShieldCheck, Upload } from 'lucide-react'
+import { Bookmark, Check, Download, Layout, Lock, Palette, RotateCcw, Save, ShieldCheck, Trash2, Upload } from 'lucide-react'
 import {
+  ApplyUserPreset,
+  DeleteUserPreset,
   ExportLocationOverridesJSON,
   GetCustomizationMode,
+  GetSubscriptions,
+  GetUserPresets,
   ImportLocationOverridesJSON,
   ResetToSafeDefaults,
+  SaveUserPreset,
   SetCustomizationMode,
 } from '../../wailsjs/valtis-next/backend/core/coreservice'
+import type { PresetApplyReport, Subscription, UserPreset } from '../../wailsjs/valtis-next/backend/core/models'
 import type { ModeState } from '../../wailsjs/valtis-next/backend/custom/models'
 import { useAppearanceStore } from '../stores/useAppearanceStore'
+import { useServersStore } from '../stores/useServersStore'
 import { pushToast } from '../stores/useToastStore'
 import { ToggleSwitch } from './ui/Controls'
 
@@ -56,16 +63,71 @@ export const CustomizationTab: React.FC = () => {
   const [state, setState] = useState<ModeState | null>(null)
   const [jsonDraft, setJsonDraft] = useState('')
   const [msg, setMsg] = useState('')
+  const [presets, setPresets] = useState<UserPreset[]>([])
+  const [subs, setSubs] = useState<Subscription[]>([])
+  const [presetName, setPresetName] = useState('')
+  const [presetDesc, setPresetDesc] = useState('')
+  const [presetTargetSub, setPresetTargetSub] = useState('')
+  const [applyReport, setApplyReport] = useState<PresetApplyReport | null>(null)
 
   const appearance = useAppearanceStore((s) => s.appearance)
   const updateAppearance = useAppearanceStore((s) => s.update)
+  const syncAppearance = useAppearanceStore((s) => s.sync)
   const resetAppearance = useAppearanceStore((s) => s.reset)
 
   const load = useCallback(async () => {
     try {
-      setState(await GetCustomizationMode())
+      const [modeSt, ps, subList] = await Promise.all([
+        GetCustomizationMode(),
+        GetUserPresets().catch(() => []),
+        GetSubscriptions().catch(() => []),
+      ])
+      setState(modeSt)
+      setPresets(ps || [])
+      setSubs(subList || [])
     } catch {}
   }, [])
+
+  const handleSavePreset = async () => {
+    if (!presetName.trim()) return
+    setMsg('')
+    try {
+      const next = await SaveUserPreset(presetName.trim(), presetDesc.trim())
+      setPresets(next || [])
+      setPresetName('')
+      setPresetDesc('')
+      pushToast({ kind: 'info', message: 'Пресет настроек и кастомизации сохранен' })
+    } catch (e: unknown) {
+      setMsg(e instanceof Error ? e.message : String(e))
+    }
+  }
+
+  const handleApplyPreset = async (id: string) => {
+    setMsg('')
+    setApplyReport(null)
+    try {
+      const rep = await ApplyUserPreset(id, presetTargetSub)
+      setApplyReport(rep)
+      await Promise.all([syncAppearance(), useServersStore.getState().sync()])
+      pushToast({
+        kind: rep.skippedLocked?.length ? 'warn' : 'info',
+        message: rep.skippedLocked?.length
+          ? `Пресет «${rep.presetName}» применен частично (${rep.skippedLocked.length} под запретом владельца)`
+          : `Пресет «${rep.presetName}» полностью применен`,
+      })
+    } catch (e: unknown) {
+      setMsg(e instanceof Error ? e.message : String(e))
+    }
+  }
+
+  const handleDeletePreset = async (id: string) => {
+    try {
+      const next = await DeleteUserPreset(id)
+      setPresets(next || [])
+    } catch (e: unknown) {
+      setMsg(e instanceof Error ? e.message : String(e))
+    }
+  }
 
   useEffect(() => {
     void load()
@@ -417,6 +479,118 @@ export const CustomizationTab: React.FC = () => {
           {msg && <div className="p-2 rounded-xl bg-black/50 border border-white/10 font-mono text-[11px] text-valtis-mint">{msg}</div>}
         </section>
       )}
+
+      <section className="vt-panel rounded-xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-sm font-semibold text-valtis-cyan">
+            <Bookmark className="w-4 h-4" />
+            <span>Мои сохраненные пресеты настроек (до 10)</span>
+          </div>
+          <span className="text-[10px] font-mono text-slate-400">
+            Сохранено: {presets.length}/10 · Запреты владельца ключа всегда соблюдаются
+          </span>
+        </div>
+
+        <p className="text-[11px] text-slate-400 leading-relaxed">
+          Сохраняйте текущие настройки (оформление, 2D/3D карта, фильтры протоколов, срок действия, пинг, маршрутизация, DNS, автозапуск, ТСПУ). При применении к ключу с запретами владельца применятся <strong className="text-slate-200">только разрешенные параметры</strong>.
+        </p>
+
+        <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-2">
+          <input
+            value={presetName}
+            onChange={(e) => setPresetName(e.target.value)}
+            maxLength={40}
+            placeholder="Название (напр.: Игровой / Рабочий)"
+            className="p-2 rounded-xl bg-[#0B0E13] border border-white/10 text-white text-[11px]"
+          />
+          <input
+            value={presetDesc}
+            onChange={(e) => setPresetDesc(e.target.value)}
+            maxLength={120}
+            placeholder="Краткое описание (опционально)"
+            className="p-2 rounded-xl bg-[#0B0E13] border border-white/10 text-white text-[11px]"
+          />
+          <button
+            type="button"
+            disabled={!presetName.trim() || presets.length >= 10}
+            onClick={() => void handleSavePreset()}
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-valtis-cyan/20 hover:bg-valtis-cyan/30 border border-valtis-cyan/40 text-valtis-cyan font-medium disabled:opacity-40"
+          >
+            <Save className="w-3.5 h-3.5" />
+            <span>Сохранить текущий</span>
+          </button>
+        </div>
+
+        {presets.length > 0 && (
+          <div className="space-y-2">
+            {subs.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+                <span>Применять пресет к:</span>
+                <select
+                  value={presetTargetSub}
+                  onChange={(e) => setPresetTargetSub(e.target.value)}
+                  className="px-2.5 py-1 rounded-lg bg-[#0B0E13] border border-white/15 text-white font-mono text-[11px]"
+                >
+                  <option value="">Глобально (весь клиент)</option>
+                  {subs.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      Подписка: {s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="divide-y divide-white/[0.06] rounded-xl border border-white/[0.08] bg-black/35">
+              {presets.map((pr) => (
+                <div key={pr.id} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-medium text-white truncate">{pr.name}</div>
+                    <div className="text-[10px] text-slate-400 truncate">
+                      {pr.description || `Карта: ${(pr.appearance?.routeMapMode || '3d').toUpperCase()} · Пинг: ${pr.quickPingMode || 'smart'} · Маршрут: ${pr.routingProfile || 'smart'}`}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void handleApplyPreset(pr.id)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-valtis-mint/15 hover:bg-valtis-mint/25 border border-valtis-mint/35 text-valtis-mint text-[11px] font-medium"
+                    >
+                      <Check className="w-3 h-3" />
+                      <span>Применить</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeletePreset(pr.id)}
+                      className="p-1.5 rounded-lg bg-white/5 hover:bg-rose-500/15 border border-white/10 text-slate-400 hover:text-rose-400"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {applyReport && (
+          <div className="p-3 rounded-xl bg-black/50 border border-white/10 space-y-1.5 text-[11px]">
+            <div className="font-semibold text-white">
+              Отчет применения «{applyReport.presetName}» ({applyReport.targetScope}):
+            </div>
+            {(applyReport.applied || []).length > 0 && (
+              <div className="text-emerald-300">
+                Применено: {applyReport.applied.join(' · ')}
+              </div>
+            )}
+            {(applyReport.skippedLocked || []).length > 0 && (
+              <div className="text-amber-300">
+                Пропущено (запрет владельца ключа): {applyReport.skippedLocked.join(' · ')}
+              </div>
+            )}
+          </div>
+        )}
+      </section>
 
       <section className="vt-panel rounded-xl p-4 space-y-2.5">
         <div className="flex items-center justify-between gap-2">

@@ -56,17 +56,42 @@ export const AutomationTab: React.FC = () => {
     void load()
   }, [load])
 
+  const saveAutoSwitch = async (next: AutoSwitchConfig) => {
+    setCfg(next)
+    setMsg('')
+    try {
+      const updated = await UpdateAutoSwitchConfig(next)
+      setCfg(updated)
+    } catch (e: unknown) {
+      setMsg(e instanceof Error ? e.message : String(e))
+    }
+  }
+
+  const saveAutomation = async (next: AutomationConfig, toastMsg?: string) => {
+    setAutoCfg(next)
+    setMsg('')
+    try {
+      const upAuto = await UpdateAutomationConfig(next)
+      setAutoCfg(upAuto)
+      if (toastMsg) setMsg(toastMsg)
+    } catch (e: unknown) {
+      setMsg(e instanceof Error ? e.message : String(e))
+    }
+  }
+
   const handleSave = async () => {
     if (!cfg) return
     setMsg('')
     try {
-      const updated = await UpdateAutoSwitchConfig(cfg)
-      setCfg(updated)
-      if (autoCfg) {
+      if (!cfg.locked) {
+        const updated = await UpdateAutoSwitchConfig(cfg)
+        setCfg(updated)
+      }
+      if (autoCfg && !autoCfg.locked) {
         const upAuto = await UpdateAutomationConfig(autoCfg)
         setAutoCfg(upAuto)
       }
-      setMsg('Настройки автоматизации, автоподключения и подписок сохранены.')
+      setMsg('Все настройки автоматизации, автозагрузки и подписок сохранены.')
     } catch (e: unknown) {
       setMsg(e instanceof Error ? e.message : String(e))
     }
@@ -91,7 +116,7 @@ export const AutomationTab: React.FC = () => {
             <span className="text-[10px] font-mono text-slate-400">Переключений за сессию: {switches}</span>
             <button
               type="button"
-              disabled={cfg.locked}
+              disabled={cfg.locked && Boolean(autoCfg?.locked)}
               onClick={() => void handleSave()}
               className="vt-btn vt-btn-primary px-3.5 py-1.5"
             >
@@ -103,14 +128,14 @@ export const AutomationTab: React.FC = () => {
 
         <label className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-black/45 border border-white/10 cursor-pointer">
           <div>
-            <div className="text-white font-medium">Auto-select при старте</div>
-            <div className="text-[10px] text-slate-400">Автоматически выбирать лучший сервер по health, latency, jitter и протоколу</div>
+            <div className="text-white font-medium">Auto-select внутри активной подписки (без авто-LTE)</div>
+            <div className="text-[10px] text-slate-400">Автоматически выбирать лучший обычный сервер по health, latency и jitter (изменения сохраняются сразу)</div>
           </div>
           <input
             type="checkbox"
             disabled={cfg.locked}
             checked={cfg.autoSelect}
-            onChange={(e) => setCfg({ ...cfg, autoSelect: e.target.checked })}
+            onChange={(e) => void saveAutoSwitch({ ...cfg, autoSelect: e.target.checked })}
             className="accent-valtis-cyan w-4 h-4"
           />
         </label>
@@ -123,7 +148,7 @@ export const AutomationTab: React.FC = () => {
                 key={m.id}
                 type="button"
                 disabled={cfg.locked}
-                onClick={() => setCfg({ ...cfg, switchMode: m.id })}
+                onClick={() => void saveAutoSwitch({ ...cfg, switchMode: m.id })}
                 className={`text-left p-3 rounded-xl border transition-all disabled:opacity-40 ${
                   cfg.switchMode === m.id
                     ? 'bg-valtis-cyan/15 border-valtis-cyan/50 text-white'
@@ -148,7 +173,7 @@ export const AutomationTab: React.FC = () => {
             max={20}
             disabled={cfg.locked}
             value={cfg.triggerTimeoutSec}
-            onChange={(e) => setCfg({ ...cfg, triggerTimeoutSec: Number(e.target.value) })}
+            onChange={(e) => void saveAutoSwitch({ ...cfg, triggerTimeoutSec: Number(e.target.value) })}
             className="w-full accent-valtis-cyan"
           />
         </label>
@@ -158,33 +183,127 @@ export const AutomationTab: React.FC = () => {
 
       {autoCfg && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {/* Auto-connect (Windows HKCU Run) */}
+          {/* Auto-start with OS + Auto-connect + Startup auto-tasks */}
           <section className="vt-panel rounded-xl p-4 space-y-3">
             <div className="flex items-center gap-2 text-sm font-semibold text-valtis-mint">
               <Power className="w-4 h-4" />
-              <span>Автоподключение (Auto-Connect)</span>
+              <span>Автозапуск ОС, автоподключение и действия при открытии</span>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              {[
-                { id: AutoConnectMode.AutoConnectOff, label: 'Off', desc: 'Только вручную' },
-                { id: AutoConnectMode.AutoConnectOnLaunch, label: 'On Launch', desc: 'При запуске VALTIS' },
-                { id: AutoConnectMode.AutoConnectOnOSStart, label: 'On OS Start', desc: 'Автозапуск Windows (HKCU Run)' },
-              ].map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
+
+            <div className="space-y-2">
+              <label className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-black/45 border border-white/10 cursor-pointer">
+                <div>
+                  <div className="text-white font-medium">Запускать VALTIS вместе с системой</div>
+                  <div className="text-[10px] text-slate-400">Автозагрузка Windows (HKCU Run) / Linux (.desktop) / macOS (LaunchAgent)</div>
+                </div>
+                <input
+                  type="checkbox"
                   disabled={autoCfg.locked}
-                  onClick={() => setAutoCfg({ ...autoCfg, autoConnect: m.id })}
-                  className={`text-left p-2.5 rounded-xl border transition-all disabled:opacity-40 ${
-                    autoCfg.autoConnect === m.id
-                      ? 'bg-valtis-mint/15 border-valtis-mint/50 text-white'
-                      : 'bg-black/45 border-white/10 text-slate-300'
-                  }`}
-                >
-                  <div className="font-semibold text-white">{m.label}</div>
-                  <div className="text-[10px] text-slate-400 mt-0.5">{m.desc}</div>
-                </button>
-              ))}
+                  checked={Boolean(autoCfg.launchOnOsStart || autoCfg.autoConnect === AutoConnectMode.AutoConnectOnOSStart)}
+                  onChange={(e) =>
+                    void saveAutomation(
+                      {
+                        ...autoCfg,
+                        launchOnOsStart: e.target.checked,
+                        autoConnect:
+                          !e.target.checked && autoCfg.autoConnect === AutoConnectMode.AutoConnectOnOSStart
+                            ? AutoConnectMode.AutoConnectOff
+                            : autoCfg.autoConnect,
+                      },
+                      e.target.checked ? 'Автозагрузка с системой включена.' : 'Автозагрузка с системой отключена.',
+                    )
+                  }
+                  className="accent-valtis-mint w-4 h-4"
+                />
+              </label>
+
+              <label className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-black/45 border border-white/10 cursor-pointer">
+                <div>
+                  <div className="text-white font-medium">Запускать свернутым в системный трей</div>
+                  <div className="text-[10px] text-slate-400">Тихий старт в фоне без открытия главного окна</div>
+                </div>
+                <input
+                  type="checkbox"
+                  disabled={autoCfg.locked}
+                  checked={Boolean(autoCfg.startMinimized)}
+                  onChange={(e) => void saveAutomation({ ...autoCfg, startMinimized: e.target.checked })}
+                  className="accent-valtis-mint w-4 h-4"
+                />
+              </label>
+
+              <label className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-black/45 border border-white/10 cursor-pointer">
+                <div>
+                  <div className="text-white font-medium">Обновлять подписки при открытии приложения</div>
+                  <div className="text-[10px] text-slate-400">Автоматически подтягивает свежие локации сразу при запуске VALTIS</div>
+                </div>
+                <input
+                  type="checkbox"
+                  disabled={autoCfg.locked}
+                  checked={Boolean(autoCfg.autoRefreshOnOpen)}
+                  onChange={(e) => void saveAutomation({ ...autoCfg, autoRefreshOnOpen: e.target.checked })}
+                  className="accent-valtis-cyan w-4 h-4"
+                />
+              </label>
+
+              <label className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-black/45 border border-white/10 cursor-pointer">
+                <div>
+                  <div className="text-white font-medium">Автоматический тест пинга при открытии</div>
+                  <div className="text-[10px] text-slate-400">Сразу замеряет пинг локаций после запуска программы</div>
+                </div>
+                <input
+                  type="checkbox"
+                  disabled={autoCfg.locked}
+                  checked={Boolean(autoCfg.autoPingOnOpen)}
+                  onChange={(e) => void saveAutomation({ ...autoCfg, autoPingOnOpen: e.target.checked })}
+                  className="accent-valtis-cyan w-4 h-4"
+                />
+              </label>
+
+              <label className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-black/45 border border-white/10 cursor-pointer">
+                <div>
+                  <div className="text-white font-medium">Авто-тест пинга после обновления ключа</div>
+                  <div className="text-[10px] text-slate-400">Запускает быстрый пинг сразу после обновления подписки (как в Happ / Karing)</div>
+                </div>
+                <input
+                  type="checkbox"
+                  disabled={autoCfg.locked}
+                  checked={Boolean(autoCfg.autoPingAfterRefresh)}
+                  onChange={(e) => void saveAutomation({ ...autoCfg, autoPingAfterRefresh: e.target.checked })}
+                  className="accent-valtis-cyan w-4 h-4"
+                />
+              </label>
+            </div>
+
+            <div className="space-y-1.5 pt-1">
+              <div className="text-slate-400">Автоподключение VPN:</div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                {[
+                  { id: AutoConnectMode.AutoConnectOff, label: 'Выкл', desc: 'Только вручную' },
+                  { id: AutoConnectMode.AutoConnectOnLaunch, label: 'При открытии', desc: 'При запуске VALTIS' },
+                  { id: AutoConnectMode.AutoConnectOnOSStart, label: 'С запуском ОС', desc: 'Автозапуск + VPN' },
+                ].map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    disabled={autoCfg.locked}
+                    onClick={() =>
+                      void saveAutomation({
+                        ...autoCfg,
+                        autoConnect: m.id,
+                        launchOnOsStart: m.id === AutoConnectMode.AutoConnectOnOSStart ? true : autoCfg.launchOnOsStart,
+                      })
+                    }
+                    className={`text-left p-2.5 rounded-xl border transition-all disabled:opacity-40 ${
+                      autoCfg.autoConnect === m.id
+                        ? 'bg-valtis-mint/15 border-valtis-mint/50 text-white'
+                        : 'bg-black/45 border-white/10 text-slate-300'
+                    }`}
+                  >
+                    <div className="font-semibold text-white">{m.label}</div>
+                    <div className="text-[10px] text-slate-400 mt-0.5">{m.desc}</div>
+                  </button>
+                ))}
+              </div>
             </div>
           </section>
 
@@ -231,17 +350,25 @@ export const AutomationTab: React.FC = () => {
               </button>
             </div>
             {bgStatus && (
-              <div className="px-3 py-1.5 rounded-lg bg-black/40 border border-white/[0.07] font-mono text-[10px] text-slate-400 flex flex-wrap items-center justify-between gap-2">
-                <span>
-                  Фоновый цикл: {bgStatus.running ? 'активен' : 'ожидание'} · интервал ~{bgStatus.intervalHours}ч
-                </span>
-                {bgStatus.lastRunUnix ? (
-                  <span className="text-valtis-mint">
-                    Последний прогон: {new Date(bgStatus.lastRunUnix * 1000).toLocaleTimeString('ru-RU')}
+              <div className="px-3 py-1.5 rounded-lg bg-black/40 border border-white/[0.07] font-mono text-[10px] text-slate-400 space-y-1">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    Фоновый цикл: {bgStatus.running ? 'активен' : 'ожидание'} · интервал ~{bgStatus.intervalHours}ч
                   </span>
-                ) : (
-                  <span>Ожидает первого прогона</span>
+                  {bgStatus.lastRunUnix ? (
+                    <span className="text-valtis-mint">
+                      Последний прогон: {new Date(bgStatus.lastRunUnix * 1000).toLocaleTimeString('ru-RU')}
+                    </span>
+                  ) : (
+                    <span>Ожидает первого прогона</span>
+                  )}
+                </div>
+                {(bgStatus.nextRunUnix || 0) > 0 && (
+                  <div className="text-slate-500">
+                    Следующее обновление: {new Date((bgStatus.nextRunUnix || 0) * 1000).toLocaleTimeString('ru-RU')}
+                  </div>
                 )}
+                {bgStatus.lastError && <div className="text-amber-300">Ошибка: {bgStatus.lastError}</div>}
               </div>
             )}
             <label className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-black/45 border border-white/10 cursor-pointer">
@@ -250,7 +377,7 @@ export const AutomationTab: React.FC = () => {
                 type="checkbox"
                 disabled={autoCfg.locked}
                 checked={autoCfg.subAutoUpdate}
-                onChange={(e) => setAutoCfg({ ...autoCfg, subAutoUpdate: e.target.checked })}
+                onChange={(e) => void saveAutomation({ ...autoCfg, subAutoUpdate: e.target.checked })}
                 className="accent-valtis-cyan w-4 h-4"
               />
             </label>
@@ -265,7 +392,7 @@ export const AutomationTab: React.FC = () => {
                 max={24}
                 disabled={autoCfg.locked || !autoCfg.subAutoUpdate}
                 value={autoCfg.subIntervalHours}
-                onChange={(e) => setAutoCfg({ ...autoCfg, subIntervalHours: Number(e.target.value) })}
+                onChange={(e) => void saveAutomation({ ...autoCfg, subIntervalHours: Number(e.target.value) })}
                 className="w-full accent-valtis-cyan"
               />
             </label>
@@ -275,7 +402,7 @@ export const AutomationTab: React.FC = () => {
                 <input
                   type="checkbox"
                   checked={autoCfg.notifyOnDegrade}
-                  onChange={(e) => setAutoCfg({ ...autoCfg, notifyOnDegrade: e.target.checked })}
+                  onChange={(e) => void saveAutomation({ ...autoCfg, notifyOnDegrade: e.target.checked })}
                   className="accent-valtis-mint"
                 />
                 <span>Деградация</span>

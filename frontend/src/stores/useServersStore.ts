@@ -6,8 +6,10 @@ import {
   CancelQuickPing,
   DeleteProfile,
   DeleteSubscription,
+  DismissSubscriptionRefreshDiff,
   GetActiveProfileID,
   GetAllProbeResults,
+  GetAutomationConfig,
   GetDeviceInfo,
   GetProbeSettings,
   GetProfiles,
@@ -17,6 +19,7 @@ import {
   InvalidateProbeCache,
   RefreshSingleSubscription,
   RefreshSubscriptions,
+  ResetSubscriptionCustomizations,
   RunSpeedTest,
   SelectProfile,
   SetAllSubscriptionsCollapsed,
@@ -30,6 +33,7 @@ import {
   StartQuickPingWithMode,
   ToggleSubscriptionCollapse,
   ToggleSubscriptionPin,
+  TriggerBackgroundSubRefreshNow,
   UpdateProbeSettings,
 } from '../../wailsjs/valtis-next/backend/core/coreservice'
 import type { CardStyle, ProbeProgress, Profile, Subscription } from '../../wailsjs/valtis-next/backend/core/models'
@@ -168,6 +172,8 @@ interface ServersStore {
   setCustomIcon: (profileId: string, icon: string) => Promise<void>
   setSubscriptionIcon: (subId: string, icon: string) => Promise<void>
   setSubscriptionExpiryDisplay: (subId: string, format: string, label: string, warnDays: number) => Promise<void>
+  dismissSubRefreshDiff: (subId: string) => Promise<void>
+  resetSubCustomizations: (subId: string) => Promise<void>
   setProfileStyle: (profileId: string, style: CardStyle) => Promise<void>
   setProtocolFilter: (proto: string) => void
   clearMessages: () => void
@@ -608,7 +614,7 @@ export const useServersStore = create<ServersStore>((set, get) => ({
 
   sync: async () => {
     try {
-      const [profiles, subs, settings, activeProfileId, device, probes, probeSettings] = await Promise.all([
+      const [profiles, subs, settings, activeProfileId, device, probes, probeSettings, autoCfg] = await Promise.all([
         GetProfiles(),
         GetSubscriptions().catch(() => [] as Subscription[]),
         GetSettings().catch(() => null),
@@ -616,25 +622,49 @@ export const useServersStore = create<ServersStore>((set, get) => ({
         GetDeviceInfo(),
         GetAllProbeResults().catch(() => ({} as Record<string, ProbeResult | undefined>)),
         GetProbeSettings().catch(() => null),
+        GetAutomationConfig().catch(() => null),
       ])
       const list = Array.isArray(profiles) ? profiles : []
-      const shouldAutoQuick = list.length > 0 && !get().autoQuickRan
+      const subList = Array.isArray(subs) ? subs : []
+      const firstRun = !get().autoQuickRan
       set({
         profiles: list,
-        subscriptions: Array.isArray(subs) ? subs : [],
+        subscriptions: subList,
         manualPinned: Boolean(settings?.manualPinned),
         manualCollapsed: Boolean(settings?.manualCollapsed),
         activeProfileId: activeProfileId || '',
         device: device || null,
         probeResults: toProbeMap(probes),
         probeSettings: probeSettings || get().probeSettings,
-        autoQuickRan: get().autoQuickRan || list.length > 0,
+        autoQuickRan: get().autoQuickRan || list.length > 0 || subList.length > 0,
         initialLoading: false,
         error: '',
       })
-      // Smart default: auto-run parallel Quick ping on client open (< 2s)
-      if (shouldAutoQuick) {
-        void get().startQuickPingAll(false)
+      if (firstRun) {
+        const wantRefresh = Boolean(autoCfg?.autoRefreshOnOpen) && subList.length > 0
+        const wantPing = autoCfg ? Boolean(autoCfg.autoPingOnOpen) : true
+        if (wantRefresh) {
+          // Use background single-flight refresher that strictly honors per-subscription LockAutoRefresh!
+          void TriggerBackgroundSubRefreshNow()
+            .then(async () => {
+              const [freshProfs, freshSubs] = await Promise.all([
+                GetProfiles().catch(() => list),
+                GetSubscriptions().catch(() => subList),
+              ])
+              set({
+                profiles: Array.isArray(freshProfs) ? freshProfs : list,
+                subscriptions: Array.isArray(freshSubs) ? freshSubs : subList,
+              })
+              if ((wantPing || Boolean(autoCfg?.autoPingAfterRefresh)) && (freshProfs?.length || list.length) > 0) {
+                void get().startQuickPingAll(false)
+              }
+            })
+            .catch(() => {
+              if (wantPing && list.length > 0) void get().startQuickPingAll(false)
+            })
+        } else if (wantPing && list.length > 0) {
+          void get().startQuickPingAll(false)
+        }
       }
     } catch (e: unknown) {
       set({ initialLoading: false, error: e instanceof Error ? e.message : String(e) })
@@ -686,9 +716,10 @@ export const useServersStore = create<ServersStore>((set, get) => ({
     set({ busyImport: true, error: '', notice: '' })
     try {
       const profiles = await RefreshSubscriptions()
-      const [subs, activeProfileId] = await Promise.all([
+      const [subs, activeProfileId, autoCfg] = await Promise.all([
         GetSubscriptions().catch(() => [] as Subscription[]),
         GetActiveProfileID(),
+        GetAutomationConfig().catch(() => null),
       ])
       const list = Array.isArray(profiles) ? profiles : []
       set({
@@ -698,7 +729,7 @@ export const useServersStore = create<ServersStore>((set, get) => ({
         busyImport: false,
         notice: `Подписки обновлены (${list.length} локаций)`,
       })
-      if (list.length > 0) {
+      if (list.length > 0 && (autoCfg ? Boolean(autoCfg.autoPingAfterRefresh) : true)) {
         void get().startQuickPingAll(true)
       }
     } catch (e: unknown) {
@@ -1022,6 +1053,21 @@ export const useServersStore = create<ServersStore>((set, get) => ({
   setSubscriptionExpiryDisplay: async (subId: string, format: string, label: string, warnDays: number) => {
     const subs = await SetSubscriptionExpiryDisplay(subId, format, label, warnDays)
     set({ subscriptions: Array.isArray(subs) ? subs : get().subscriptions })
+  },
+
+  dismissSubRefreshDiff: async (subId: string) => {
+    const subs = await DismissSubscriptionRefreshDiff(subId)
+    set({ subscriptions: Array.isArray(subs) ? subs : get().subscriptions })
+  },
+
+  resetSubCustomizations: async (subId: string) => {
+    const profiles = await ResetSubscriptionCustomizations(subId)
+    const subs = await GetSubscriptions().catch(() => get().subscriptions)
+    set({
+      profiles: Array.isArray(profiles) ? profiles : get().profiles,
+      subscriptions: Array.isArray(subs) ? subs : get().subscriptions,
+      notice: 'Названия, иконки и теги подписки возвращены к оригиналу из ключа.',
+    })
   },
 
   setProfileStyle: async (profileId: string, style: CardStyle) => {

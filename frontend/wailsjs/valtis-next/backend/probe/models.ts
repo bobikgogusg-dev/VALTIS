@@ -202,6 +202,11 @@ export class PingModeInfo {
     "shortLabel": string;
 
     /**
+     * Official proxy client(s) using this method
+     */
+    "clientOrigin": string;
+
+    /**
      * 1..5 for Top-5 honest methods, 0 otherwise
      */
     "topRank": number;
@@ -223,6 +228,9 @@ export class PingModeInfo {
         }
         if (!("shortLabel" in $$source)) {
             this["shortLabel"] = "";
+        }
+        if (!("clientOrigin" in $$source)) {
+            this["clientOrigin"] = "";
         }
         if (!("topRank" in $$source)) {
             this["topRank"] = 0;
@@ -564,6 +572,8 @@ export enum QuickPingMode {
     $zero = "",
 
     QuickModeSmartUniversal = "smart_universal",
+    QuickModeClashUnified = "clash_unified",
+    QuickModeHappProxy = "happ_proxy",
     QuickModeCloudflare204 = "cloudflare_204",
     QuickModeCloudflareTrace = "cloudflare_trace",
     QuickModeGstatic204 = "gstatic_204",

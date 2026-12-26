@@ -115,6 +115,8 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
     setCustomIcon,
     setSubscriptionIcon,
     setSubscriptionExpiryDisplay,
+    dismissSubRefreshDiff,
+    resetSubCustomizations,
     setProfileStyle,
     setProtocolFilter,
   } = useServersStore()
@@ -538,6 +540,13 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
         onOpenIconPicker={(p) => setIconTarget(p)}
         onOpenSubIconPicker={(sub) => setSubIconTarget(sub)}
         onUpdateSubExpiryDisplay={setSubscriptionExpiryDisplay}
+        onDismissSubDiff={dismissSubRefreshDiff}
+        onResetSubCustomizations={async (subId) => {
+          await resetSubCustomizations(subId)
+          try {
+            setCustomSnap(await GetLocationCustomizations())
+          } catch {}
+        }}
         onOpenStylePicker={(p) => setStyleTarget(p)}
         onOpenMetaEditor={(p) => setMetaTarget(p)}
         onReorder={async (ids) => {
@@ -557,7 +566,7 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
         onOpenProbeDetails={handleOpenProbeDetails}
         onImport={importRaw}
         onRefresh={refreshSubscription}
-        activePingMode={probeSettings?.quickPingMode || 'cloudflare_204'}
+        activePingMode={probeSettings?.quickPingMode || 'smart_universal'}
         onPingAll={() => startQuickPingAll(true)}
         onPingWithMode={(mode) => setQuickPingModeAndRun(mode)}
         onForceRefreshPing={forceRefreshAll}

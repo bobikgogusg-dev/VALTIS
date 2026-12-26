@@ -33,6 +33,7 @@ type persistedData struct {
 	AutoProtocolPolicy   string                `json:"autoProtocolPolicy,omitempty"`
 	ActiveRoutingProfile string                  `json:"activeRoutingProfile,omitempty"`
 	CustomRuleSets       []routing.CustomRuleSet `json:"customRuleSets,omitempty"`
+	UserPresets          []UserPreset            `json:"userPresets,omitempty"`
 	AegisConfig          *aegis.Config           `json:"aegisConfig,omitempty"`
 	TrafficCounters      *TrafficCountersStore `json:"trafficCounters,omitempty"`
 	ProbeSettings        *probe.Settings       `json:"probeSettings,omitempty"`
@@ -200,6 +201,9 @@ func (s *CoreService) loadFromDisk() error {
 	if len(d.CustomRuleSets) > 0 {
 		s.customRuleSets = append([]routing.CustomRuleSet(nil), d.CustomRuleSets...)
 	}
+	if len(d.UserPresets) > 0 {
+		s.userPresets = append([]UserPreset(nil), d.UserPresets...)
+	}
 	if d.AegisConfig != nil {
 		ac := *d.AegisConfig
 		s.loadedAegis = &ac
@@ -209,6 +213,10 @@ func (s *CoreService) loadFromDisk() error {
 				s.aegisGearbox, _ = aegis.NewGearbox(ac)
 			}
 		}
+	}
+	// Run legacy profile migrations ONLY AFTER all persisted sections (including AegisConfig) are loaded!
+	if s.migrateLegacyProfilesLocked() {
+		s.saveToDiskLocked()
 	}
 	return nil
 }
@@ -307,6 +315,7 @@ func (s *CoreService) saveToDiskLocked() {
 		AutoProtocolPolicy:   netPol,
 		ActiveRoutingProfile: routeProf,
 		CustomRuleSets:       append([]routing.CustomRuleSet(nil), s.customRuleSets...),
+		UserPresets:          append([]UserPreset(nil), s.userPresets...),
 		AegisConfig:          aegisPtr,
 		TrafficCounters:      &tcCopy,
 		ProbeSettings:        probePtr,

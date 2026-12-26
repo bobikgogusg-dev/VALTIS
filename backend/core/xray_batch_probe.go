@@ -89,6 +89,16 @@ func buildModeEndpoints(mode probe.QuickPingMode, customURL, providerEP string) 
 		return []probeEndpoint{
 			{label: "gstatic", url: DefaultURLTestFallback},
 		}
+	case probe.QuickModeHappProxy:
+		return []probeEndpoint{
+			{label: "happ-cf", url: DefaultURLTestPrimary},
+			{label: "happ-google", url: DefaultURLTestFallback},
+		}
+	case probe.QuickModeClashUnified:
+		return []probeEndpoint{
+			{label: "mihomo-cf", url: DefaultURLTestPrimary},
+			{label: "mihomo-google", url: DefaultURLTestFallback},
+		}
 	case probe.QuickModeDualReal:
 		return []probeEndpoint{
 			{label: "cloudflare", url: DefaultURLTestPrimary},
@@ -126,6 +136,8 @@ func endpointStatusExpectation(mode probe.QuickPingMode, ep probeEndpoint) probe
 	switch mode {
 	case probe.QuickModeCloudflareTrace:
 		return expectTrace200
+	case probe.QuickModeHappProxy, probe.QuickModeClashUnified:
+		return expectStrict204
 	case probe.QuickModeCloudflare204, probe.QuickModeGstatic204, probe.QuickModeDualReal, probe.QuickModeSmartUniversal:
 		if ep.label == "cloudflare" || ep.label == "gstatic" {
 			return expectStrict204
@@ -298,7 +310,7 @@ func runSingleHTTPProbe(ctx context.Context, dialFn httpDialFunc, targetURL stri
 		if colo == "" {
 			return -1, "", "", errors.New("invalid cloudflare trace payload")
 		}
-	default: // expect200Or204 (custom Worker / owner ping URL — never populate untrusted ExitIP/colo!)
+	default: // expect200Or204 (custom Worker / owner ping URL: never populate untrusted ExitIP/colo!)
 		if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK {
 			return -1, "", "", fmt.Errorf("unexpected HTTP %d", resp.StatusCode)
 		}
@@ -324,6 +336,82 @@ func deadlineOr(ctx context.Context, fallback time.Time) time.Time {
 	return fallback
 }
 
+// runClashUnifiedKeepAliveProbe implements Clash Meta / Mihomo's `unified-delay: true` algorithm:
+// sends a 1st HTTP/1.1 keep-alive GET to warm up TCP/TLS/proxy handshake, then times a 2nd GET
+// over the EXACT SAME warm keep-alive socket for pure post-handshake RTT!
+func runClashUnifiedKeepAliveProbe(
+	ctx context.Context,
+	dialFn httpDialFunc,
+	targetURL string,
+	timeout time.Duration,
+) (int, error) {
+	u, err := url.Parse(targetURL)
+	if err != nil || u.Host == "" {
+		return -1, errors.New("invalid probe url")
+	}
+	targetHost := u.Hostname()
+	tr := &http.Transport{
+		DisableKeepAlives:   false,
+		MaxIdleConns:        1,
+		MaxIdleConnsPerHost: 1,
+		DialContext:         dialFn,
+		TLSClientConfig: &tls.Config{
+			MinVersion: tls.VersionTLS12,
+			ServerName: targetHost,
+		},
+	}
+	defer tr.CloseIdleConnections()
+
+	client := &http.Client{
+		Transport: tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	budgetCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	// Step 1: Warm-up request (establishes TCP + proxy tunnel + upstream HTTP keep-alive socket)
+	req1, err := http.NewRequestWithContext(budgetCtx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return -1, err
+	}
+	req1.Header.Set("Connection", "keep-alive")
+	req1.Header.Set("User-Agent", "ClashMeta/Mihomo UnifiedDelay")
+	resp1, err := client.Do(req1)
+	if err != nil {
+		return -1, err
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp1.Body, 4096))
+	_ = resp1.Body.Close()
+	if resp1.StatusCode != http.StatusNoContent {
+		return -1, fmt.Errorf("expected HTTP 204 on warmup, got %d", resp1.StatusCode)
+	}
+
+	// Step 2: Measured keep-alive request (pure warm RTT without 1st-packet handshake inflation!)
+	req2, err := http.NewRequestWithContext(budgetCtx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return -1, err
+	}
+	req2.Header.Set("Connection", "keep-alive")
+	req2.Header.Set("User-Agent", "ClashMeta/Mihomo UnifiedDelay")
+	start := time.Now()
+	resp2, err := client.Do(req2)
+	if err != nil {
+		return -1, err
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp2.Body, 4096))
+	_ = resp2.Body.Close()
+	if resp2.StatusCode != http.StatusNoContent {
+		return -1, fmt.Errorf("expected HTTP 204 on unified probe, got %d", resp2.StatusCode)
+	}
+	ms := int(time.Since(start).Milliseconds())
+	if ms < 1 {
+		ms = 1
+	}
+	return ms, nil
+}
+
 // runHTTPProbeOverDialer runs mode-specific HTTP verification over any proxy dialer (sing-box outbound OR Xray SOCKS5)
 // under ONE unified per-profile timeout budget (never stacking 3x timeouts into 18-27s stalls).
 func runHTTPProbeOverDialer(
@@ -339,6 +427,45 @@ func runHTTPProbeOverDialer(
 		} else {
 			timeout = DefaultURLTestTimeout
 		}
+	}
+
+	if mode == probe.QuickModeClashUnified {
+		budgetCtx, budgetCancel := context.WithTimeout(ctx, timeout)
+		defer budgetCancel()
+		eps := buildModeEndpoints(mode, customURL, providerEP)
+		var lastErr error
+		for i, ep := range eps {
+			if budgetCtx.Err() != nil {
+				break
+			}
+			rem := time.Until(deadlineOr(budgetCtx, time.Now().Add(timeout)))
+			if rem < 250*time.Millisecond {
+				break
+			}
+			stepTimeout := rem
+			if len(eps) > 1 && i < len(eps)-1 {
+				if share := (rem * 65) / 100; share >= 750*time.Millisecond {
+					stepTimeout = share
+				}
+			}
+			ms, err := runClashUnifiedKeepAliveProbe(budgetCtx, dialFn, ep.url, stepTimeout)
+			if err == nil && ms > 0 {
+				return httpProbeOutcome{
+					LatencyMs:     ms,
+					EndpointLabel: ep.label,
+					EndpointURL:   ep.url,
+					Expectation:   expectStrict204,
+				}, nil
+			}
+			lastErr = err
+			if isHardProtocolError(classifyURLTestError(err)) {
+				break
+			}
+		}
+		if lastErr == nil {
+			lastErr = context.DeadlineExceeded
+		}
+		return httpProbeOutcome{}, lastErr
 	}
 
 	if mode == probe.QuickModeDualReal {

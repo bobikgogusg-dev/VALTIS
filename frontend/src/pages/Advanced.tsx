@@ -626,8 +626,8 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
                         tone="accent"
                         heading="Как выбрать честный тест пинга?"
                         body={
-                          'Топ-5 честных методов (Cloudflare 204, Cloudflare Trace, Google 204, Двойной CF+Google и Свой Cloudflare Worker) прогоняют реальный HTTP/HTTPS-запрос ВНУТРИ туннеля.\n' +
-                          'Режим «Проверка доступности» делает 1 сверхбыстрый честный запрос (1.8с) и отвечает «Доступна / Недоступна».\n' +
+                          'Топ-5 честных методов (VALTIS Smart, Clash/Mihomo Unified Delay, Happ Via Proxy, Karing/CF 204 и v2rayN Google 204) прогоняют реальный HTTP/HTTPS-запрос ВНУТРИ туннеля.\n' +
+                          'Режим «Проверка доступности» делает 1 сверхбыстрый честный запрос (2.0с) и отвечает «Доступна / Недоступна».\n' +
                           'Голый TCP Ping проверяет только открытый порт и может врать о работоспособности VPN.'
                         }
                         side="bottom"
@@ -660,6 +660,11 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
                           <div className="flex items-start justify-between gap-2">
                             <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                               <span className="font-semibold text-[11px] text-[#F8FAFC]">{m.name}</span>
+                              {m.clientOrigin && (
+                                <span className="px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/10 text-[9px] font-mono text-[#94A3B8]">
+                                  {m.clientOrigin}
+                                </span>
+                              )}
                               {m.topRank >= 1 && m.topRank <= 5 && (
                                 <span className="px-1.5 py-0.5 rounded bg-[#00FFFF]/15 border border-[#00FFFF]/35 text-[9px] font-mono text-[#00FFFF]">
                                   Топ #{m.topRank}
@@ -1950,7 +1955,7 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
               <div className="rounded-lg border border-[#262626] bg-[#141414] px-4 py-3 flex items-center gap-3">
                 <img src={brand.logo_url || valtisLogoPng} alt={brand.name || 'VALTIS'} className="w-8 h-8 rounded-lg object-contain" />
                 <div>
-                  <div className="text-xs font-semibold text-[#EDEDED]">{brand.name && brand.name !== 'VALTIS_NEXT' ? brand.name : 'VALTIS'} 1.4.5</div>
+                  <div className="text-xs font-semibold text-[#EDEDED]">{brand.name && brand.name !== 'VALTIS_NEXT' ? brand.name : 'VALTIS'} 1.5.0</div>
                   <div className="text-[11px] font-mono text-[#5A5A5A]">GPL-3.0 · sing-box 1.14.9 + Xray 26.11.9 · Windows / Linux / macOS</div>
                 </div>
               </div>
