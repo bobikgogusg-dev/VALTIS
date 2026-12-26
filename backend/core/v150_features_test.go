@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -224,5 +225,111 @@ func TestV150_UserPresetsRespectOwnerLocksAndPersistUI(t *testing.T) {
 	}
 	if len(svc2.GetUserPresets()) != 1 {
 		t.Fatalf("user presets did not persist across restart")
+	}
+}
+
+func TestV150HappJSONHysteria2LTEAutoAndDefaultUA(t *testing.T) {
+	// 1. Default VALTIS User-Agent must identify as Valtis AND advertise Happ compatibility
+	// so Happ-aware panels return full JSON bundles (including LTE-AUTO & Hysteria2) out of the box.
+	ua, strict := ResolveClientUserAgent("valtis", "")
+	if strict || !strings.Contains(ua, "Valtis/1.5.0") || !strings.Contains(ua, "Happ/") {
+		t.Fatalf("expected non-strict VALTIS UA advertising Happ compatibility, got ua=%q strict=%v", ua, strict)
+	}
+
+	// 2. Parse Happ-style Xray 26.x JSON array containing:
+	//    - Multi-outbound LTE-AUTO balancer with TLS + XHTTP + pinnedPeerCertSha256
+	//    - Xray 26.x Hysteria2 outbound (protocol="hysteria", network="hysteria", hysteriaSettings, finalmask salamander)
+	//    - Flat Xray 26.x VLESS outbound (settings.address + settings.id without vnext)
+	payload := `[
+		{
+			"remarks": "⚡ Авто · LTE (Белые списки)",
+			"burstObservatory": {"subjectSelector": ["lte-"], "pingConfig": {"destination": "https://cp.cloudflare.com/generate_204", "interval": "30s"}},
+			"routing": {"balancers": [{"tag": "lte-bal", "selector": ["lte-"], "strategy": {"type": "leastPing"}}]},
+			"outbounds": [
+				{
+					"tag": "lte-1",
+					"protocol": "vless",
+					"settings": {"vnext": [{"address": "203.0.113.20", "port": 443, "users": [{"id": "11111111-1111-1111-1111-111111111111", "encryption": "none"}]}]},
+					"streamSettings": {
+						"network": "xhttp",
+						"security": "tls",
+						"tlsSettings": {"serverName": "cdn.example.com", "pinnedPeerCertSha256": "deadbeef"},
+						"xhttpSettings": {"path": "/lte", "mode": "auto"}
+					}
+				},
+				{
+					"tag": "lte-2",
+					"protocol": "trojan",
+					"settings": {"servers": [{"address": "203.0.113.21", "port": 443, "password": "secret"}]},
+					"streamSettings": {
+						"network": "xhttp",
+						"security": "tls",
+						"tlsSettings": {"serverName": "cdn2.example.com"},
+						"xhttpSettings": {"path": "/lte2", "mode": "auto"}
+					}
+				}
+			]
+		},
+		{
+			"remarks": "Финляндия · Хельсинки | Hysteria2",
+			"outbounds": [
+				{
+					"tag": "hy2-fi",
+					"protocol": "hysteria",
+					"settings": {"version": 2, "address": "198.51.100.88", "port": 8443},
+					"streamSettings": {
+						"network": "hysteria",
+						"security": "tls",
+						"tlsSettings": {"serverName": "hy2.example.com", "alpn": ["h3"]},
+						"hysteriaSettings": {"version": 2, "auth": "hy2-pass-123"},
+						"finalmask": {"udp": [{"type": "salamander", "settings": {"password": "obfs-pass"}}]}
+					}
+				}
+			]
+		},
+		{
+			"remarks": "Нидерланды · Flat VLESS 26",
+			"outbounds": [
+				{
+					"tag": "nl-flat",
+					"protocol": "vless",
+					"settings": {"address": "198.51.100.99", "port": 443, "id": "22222222-2222-2222-2222-222222222222", "encryption": "none"},
+					"streamSettings": {
+						"network": "grpc",
+						"security": "reality",
+						"realitySettings": {"serverName": "example.org", "publicKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "shortId": "abcd"},
+						"grpcSettings": {"serviceName": "grpc-nl"}
+					}
+				}
+			]
+		}
+	]`
+	profs, skipped, err := ParseSubscriptionWithStats(payload)
+	if err != nil {
+		t.Fatalf("ParseSubscriptionWithStats failed: %v", err)
+	}
+	if skipped != 0 || len(profs) != 3 {
+		t.Fatalf("expected 3 profiles and 0 skipped, got len=%d skipped=%d", len(profs), skipped)
+	}
+	if !strings.Contains(profs[0].Name, "Авто · LTE") || profs[0].RawXrayJSON == "" || !RequiresXrayCore(profs[0]) {
+		t.Fatalf("LTE-AUTO JSON profile not preserved properly: %+v", profs[0])
+	}
+	if profs[1].Protocol != "hysteria2" || profs[1].Port != 8443 || profs[1].RawXrayJSON == "" {
+		t.Fatalf("Hysteria2 Xray JSON profile not parsed properly: %+v", profs[1])
+	}
+	if tlsMap, ok := profs[1].Outbound["tls"].(map[string]any); ok {
+		if _, hasUTLS := tlsMap["utls"]; hasUTLS {
+			t.Fatalf("hysteria2 outbound must not emit sing-box uTLS field: %+v", tlsMap)
+		}
+	}
+	if profs[2].Protocol != "vless" || profs[2].Address != "198.51.100.99" {
+		t.Fatalf("flat Xray 26.x VLESS JSON profile not parsed properly: %+v", profs[2])
+	}
+	// Verify both LTE-AUTO and Hysteria2 build clean Xray sidecar configs!
+	if _, err := BuildXrayConfigJSONWithAuth(profs[0], 19001, "u", "p"); err != nil {
+		t.Fatalf("BuildXrayConfigJSONWithAuth(LTE-AUTO) failed: %v", err)
+	}
+	if _, err := BuildXrayConfigJSONWithAuth(profs[1], 19002, "u", "p"); err != nil {
+		t.Fatalf("BuildXrayConfigJSONWithAuth(Hysteria2) failed: %v", err)
 	}
 }

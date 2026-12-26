@@ -892,8 +892,18 @@ func parseFullXrayConfigProfile(doc map[string]any, idx int) (Profile, bool) {
 	}
 
 	// Preserve full Xray JSON whenever this profile uses multiple outbounds, balancers/observatory,
-	// internal dialerProxy/proxySettings chains, or Xray-only transports (XHTTP / SplitHTTP / ML-KEM).
-	needsFullXray := len(proxyProfiles) > 1 || hasBalancers || hasDialerChain || RequiresXrayCore(primary)
+	// internal dialerProxy/proxySettings chains, Xray-native hysteria/finalmask, or Xray-only transports (XHTTP / SplitHTTP / ML-KEM).
+	hasFinalmask := false
+	for _, item := range rawObs {
+		if m, ok := item.(map[string]any); ok {
+			if ss, ok := m["streamSettings"].(map[string]any); ok {
+				if fm, fmOK, _ := jsonFieldCI(ss, "finalmask"); fmOK && fm != nil {
+					hasFinalmask = true
+				}
+			}
+		}
+	}
+	needsFullXray := len(proxyProfiles) > 1 || hasBalancers || hasDialerChain || hasFinalmask || RequiresXrayCore(primary)
 	rawDocBytes, err := json.Marshal(doc)
 	if err != nil {
 		return Profile{}, false
@@ -927,6 +937,21 @@ func parseXrayJSONOutboundRelaxedForFullConfig(raw map[string]any, idx int) (Pro
 								}
 							}
 							ssCopy[sk] = soCopy
+							continue
+						}
+					}
+					if strings.EqualFold(sk, "tlsSettings") {
+						if ts, ok := sv.(map[string]any); ok {
+							tsCopy := make(map[string]any, len(ts))
+							for tkk, tvv := range ts {
+								if strings.EqualFold(tkk, "pinnedPeerCertificateChainSha256") ||
+									strings.EqualFold(tkk, "pinnedPeerCertSha256") ||
+									strings.EqualFold(tkk, "pinnedPeerCertificatePublicKeySha256") {
+									continue
+								}
+								tsCopy[tkk] = tvv
+							}
+							ssCopy[sk] = tsCopy
 							continue
 						}
 					}
@@ -984,19 +1009,32 @@ func parseXrayJSONOutbound(raw map[string]any, idx int) (Profile, bool) {
 	switch proto {
 	case "vless", "vmess":
 		vnext, _ := settings["vnext"].([]any)
-		if len(vnext) == 0 {
-			return Profile{}, false
+		var uuid, flow, enc, secStr string
+		alterID := 0
+		if len(vnext) > 0 {
+			node, _ := vnext[0].(map[string]any)
+			host = strings.TrimSpace(asJSONString(node["address"]))
+			port = asJSONInt(node["port"], 443)
+			users, _ := node["users"].([]any)
+			if host == "" || len(users) == 0 {
+				return Profile{}, false
+			}
+			u0, _ := users[0].(map[string]any)
+			uuid = strings.TrimSpace(asJSONString(u0["id"]))
+			flow = strings.TrimSpace(asJSONString(u0["flow"]))
+			enc = strings.TrimSpace(asJSONString(u0["encryption"]))
+			secStr = strings.TrimSpace(asJSONString(u0["security"]))
+			alterID = asJSONInt(u0["alterId"], 0)
+		} else {
+			// Support Xray 26.x flat VLESS/VMess settings syntax (`address`, `port`, `id` without `vnext` array)
+			host = strings.TrimSpace(asJSONString(settings["address"]))
+			port = asJSONInt(settings["port"], 443)
+			uuid = strings.TrimSpace(asJSONString(settings["id"]))
+			flow = strings.TrimSpace(asJSONString(settings["flow"]))
+			enc = strings.TrimSpace(asJSONString(settings["encryption"]))
+			secStr = strings.TrimSpace(asJSONString(settings["security"]))
 		}
-		node, _ := vnext[0].(map[string]any)
-		host = strings.TrimSpace(asJSONString(node["address"]))
-		port = asJSONInt(node["port"], 443)
-		users, _ := node["users"].([]any)
-		if host == "" || len(users) == 0 {
-			return Profile{}, false
-		}
-		u0, _ := users[0].(map[string]any)
-		uuid := strings.TrimSpace(asJSONString(u0["id"]))
-		if uuid == "" {
+		if host == "" || uuid == "" {
 			return Profile{}, false
 		}
 		if proto == "vless" {
@@ -1006,10 +1044,10 @@ func parseXrayJSONOutbound(raw map[string]any, idx int) (Profile, bool) {
 				"server_port": port,
 				"uuid":        uuid,
 			}
-			if flow := strings.TrimSpace(asJSONString(u0["flow"])); flow != "" {
+			if flow != "" {
 				ob["flow"] = flow
 			}
-			if enc := strings.TrimSpace(asJSONString(u0["encryption"])); enc != "" && !strings.EqualFold(enc, "none") {
+			if enc != "" && !strings.EqualFold(enc, "none") {
 				ob["encryption"] = enc
 			}
 		} else {
@@ -1018,8 +1056,60 @@ func parseXrayJSONOutbound(raw map[string]any, idx int) (Profile, bool) {
 				"server":      host,
 				"server_port": port,
 				"uuid":        uuid,
-				"security":    firstNonEmpty(strings.TrimSpace(asJSONString(u0["security"])), "auto"),
-				"alter_id":    asJSONInt(u0["alterId"], 0),
+				"security":    firstNonEmpty(secStr, "auto"),
+				"alter_id":    alterID,
+			}
+		}
+	case "hysteria", "hysteria2":
+		// Support Xray 26.x / Happ JSON Hysteria2 outbounds:
+		// protocol: "hysteria" | "hysteria2", settings: {version: 2, address, port}, streamSettings.hysteriaSettings.auth
+		host = strings.TrimSpace(asJSONString(settings["address"]))
+		port = asJSONInt(settings["port"], 443)
+		if host == "" {
+			if srvs, ok := settings["servers"].([]any); ok && len(srvs) > 0 {
+				if node, ok := srvs[0].(map[string]any); ok {
+					host = strings.TrimSpace(asJSONString(node["address"]))
+					port = asJSONInt(node["port"], 443)
+				}
+			}
+		}
+		if host == "" {
+			return Profile{}, false
+		}
+		pass := strings.TrimSpace(firstNonEmpty(asJSONString(settings["auth"]), asJSONString(settings["password"])))
+		if stream != nil {
+			if hsRaw, hsOK, _ := jsonFieldCI(stream, "hysteriaSettings"); hsOK {
+				if hs, ok := hsRaw.(map[string]any); ok {
+					if a := strings.TrimSpace(asJSONString(hs["auth"])); a != "" {
+						pass = a
+					}
+				}
+			}
+		}
+		proto = "hysteria2"
+		ob = map[string]any{
+			"type":        "hysteria2",
+			"server":      host,
+			"server_port": port,
+			"password":    pass,
+		}
+		if stream != nil {
+			if fmRaw, fmOK, _ := jsonFieldCI(stream, "finalmask"); fmOK {
+				if fm, ok := fmRaw.(map[string]any); ok {
+					if udpArr, ok := fm["udp"].([]any); ok {
+						for _, item := range udpArr {
+							if um, ok := item.(map[string]any); ok {
+								if strings.EqualFold(asJSONString(um["type"]), "salamander") {
+									if us, ok := um["settings"].(map[string]any); ok {
+										if sp := strings.TrimSpace(asJSONString(us["password"])); sp != "" {
+											ob["obfs"] = map[string]any{"type": "salamander", "password": sp}
+										}
+									}
+								}
+							}
+						}
+					}
+				}
 			}
 		}
 	case "trojan", "shadowsocks", "socks", "http":
@@ -1131,7 +1221,10 @@ func parseXrayJSONOutbound(raw map[string]any, idx int) (Profile, bool) {
 				"enabled":     true,
 				"server_name": sni,
 				"insecure":    false,
-				"utls":        map[string]any{"enabled": true, "fingerprint": fp},
+			}
+			// sing-box hysteria2 uses QUIC TLS and rejects uTLS fingerprint blocks.
+			if proto != "hysteria2" {
+				tlsObj["utls"] = map[string]any{"enabled": true, "fingerprint": fp}
 			}
 			ob["tls"] = tlsObj
 		case "reality":
@@ -1176,7 +1269,7 @@ func parseXrayJSONOutbound(raw map[string]any, idx int) (Profile, bool) {
 			netType = strings.ToLower(strings.TrimSpace(s))
 		}
 		switch netType {
-		case "", "tcp", "raw":
+		case "", "tcp", "raw", "hysteria", "hysteria2":
 		case "ws":
 			wsSet, _ := stream["wsSettings"].(map[string]any)
 			tr := map[string]any{"type": "ws", "path": firstNonEmpty(strings.TrimSpace(asJSONString(wsSet["path"])), "/")}

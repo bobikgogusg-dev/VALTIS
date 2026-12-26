@@ -75,14 +75,14 @@ function barPercent(bar: SubscriptionQuotaBar): number {
 
 function barFillClass(bar: SubscriptionQuotaBar, pct: number): string {
   if (bar.kind === 'lte') {
-    if (pct >= 85) return 'from-[#F59E0B]/55 to-[#EF4444]/65'
-    return 'from-[#38BDF8]/40 to-[#00FFFF]/50'
+    if (pct >= 85) return 'from-[#F59E0B]/24 to-[#EF4444]/30 border-r border-[#FB7185]/45'
+    return 'from-[#38BDF8]/18 to-[#00FFFF]/22 border-r border-[#00FFFF]/45'
   }
   if (!bar.unlimited && bar.totalBytes > 0) {
-    if (pct >= 90) return 'from-[#EF4444]/55 to-[#FB7185]/65'
-    if (pct >= 75) return 'from-[#F59E0B]/45 to-[#FBBF24]/55'
+    if (pct >= 90) return 'from-[#EF4444]/24 to-[#FB7185]/30 border-r border-[#FB7185]/45'
+    if (pct >= 75) return 'from-[#F59E0B]/20 to-[#FBBF24]/26 border-r border-[#FBBF24]/45'
   }
-  return 'from-[#6366F1]/45 to-[#06E5E5]/45'
+  return 'from-[#6366F1]/22 to-[#06E5E5]/22 border-r border-[#22D3EE]/45'
 }
 
 export const SubscriptionQuotaBars: React.FC<SubscriptionQuotaBarsProps> = ({
@@ -142,11 +142,15 @@ export const SubscriptionQuotaBars: React.FC<SubscriptionQuotaBarsProps> = ({
                   className={`absolute inset-y-0 left-0 bg-gradient-to-r transition-all duration-300 ${barFillClass(bar, pct)}`}
                   style={{ width: `${pct}%` }}
                 />
-                <div className="relative z-10 h-full px-3 flex items-center justify-center gap-1.5 text-[11px] font-mono font-medium text-[#F1F5F9] tabular-nums">
-                  {isLTE && <span className="text-[9px] px-1 py-0.5 rounded bg-[#38BDF8]/20 text-[#7DD3FC]">LTE</span>}
+                <div className="relative z-10 h-full px-3 flex items-center justify-center gap-1.5 text-[11px] font-mono font-semibold text-[#FFFFFF] tabular-nums drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
+                  {isLTE && (
+                    <span className="text-[9px] px-1 py-0.5 rounded bg-[#0C1622]/70 border border-[#38BDF8]/40 text-[#7DD3FC]">
+                      LTE
+                    </span>
+                  )}
                   <span className="truncate">{barSummaryText(bar)}</span>
                   {!bar.unlimited && bar.totalBytes > 0 && (
-                    <span className="text-[10px] text-[#CBD5E1]/80 hidden sm:inline">({pct}%)</span>
+                    <span className="text-[10px] text-[#E2E8F0]/90 hidden sm:inline">({pct}%)</span>
                   )}
                 </div>
               </div>

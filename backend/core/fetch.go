@@ -291,8 +291,8 @@ func FetchSubscriptionContext(ctx context.Context, subURL string, opts FetchOpti
 		ctx = context.Background()
 	}
 	uaList := []string{
+		"Valtis/1.5.0 (Happ/4.7.2; sing-box; v2rayN; HiddifyNext)",
 		"Happ/4.7.2/Windows",
-		"Valtis/1.5.0 (sing-box; v2rayN; HiddifyNext)",
 		"v2rayN/7.10",
 		"HiddifyNext/2.5.7 (Windows)",
 	}

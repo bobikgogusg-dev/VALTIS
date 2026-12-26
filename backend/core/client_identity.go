@@ -17,8 +17,8 @@ var ClientIdentityPresets = []ClientIdentityPreset{
 	{
 		ID:          "valtis",
 		Label:       "VALTIS (по умолчанию)",
-		UserAgent:   "Valtis/1.5.0 (sing-box; v2rayN; HiddifyNext)",
-		Description: "Родной User-Agent VALTIS с совместимостью для sing-box/v2rayN/Hiddify панелей",
+		UserAgent:   "Valtis/1.5.0 (Happ/4.7.2; sing-box; v2rayN; HiddifyNext)",
+		Description: "Родной User-Agent VALTIS с полной совместимостью Happ/sing-box/v2rayN/Hiddify (включая AUTO/LTE-AUTO JSON)",
 	},
 	{
 		ID:          "happ",
