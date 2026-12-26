@@ -151,7 +151,7 @@ func (s *CoreService) TriggerBackgroundSubRefreshNow() (BackgroundRefreshStatus,
 	bg := s.ensureBGState()
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	err := s.runOneBackgroundSubRefreshPass(ctx, bg)
+	err := s.runOneBackgroundSubRefreshPass(ctx, bg, true)
 	return s.GetBackgroundRefreshStatus(), err
 }
 
@@ -192,7 +192,7 @@ func (s *CoreService) runBackgroundSubRefreshLoop(ctx context.Context, bg *bgSub
 			lastFailed = false
 			continue
 		}
-		if err := s.runOneBackgroundSubRefreshPass(ctx, bg); err != nil {
+		if err := s.runOneBackgroundSubRefreshPass(ctx, bg, false); err != nil {
 			if ctx.Err() != nil {
 				return
 			}
@@ -208,16 +208,25 @@ func (s *CoreService) hasStaleSubscription(maxAge time.Duration) bool {
 	if len(subs) == 0 {
 		return false
 	}
+	cfg := s.autoMgr.Config()
 	now := time.Now()
 	for _, sub := range subs {
-		if sub.UpdatedAt <= 0 || now.Sub(time.Unix(sub.UpdatedAt, 0)) >= maxAge {
+		enabled, subInterval := s.isSubAutoRefreshDue(sub, cfg.SubAutoUpdate, cfg.SubIntervalHours)
+		if !enabled {
+			continue
+		}
+		ageLimit := subInterval
+		if ageLimit <= 0 {
+			ageLimit = maxAge
+		}
+		if sub.UpdatedAt <= 0 || now.Sub(time.Unix(sub.UpdatedAt, 0)) >= ageLimit {
 			return true
 		}
 	}
 	return false
 }
 
-func (s *CoreService) runOneBackgroundSubRefreshPass(ctx context.Context, bg *bgSubRefreshState) error {
+func (s *CoreService) runOneBackgroundSubRefreshPass(ctx context.Context, bg *bgSubRefreshState, manual bool) error {
 	bg.mu.Lock()
 	if bg.passActive {
 		bg.mu.Unlock()
@@ -235,9 +244,10 @@ func (s *CoreService) runOneBackgroundSubRefreshPass(ctx context.Context, bg *bg
 	if len(subs) == 0 {
 		return nil
 	}
+	cfg := s.autoMgr.Config()
 	vpnConnected := s.engine != nil && s.engine.Status().State == state.StateConnected
 	if s.engine != nil {
-		s.engine.AppendLog("INFO", fmt.Sprintf("[SUB-BG] Фоновое обновление %d подписок (vpnConnected=%v)", len(subs), vpnConnected))
+		s.engine.AppendLog("INFO", fmt.Sprintf("[SUB-BG] Фоновое обновление %d подписок (vpnConnected=%v, manual=%v)", len(subs), vpnConnected, manual))
 	}
 
 	var firstErr error
@@ -245,6 +255,16 @@ func (s *CoreService) runOneBackgroundSubRefreshPass(ctx context.Context, bg *bg
 	for _, sub := range subs {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if !manual {
+			enabled, subInterval := s.isSubAutoRefreshDue(sub, cfg.SubAutoUpdate, cfg.SubIntervalHours)
+			if !enabled {
+				continue
+			}
+			// MEDIUM #16 fix: enforce each subscription's OWN age interval so a 1h key never forces a 168h key to refresh early!
+			if sub.UpdatedAt > 0 && subInterval > 0 && time.Since(time.Unix(sub.UpdatedAt, 0)) < subInterval {
+				continue
+			}
 		}
 		opts := s.buildFetchOptions()
 		freshSub, freshProfs, err := FetchSubscriptionContext(ctx, sub.URL, opts)

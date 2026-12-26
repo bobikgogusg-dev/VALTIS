@@ -79,6 +79,7 @@ import { Tooltip } from './ui/Tooltip'
 
 interface ServerListProps {
   connected?: boolean
+  showTrafficBar?: boolean
   hideServerIps?: boolean
   onToggleHideServerIps?: (nextHidden: boolean) => Promise<void>
   profiles: Profile[]
@@ -235,7 +236,8 @@ export const ServerList: React.FC<ServerListProps> = ({
   onOpenProbeDetails,
   onImport,
   onRefresh,
-  activePingMode = 'cloudflare_204',
+  showTrafficBar = true,
+  activePingMode = 'smart_universal',
   onPingAll,
   onPingWithMode,
   onForceRefreshPing,
@@ -286,8 +288,32 @@ export const ServerList: React.FC<ServerListProps> = ({
   const listRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
-    const id = window.setInterval(() => setNowMs(Date.now()), 10_000)
-    return () => window.clearInterval(id)
+    let id: number | null = null
+    const start = () => {
+      if (id === null) {
+        id = window.setInterval(() => setNowMs(Date.now()), 10_000)
+      }
+    }
+    const stop = () => {
+      if (id !== null) {
+        window.clearInterval(id)
+        id = null
+      }
+    }
+    const onVis = () => {
+      if (document.hidden) {
+        stop()
+      } else {
+        setNowMs(Date.now())
+        start()
+      }
+    }
+    if (!document.hidden) start()
+    document.addEventListener('visibilitychange', onVis)
+    return () => {
+      stop()
+      document.removeEventListener('visibilitychange', onVis)
+    }
   }, [])
 
   const overrides = customSnap?.overrides || {}
@@ -878,7 +904,7 @@ export const ServerList: React.FC<ServerListProps> = ({
   return (
     <section className="flex flex-col min-h-0 overflow-hidden bg-[#090B0E]">
       {/* Happ/Incy-style Live + Cumulative Traffic Counter Strip (above locations) */}
-      <TrafficCounterBar connected={connected} />
+      {showTrafficBar && <TrafficCounterBar connected={connected} />}
 
       {/* Top Toolbar with Tactile Keycap Buttons + Tooltips */}
       <div className="shrink-0 px-4 py-2.5 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-2 bg-[#0D1016]">
@@ -1016,11 +1042,12 @@ export const ServerList: React.FC<ServerListProps> = ({
                     onChange={(e) => void onPingWithMode(e.target.value)}
                     className="h-7 px-2 rounded-lg bg-[#141922] border border-white/[0.08] text-[10px] font-mono text-[#CBD5E1] focus:outline-none focus:border-[#00FFFF] max-w-[148px]"
                   >
-                    <option value="cloudflare_204">Топ #1 · CF 204</option>
-                    <option value="cloudflare_trace">Топ #2 · CF Trace</option>
-                    <option value="gstatic_204">Топ #3 · Google 204</option>
-                    <option value="dual_real">Топ #4 · CF+Google</option>
-                    <option value="custom_cloudflare">Топ #5 · Свой CF</option>
+                    <option value="smart_universal">Топ #1 · Умный авто</option>
+                    <option value="cloudflare_204">Топ #2 · CF 204</option>
+                    <option value="cloudflare_trace">Топ #3 · CF Trace</option>
+                    <option value="gstatic_204">Топ #4 · Google 204</option>
+                    <option value="dual_real">Топ #5 · CF+Google</option>
+                    <option value="custom_cloudflare">Свой URL / Worker</option>
                     <option value="availability_only">Только доступность</option>
                     <option value="protocol_handshake">Handshake</option>
                     <option value="tcp_only">TCP (может врать)</option>
@@ -1028,12 +1055,13 @@ export const ServerList: React.FC<ServerListProps> = ({
                   <InfoButton
                     heading="Топ-5 честных методов пинга и доступности"
                     body={
-                      '1. CF 204 (по умолчанию): реальный HTTP 204 через туннель, самый быстрый и честный.\n' +
-                      '2. CF Trace: реальный HTTPS + показывает датацентр Cloudflare (FRA, AMS).\n' +
-                      '3. Google 204: проверяет выход на Google/YouTube.\n' +
-                      '4. CF+Google: двойная проверка, ноль ложных плюсов.\n' +
-                      '5. Свой CF Worker: ваш бесплатный URL без лимитов.\n' +
-                      '• Доступность: 1 быстрый запрос (1.8с), только «Доступна / Недоступна».\n' +
+                      '1. Умный авто (по умолчанию): URL владельца/ваш -> Cloudflare 204 -> резерв Google 204.\n' +
+                      '2. CF 204 (строгий): реальный HTTP 204 строго до Cloudflare.\n' +
+                      '3. CF Trace: строгий HTTPS + датацентр Cloudflare (FRA, AMS) и Exit IP.\n' +
+                      '4. Google 204 (строгий): проверяет реальный выход на Google/YouTube.\n' +
+                      '5. CF+Google: параллельная двойная проверка без удвоения времени.\n' +
+                      '• Свой URL / Worker: ваш бесплатный Cloudflare Worker или URL владельца.\n' +
+                      '• Доступность: 1 быстрый запрос (2.0с), только «Доступна / Недоступна».\n' +
                       '• Порядок по умолчанию: сверху вниз (меняется в Настройки -> Пинг и пробы).'
                     }
                     side="bottom"
@@ -1942,7 +1970,7 @@ export const ServerList: React.FC<ServerListProps> = ({
                                     }
                                   : undefined
                               }
-                              className={`relative group px-3 lg:px-4 py-2 grid grid-cols-[minmax(0,1fr)_auto_36px] sm:grid-cols-[minmax(0,1fr)_minmax(110px,160px)_minmax(160px,auto)_48px] xl:grid-cols-[minmax(0,1fr)_minmax(150px,200px)_minmax(180px,auto)_52px] items-center gap-3 cursor-pointer transition-colors duration-150 ${
+                              className={`vt-server-row relative group px-3 lg:px-4 py-2 grid grid-cols-[minmax(0,1fr)_auto_36px] sm:grid-cols-[minmax(0,1fr)_minmax(110px,160px)_minmax(160px,auto)_48px] xl:grid-cols-[minmax(0,1fr)_minmax(150px,200px)_minmax(180px,auto)_52px] items-center gap-3 cursor-pointer transition-colors duration-150 ${
                                 isDead ? 'opacity-50' : ''
                               } ${
                                 active

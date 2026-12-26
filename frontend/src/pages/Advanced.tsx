@@ -93,6 +93,7 @@ import { stripFlagEmojis } from '../components/ServerIcon'
 import { ShortcutsTab } from '../components/ShortcutsTab'
 import { SplitTunnelTab } from '../components/SplitTunnelTab'
 import { SubscriptionLocationsTab } from '../components/SubscriptionLocationsTab'
+import { SubscriptionScopeBar, type ScopedTabId } from '../components/SubscriptionScopeBar'
 import { TunnelTab } from '../components/TunnelTab'
 import { SegmentControl, TactileButton, ToggleSwitch } from '../components/ui/Controls'
 import { InfoButton } from '../components/ui/InfoButton'
@@ -180,17 +181,25 @@ const SIDEBAR_GROUPS: { group: string; items: { id: AdvTab; label: string; icon:
 ]
 
 const VALID_TABS = new Set<AdvTab>(SIDEBAR_GROUPS.flatMap((g) => g.items.map((i) => i.id)))
+const SCOPED_TABS = new Set<AdvTab>(['security', 'tunnel', 'routing', 'dns', 'auto', 'ping'])
 
 export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialSubId, onBack }) => {
   const normalizedInitial: AdvTab =
     initialTab && VALID_TABS.has(initialTab as AdvTab) ? (initialTab as AdvTab) : 'security'
   const [tab, setTab] = useState<AdvTab>(normalizedInitial)
+  const [selectedSubId, setSelectedSubId] = useState<string>(initialSubId || '')
 
   useEffect(() => {
     if (initialTab && VALID_TABS.has(initialTab as AdvTab)) {
       setTab(initialTab as AdvTab)
     }
   }, [initialTab])
+
+  useEffect(() => {
+    if (initialSubId !== undefined) {
+      setSelectedSubId(initialSubId)
+    }
+  }, [initialSubId])
   const { lang, setLang, t } = useI18n()
   const { settings, saving, save, sync: syncSettings } = useSettingsStore()
   const { logs, refreshLogs, refreshKillSwitchService } = useConnectionStore()
@@ -531,6 +540,14 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
       {/* Right Scrollable Settings Content Pane */}
       <main className="flex-1 min-w-0 overflow-y-auto bg-[#090B0E] px-4 md:px-6 py-4 md:py-5">
         <div className="max-w-3xl mx-auto">
+          {SCOPED_TABS.has(tab) && (
+            <SubscriptionScopeBar
+              activeTab={tab as ScopedTabId}
+              selectedSubId={selectedSubId}
+              onSelectSubId={setSelectedSubId}
+              onBackToMain={onBack}
+            />
+          )}
           {tab === 'connections' && <ConnectionsTab />}
           {tab === 'security' && (
             <SecurityTab
@@ -539,18 +556,18 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
                 setKillSwitch(next)
                 void saveGeneralPatch({ killSwitch: next })
               }}
-              initialSubId={initialSubId}
+              initialSubId={selectedSubId}
               onBack={onBack}
             />
           )}
 
           {tab === 'aegis' && <AegisProtocolTab />}
-          {tab === 'tunnel' && <TunnelTab />}
+          {tab === 'tunnel' && selectedSubId === '' && <TunnelTab />}
           {tab === 'keyinfo' && <SubscriptionLocationsTab />}
-          {tab === 'routing' && <RoutingTab />}
+          {tab === 'routing' && selectedSubId === '' && <RoutingTab />}
           {tab === 'split' && <SplitTunnelTab />}
-          {tab === 'dns' && <DNSTab />}
-          {tab === 'auto' && <AutomationTab />}
+          {tab === 'dns' && selectedSubId === '' && <DNSTab />}
+          {tab === 'auto' && selectedSubId === '' && <AutomationTab />}
           {tab === 'custom' && <CustomizationTab />}
           {tab === 'stats' && <DiagnosticsTab />}
           {tab === 'notifications' && <NotificationsTab />}
@@ -580,7 +597,7 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
           )}
 
           {/* PING & PROBE TAB */}
-          {tab === 'ping' && probeCfg && (
+          {tab === 'ping' && selectedSubId === '' && probeCfg && (
             <div className="space-y-6 text-xs">
               <div className="flex items-center justify-between gap-3 pb-3 border-b border-[#262626]">
                 <div>
@@ -1933,7 +1950,7 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
               <div className="rounded-lg border border-[#262626] bg-[#141414] px-4 py-3 flex items-center gap-3">
                 <img src={brand.logo_url || valtisLogoPng} alt={brand.name || 'VALTIS'} className="w-8 h-8 rounded-lg object-contain" />
                 <div>
-                  <div className="text-xs font-semibold text-[#EDEDED]">{brand.name && brand.name !== 'VALTIS_NEXT' ? brand.name : 'VALTIS'} 1.3.5</div>
+                  <div className="text-xs font-semibold text-[#EDEDED]">{brand.name && brand.name !== 'VALTIS_NEXT' ? brand.name : 'VALTIS'} 1.4.0</div>
                   <div className="text-[11px] font-mono text-[#5A5A5A]">GPL-3.0 · sing-box 1.14.9 + Xray 26.11.9 · Windows / Linux / macOS</div>
                 </div>
               </div>

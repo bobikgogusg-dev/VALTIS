@@ -334,8 +334,8 @@ func TestQuickPingProviderEndpointOverrideAndMedianOf3(t *testing.T) {
 	if got.Status != probe.QuickStatusOK || got.LatencyMs < 1 || len(got.RawProbes) != 3 {
 		t.Fatalf("expected OK median-of-3 URLTest via provider endpoint, got %+v", got)
 	}
-	if !strings.Contains(got.MethodLabel, "Provider URLTest") {
-		t.Fatalf("expected Provider URLTest method label, got %q", got.MethodLabel)
+	if !strings.Contains(got.MethodLabel, "Владелец") && !strings.Contains(got.MethodLabel, "Provider") {
+		t.Fatalf("expected Owner/Provider URLTest method label, got %q", got.MethodLabel)
 	}
 	if hits.Load() != 3 {
 		t.Fatalf("expected provider ping_endpoint hit exactly 3 times, got %d", hits.Load())
@@ -351,13 +351,14 @@ func TestQuickPingCacheInvalidationAllTriggers(t *testing.T) {
 	p2 := Profile{ID: "loc-2", Name: "Node 2", Protocol: "vless", Address: "192.0.2.11", Port: 443}
 	svc.upsertProfiles([]Profile{p1, p2})
 
+	vpnNow := len(tunnel.DetectActiveExternalTUNAdapters()) > 0
 	seedCache := func() {
 		svc.urlTestCache.Set("loc-1", probe.QuickResult{
 			LocationID:  "loc-1",
 			Method:      probe.LayerProtocol,
 			MethodLabel: "URLTest via VLESS",
-			QuickMode:   string(probe.QuickModeCloudflare204),
-			EndpointKey: quickCacheEndpointKey(probe.QuickModeCloudflare204, "", ""),
+			QuickMode:   string(probe.QuickModeSmartUniversal),
+			EndpointKey: profileCacheEndpointKey(probe.QuickModeSmartUniversal, "", "", vpnNow, false),
 			LatencyMs:   55,
 			Status:      probe.QuickStatusOK,
 			CacheSource: probe.CacheSourceLive,

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"valtis-next/backend/automation"
@@ -309,10 +310,18 @@ func (s *CoreService) saveToDiskLocked() {
 	if err != nil {
 		return
 	}
-	// Encrypt VPN credentials, UUIDs, PSKs, and subscription tokens at rest via Windows DPAPI
-	toWrite := b
-	if enc, eerr := protectStorageBytes(b); eerr == nil && len(enc) > 0 {
-		toWrite = enc
+	// Encrypt VPN credentials, UUIDs, PSKs, and subscription tokens at rest via Windows DPAPI.
+	// FAIL-CLOSED: never silently write unencrypted secrets if Windows DPAPI encryption fails or returns empty bytes.
+	enc, eerr := protectStorageBytes(b)
+	if eerr != nil || (runtime.GOOS == "windows" && len(enc) == 0) {
+		if s.engine != nil {
+			s.engine.AppendLog("ERR", fmt.Sprintf("[STORAGE] DPAPI protect failed (fail-closed, plaintext write refused): err=%v len=%d", eerr, len(enc)))
+		}
+		return
+	}
+	toWrite := enc
+	if len(toWrite) == 0 {
+		toWrite = b
 	}
 	if err := WriteFileAtomic(s.storagePath, toWrite, 0o600); err != nil && s.engine != nil {
 		s.engine.AppendLog("ERR", "[STORAGE] atomic save failed: "+err.Error())

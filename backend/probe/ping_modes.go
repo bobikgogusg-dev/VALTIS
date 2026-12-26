@@ -6,6 +6,7 @@ import "strings"
 type QuickPingMode string
 
 const (
+	QuickModeSmartUniversal  QuickPingMode = "smart_universal"
 	QuickModeCloudflare204   QuickPingMode = "cloudflare_204"
 	QuickModeCloudflareTrace QuickPingMode = "cloudflare_trace"
 	QuickModeGstatic204      QuickPingMode = "gstatic_204"
@@ -48,9 +49,11 @@ type PingOrderInfo struct {
 	Description string    `json:"description"`
 }
 
-// NormalizeQuickPingMode clamps unknown values to the recommended Cloudflare 204 real URLTest.
+// NormalizeQuickPingMode clamps unknown values to the recommended Smart Universal URLTest.
 func NormalizeQuickPingMode(raw string) QuickPingMode {
 	switch QuickPingMode(strings.ToLower(strings.TrimSpace(raw))) {
+	case QuickModeSmartUniversal:
+		return QuickModeSmartUniversal
 	case QuickModeCloudflare204:
 		return QuickModeCloudflare204
 	case QuickModeCloudflareTrace:
@@ -68,7 +71,7 @@ func NormalizeQuickPingMode(raw string) QuickPingMode {
 	case QuickModeTCPOnly:
 		return QuickModeTCPOnly
 	default:
-		return QuickModeCloudflare204
+		return QuickModeSmartUniversal
 	}
 }
 
@@ -88,64 +91,75 @@ func NormalizePingOrder(raw string) PingOrder {
 	}
 }
 
-// PingModeCatalog returns all 8 supported ping and availability modes with honest explanations.
+// PingModeCatalog returns all 9 supported ping and availability modes with honest explanations.
 func PingModeCatalog() []PingModeInfo {
 	return []PingModeInfo{
 		{
-			ID:           QuickModeCloudflare204,
-			Name:         "Cloudflare 204 Real URLTest",
-			ShortLabel:   "CF 204",
+			ID:           QuickModeSmartUniversal,
+			Name:         "Умный универсальный (Авто-режим)",
+			ShortLabel:   "Умный авто",
 			TopRank:      1,
 			Honest:       true,
 			Recommended:  true,
+			Endpoint:     "Свой / Владелец -> Cloudflare 204 -> Google 204",
+			WhatItChecks: "Прогоняет реальный запрос через VPN-туннель по умной цепочке: сначала эндпоинт владельца ключа или ваш URL (если задан), затем Cloudflare 204, и при его недоступности честно переходит на Google 204 с пометкой резервного узла.",
+			Pros:         "Топ #1 по умолчанию: работает без ложных таймаутов даже при блокировке Cloudflare на отдельных узлах, уважает кастомный URL владельца подписки и не обманывается открытым TCP-портом.",
+			Cons:         "При резервном переходе на Google 204 пинг занимает на 1-2с больше (но честно помечается как резерв).",
+		},
+		{
+			ID:           QuickModeCloudflare204,
+			Name:         "Cloudflare 204 (строгий URLTest)",
+			ShortLabel:   "CF 204",
+			TopRank:      2,
+			Honest:       true,
 			Endpoint:     "http://cp.cloudflare.com/generate_204",
-			WhatItChecks: "Прогоняет реальный HTTP-запрос через сам VPN-туннель (шифрование, ключи, REALITY/XHTTP, выход в интернет) и принимает только строгий ответ HTTP 204 без редиректов.",
-			Pros:         "Топ #1 по скорости и честности: глобальная сеть Anycast Cloudflare, 0 байт тела ответа, не обманывается открытым TCP-портом.",
-			Cons:         "Чуть медленнее голого TCP, так как честно поднимает туннель.",
+			WhatItChecks: "Прогоняет реальный HTTP-запрос через VPN-туннель строго до Cloudflare 204 без подмены на другие сайты. Принимает только чистый HTTP 204 без редиректов.",
+			Pros:         "Топ #2: эталон скорости и честности через Anycast Cloudflare, 0 байт тела ответа, строгий контроль доступности Cloudflare.",
+			Cons:         "Если на конкретном сервере заблокирован именно Cloudflare, покажет таймаут без авто-переключения на Google.",
 		},
 		{
 			ID:           QuickModeCloudflareTrace,
 			Name:         "Cloudflare HTTPS Trace + Exit IP",
 			ShortLabel:   "CF Trace",
-			TopRank:      2,
+			TopRank:      3,
 			Honest:       true,
 			Endpoint:     "https://www.cloudflare.com/cdn-cgi/trace",
-			WhatItChecks: "Делает полноценный HTTPS/TLS-запрос через туннель, проверяет сертификат и возвращает датацентр Cloudflare (colo) и реальный выходной IP.",
-			Pros:         "Топ #2: невозможно подделать провайдерским HTTP-редиректом или заглушкой DPI; сразу виден реальный регион выхода (FRA, AMS, HEL).",
-			Cons:         "Добавляет 1 TLS-рукопожатие (+20..60 мс к цифре пинга).",
+			WhatItChecks: "Делает строгий HTTPS/TLS-запрос через туннель, проверяет сертификат Cloudflare и возвращает датацентр (colo) и реальный выходной IP узла.",
+			Pros:         "Топ #3: невозможно подделать провайдерским HTTP-перехватом; сразу показывает реальный датацентр и выходной IP (если владелец не скрыл IP).",
+			Cons:         "Включает TLS-рукопожатие до Cloudflare, поэтому на 30-70 мс выше чистого HTTP 204.",
 		},
 		{
 			ID:           QuickModeGstatic204,
-			Name:         "Google gstatic 204 Real URLTest",
+			Name:         "Google gstatic 204 (строгий)",
 			ShortLabel:   "Google 204",
-			TopRank:      3,
+			TopRank:      4,
 			Honest:       true,
 			Endpoint:     "http://www.gstatic.com/generate_204",
-			WhatItChecks: "Классический реальный URLTest из v2rayN, Clash и sing-box через туннель до инфраструктуры Google (ожидает строго HTTP 204).",
-			Pros:         "Топ #3: сразу подтверждает, что выходной IP не заблокирован у Google и YouTube.",
-			Cons:         "На некоторых VPS Google может отвечать дольше Cloudflare.",
+			WhatItChecks: "Проверяет реальный проход через VPN-туннель строго до инфраструктуры Google (стандарт Android/Chromium connectivity check) без подмены на Cloudflare.",
+			Pros:         "Топ #4: идеально показывает, открываются ли через эту локацию Google, YouTube и Play-сервисы.",
+			Cons:         "Если Google не отвечает на конкретном сервере, честно вернет таймаут.",
 		},
 		{
 			ID:           QuickModeDualReal,
-			Name:         "Двойной честный URLTest (CF + Google)",
-			ShortLabel:   "CF+Google",
-			TopRank:      4,
+			Name:         "Двойная проверка (Cloudflare + Google)",
+			ShortLabel:   "CF + Google",
+			TopRank:      5,
 			Honest:       true,
-			Endpoint:     "Cloudflare 204 + Google gstatic 204",
-			WhatItChecks: "Проверяет прохождение трафика через туннель сразу до ДВУХ независимых эндпоинтов: Cloudflare и Google. Узел считается зеленым, только если ответили оба.",
-			Pros:         "Топ #4: максимальная защита от ложных срабатываний и частичных банов CDN/Google.",
-			Cons:         "Выполняет 2 последовательные проверки, занимает чуть больше времени.",
+			Endpoint:     "Cloudflare 204 + Google 204 (параллельно)",
+			WhatItChecks: "Одновременно запускает реальные 204-запросы через туннель к Cloudflare и Google и берет более быстрый живой ответ, не удваивая время ожидания.",
+			Pros:         "Топ #5: максимальная надежность и честная скорость, защищает от частичной блокировки одного из CDN.",
+			Cons:         "Создает 2 параллельных HTTP-запроса на каждую локацию.",
 		},
 		{
 			ID:           QuickModeCustomCF,
-			Name:         "Свой Cloudflare Worker / Custom URL",
-			ShortLabel:   "My CF",
-			TopRank:      5,
+			Name:         "Свой Cloudflare Worker / URL владельца",
+			ShortLabel:   "Свой URL",
+			TopRank:      0,
 			Honest:       true,
-			Endpoint:     "Пользовательский URL (напр. https://your-ping.workers.dev/204)",
-			WhatItChecks: "Проверяет туннель через ваш личный бесплатный Cloudflare Worker или выделенный эндпоинт провайдера (ожидает HTTP 200/204 без редиректов).",
-			Pros:         "Топ #5: ноль общих лимитов, свой домен, не попадает под массовые фильтры публичных тест-URL. Готовый 10-строчный скрипт Worker есть в репозитории.",
-			Cons:         "Требует 1 минуту на создание бесплатного воркера (если URL пуст, откатывается на Cloudflare 204).",
+			Endpoint:     "Пользовательский URL или ping-endpoint владельца подписки",
+			WhatItChecks: "Строго проверяет туннель через ваш личный бесплатный Cloudflare Worker или выделенный эндпоинт владельца ключа (ожидает HTTP 200/204 без HTML-заглушек и редиректов).",
+			Pros:         "Ноль общих лимитов, свой домен, не попадает под массовые фильтры публичных тест-URL. Готовый 10-строчный скрипт Worker есть в репозитории.",
+			Cons:         "Если кастомный URL недоступен, честно вернет ошибку без подмены (при пустом URL откатывается на Cloudflare 204).",
 		},
 		{
 			ID:                 QuickModeAvailability,
@@ -154,10 +168,10 @@ func PingModeCatalog() []PingModeInfo {
 			TopRank:            0,
 			Honest:             true,
 			IsAvailabilityOnly: true,
-			Endpoint:           "http://cp.cloudflare.com/generate_204 (1 проба, 1.8с)",
-			WhatItChecks:       "Быстрый честный тест «работает ли локация прямо сейчас»: 1 запрос через туннель с коротким таймаутом 1.8с, без 3-кратного усреднения пинга.",
+			Endpoint:           "Cloudflare 204 -> Google 204 (1 проба, 2.0с)",
+			WhatItChecks:       "Быстрый честный тест работы локации прямо сейчас: 1 запрос через туннель с коротким таймаутом 2.0с и резервом на Google 204.",
 			Pros:               "В 2-3 раза быстрее полного пинга для списков из 50-150+ локаций; честно проверяет рабочий туннель и сразу помечает «Доступна» или «Не отвечает».",
-			Cons:               "Не усредняет 3 пробы и не считает точный jitter (только факт работы узла).",
+			Cons:               "Не усредняет несколько проб и не считает точный jitter (только факт работы узла).",
 		},
 		{
 			ID:           QuickModeProtoHandshake,
@@ -167,7 +181,7 @@ func PingModeCatalog() []PingModeInfo {
 			Honest:       true,
 			Endpoint:     "Прямое TLS SNI / VALTIS-Aegis рукопожатие",
 			WhatItChecks: "Проверяет TCP + TLS SNI или нативное рукопожатие VALTIS-Aegis до самого сервера без запроса к внешнему HTTP-сайту.",
-			Pros:         "Не зависит от доступности Cloudflare/Google и показывает чистую сетевую задержку до вашего VPS.",
+			Pros:         "Не зависит от доступности Cloudflare/Google и показывает чистую сетевую задержку до самого VPS.",
 			Cons:         "Не проверяет, есть ли на самом VPS выход в интернет и не забанен ли его выходной IP.",
 		},
 		{

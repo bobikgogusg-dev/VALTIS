@@ -160,7 +160,7 @@ func DefaultSettings() Settings {
 		ProbesPerLayer:  DefaultProbes,
 		RateLimitSec:    DefaultRateLimitS,
 		CacheTTLSec:     DefaultCacheTTLS,
-		QuickPingMode:   QuickModeCloudflare204,
+		QuickPingMode:   QuickModeSmartUniversal,
 		PingOrder:       PingOrderTopDown,
 		SpikeAction:     SpikeActionRecheck,
 		SpikeDeltaMs:    DefaultSpikeDeltaMs,

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -234,6 +233,7 @@ func (s *CoreService) StartQuickPingWithMode(modeRaw string, force bool, runToke
 			lockedIPs[p.ID] = true
 		}
 	}
+	subPingModes, subPingEndpoints, subPingLocked := s.collectSubPingOverridesLocked()
 	// Only reuse recent (<=30m) live baselines produced by the EXACT same QuickPingMode
 	// so switching modes (e.g. TCP 25ms -> CF Trace 140ms) never causes false ping spikes.
 	prevLatencies := make(map[string]int, len(profs))
@@ -293,7 +293,6 @@ func (s *CoreService) StartQuickPingWithMode(modeRaw string, force bool, runToke
 	}
 
 	go func() {
-		defer debug.FreeOSMemory()
 		startedAt := time.Now()
 		var doneMu sync.Mutex
 		done := 0
@@ -342,6 +341,8 @@ func (s *CoreService) StartQuickPingWithMode(modeRaw string, force bool, runToke
 			qrCopy := qr
 			if s.isProfileIPLocked(qr.LocationID) {
 				qrCopy.Target = ""
+				qrCopy.ExitIP = ""
+				qrCopy.CloudflareColo = ""
 			}
 			s.emitProbeEvent(probe.EventProbePartial, probe.ProbePartialEvent{
 				BatchID:     batchID,
@@ -389,6 +390,9 @@ func (s *CoreService) StartQuickPingWithMode(modeRaw string, force bool, runToke
 				Force:            force,
 				OwnVPNActive:     ownVPNActive,
 				LockedIPs:        lockedIPs,
+				SubPingModes:     subPingModes,
+				SubPingEndpoints: subPingEndpoints,
+				SubPingLocked:    subPingLocked,
 				PrevLatencies:    prevLatencies,
 				SpikeSettings:    pSettings,
 			}, handleResult)
@@ -758,6 +762,8 @@ func (s *CoreService) GetAllProbeResults() map[string]probe.ProbeResult {
 	for id, pr := range raw {
 		if s.isProfileIPLocked(id) {
 			pr.Target = ""
+			pr.ExitIP = ""
+			pr.CloudflareColo = ""
 		}
 		out[id] = pr
 	}

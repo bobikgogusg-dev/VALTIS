@@ -110,8 +110,9 @@ function buildProbeTooltip(
   if (result.latencyMs >= 0 && (result.quickStatus === QuickStatus.QuickStatusOK || result.quickStatus === QuickStatus.QuickStatusDegraded || result.protocolWorking)) {
     const epPart = result.endpointLabel ? ` · endpoint: ${result.endpointLabel}` : ''
     const coloPart = result.cloudflareColo ? ` · CF POP: ${result.cloudflareColo}` : ''
+    const exitPart = result.exitIp ? ` · Exit IP: ${result.exitIp}` : ''
     const obPart = result.outboundUsed ? ` · outbound: ${result.outboundUsed}` : ''
-    lines.push(`Метод: ${methodLabel}${epPart}${coloPart}${obPart} -> ${target}`)
+    lines.push(`Метод: ${methodLabel}${epPart}${coloPart}${exitPart}${obPart} -> ${target}`)
     if (result.availabilityOnly) {
       lines.push(`Режим «Только доступность»: узел работает (ответ за ${formatLatencyText(result)})`)
     } else if (result.rawProbes && result.rawProbes.length > 0) {

@@ -438,3 +438,13 @@
   transition-duration: 0.01ms !important;
   scroll-behavior: auto !important;
 }
+
+/* Server list density presets controlled by CustomizationTab */
+.vt-density-compact .vt-server-row {
+  padding-top: 0.3rem !important;
+  padding-bottom: 0.3rem !important;
+}
+.vt-density-spacious .vt-server-row {
+  padding-top: 0.72rem !important;
+  padding-bottom: 0.72rem !important;
+}

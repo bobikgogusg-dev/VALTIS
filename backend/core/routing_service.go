@@ -284,15 +284,7 @@ func (s *CoreService) resolveProfileRoutingAndChain(chosen Profile) (*routing.En
 	s.mu.RLock()
 	baseEng := s.routingEng
 	defChain := s.settings.DefaultChainEntryID
-	var subRP string
-	if chosen.SubID != "" {
-		for _, sub := range s.subscriptions {
-			if sub.ID == chosen.SubID {
-				subRP = strings.TrimSpace(sub.RoutingProfile)
-				break
-			}
-		}
-	}
+	subRP := s.effectiveRoutingForSubLocked(chosen.SubID)
 	entryID := strings.TrimSpace(chosen.ChainEntryID)
 	if entryID == "" {
 		entryID = strings.TrimSpace(defChain)

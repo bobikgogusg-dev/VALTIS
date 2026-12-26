@@ -271,14 +271,29 @@ func (e *Engine) EffectiveConfig(profileID string) TunnelConfig {
 // Prepare validates conflicts (provider policy, TUN adapter collisions, port availability) and constructs
 // exact sing-box inbound JSON maps for the resolved mode.
 func (e *Engine) Prepare(profileID string, killSwitchRequested bool) (TunnelConfig, []map[string]any, error) {
+	return e.PrepareWithModeOverride(profileID, "", false, killSwitchRequested)
+}
+
+// PrepareWithModeOverride behaves like Prepare, applying an optional per-subscription tunnel mode override
+// without mutating global tunnel_config.json on disk. When locked is true (owner LockTunnel), it wins over ProfileModes.
+func (e *Engine) PrepareWithModeOverride(profileID string, overrideMode TunnelMode, locked bool, killSwitchRequested bool) (TunnelConfig, []map[string]any, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	eff := cloneConfig(e.cfg)
+	if overrideMode != "" && IsValidMode(overrideMode) && !locked {
+		eff.Mode = overrideMode
+	}
 	if profileID != "" {
 		if pm, ok := e.cfg.ProfileModes[profileID]; ok && IsValidMode(pm) {
 			eff.Mode = pm
 		}
+	}
+	if locked {
+		if overrideMode == "" || !IsValidMode(overrideMode) {
+			return eff, nil, fmt.Errorf("заблокированный режим туннеля подписки задан некорректно (%q)", overrideMode)
+		}
+		eff.Mode = overrideMode
 	}
 	if err := eff.NormalizeAndValidate(); err != nil {
 		return eff, nil, err

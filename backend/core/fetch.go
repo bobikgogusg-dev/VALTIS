@@ -135,11 +135,13 @@ type Subscription struct {
 	UpdateIntervalHours int                     `json:"updateIntervalHours,omitempty"`
 	HideServerIP        bool                    `json:"hideServerIp,omitempty"`
 	HideServerIPReason  string                  `json:"hideServerIpReason,omitempty"`
-	TSPU                *SubscriptionTSPUConfig `json:"tspu,omitempty"`
-	TSPUUserTouched     bool                    `json:"tspuUserTouched,omitempty"`
-	OwnerTSPU           *SubscriptionTSPUConfig `json:"ownerTspu,omitempty"`
-	LockTSPU            bool                    `json:"lockTspu,omitempty"`
-	LockTSPUReason      string                  `json:"lockTspuReason,omitempty"`
+	TSPU                *SubscriptionTSPUConfig  `json:"tspu,omitempty"`
+	TSPUUserTouched     bool                     `json:"tspuUserTouched,omitempty"`
+	OwnerTSPU           *SubscriptionTSPUConfig  `json:"ownerTspu,omitempty"`
+	LockTSPU            bool                     `json:"lockTspu,omitempty"`
+	LockTSPUReason      string                   `json:"lockTspuReason,omitempty"`
+	Policy              *SubscriptionPolicy      `json:"policy,omitempty"`
+	OwnerPolicy         *SubscriptionOwnerPolicy `json:"ownerPolicy,omitempty"`
 }
 
 // FetchOptions controls HWID, User-Agent spoofing, and optional active-tunnel proxy routing
@@ -271,7 +273,7 @@ func FetchSubscriptionContext(ctx context.Context, subURL string, opts FetchOpti
 	}
 	uaList := []string{
 		"Happ/4.7.2/Windows",
-		"Valtis/1.3.5 (sing-box; v2rayN; HiddifyNext)",
+		"Valtis/1.4.0 (sing-box; v2rayN; HiddifyNext)",
 		"v2rayN/7.10",
 		"HiddifyNext/2.5.7 (Windows)",
 	}
@@ -698,6 +700,9 @@ func parseSubMetadata(h http.Header, rawBody string, sub *Subscription) {
 			sub.UpdateIntervalHours = hrs
 		}
 	}
+
+	// 1e. Per-Subscription Owner Policies & Locks (Ping, Routing, DNS, Tunnel, AutoRefresh)
+	parseOwnerPolicyMetadata(pickMeta, sub)
 
 	// 2. Standard Quick Links from headers + body comments
 	seen := map[string]bool{}

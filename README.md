@@ -2,7 +2,7 @@
 
 **English** | [Русский](README.ru.md) | [User Guide A-Z](docs/guide/README.md) | [For AI Agents (`llms.txt`)](llms.txt)
 
-Open-source cross-platform desktop VPN client (**Windows 10/11, Linux incl. Astra Linux / ALT Linux / RED OS, macOS + Headless CLI**) built on **Wails v3 + Go + React/TypeScript** with an embedded **sing-box 1.14** core (including native **AnyTLS**), bundled **Xray-core** sidecar (XHTTP + ML-KEM-768 + shared batch prober), native **Wintun TUN** Windows service / Linux `CAP_NET_ADMIN` TUN / macOS `networksetup` & `utun`, WFP Kill Switch, deterministic smart routing (`.srs` rule-sets, Multi-Hop, split tunneling, anti-spyware blocking), **8-mode honest Ping & Availability engine** + 2-probe spike auto-recheck, realistic Natural Earth 3D/2D route map, strict proxy-only & per-location traffic counters (+ up to 3 custom counters), background subscription refresh while VPN is connected, and the unified wave-adaptive **`VALTIS-Aegis`** protocol (`valtis-aegis://`).
+Open-source cross-platform desktop VPN client (**Windows 10/11, Linux incl. Astra Linux / ALT Linux / RED OS, macOS + Headless CLI**) built on **Wails v3 + Go + React/TypeScript** with an embedded **sing-box 1.14** core (including native **AnyTLS**), bundled **Xray-core** sidecar (XHTTP + ML-KEM-768 + shared batch prober), native **Wintun TUN** Windows service / Linux `CAP_NET_ADMIN` TUN / macOS `networksetup` & `utun`, WFP Kill Switch, deterministic smart routing (`.srs` rule-sets, Multi-Hop, split tunneling, anti-spyware blocking), **9-mode honest Ping 2.0 & Availability engine** (default **Smart Universal** Top #1 + owner custom ping endpoints + strict modes + Exit IP + 2-probe spike auto-recheck), **per-subscription isolated settings & admin locks** (adding a 2nd key never resets the 1st), **custom sounds & notifications** (5 presets + user `.wav`/`.mp3`/`.ogg` upload + DND + templates), **UI appearance customization** (accent colors, density, font scale, widget toggles), interactive **Beginner Tour & FAQ**, realistic Natural Earth 3D/2D route map, strict proxy-only & per-location traffic counters (+ up to 3 custom counters), background subscription refresh while VPN is connected, and the unified wave-adaptive **`VALTIS-Aegis`** protocol (`valtis-aegis://`).
 
 > **Platform scope:** Windows 10/11 (`x64`, `ARM64`, `x86` 32-bit via `.msi` in-place upgrade + portable `.zip`), Linux (`x64`, `ARM64` via `.deb` for Ubuntu/Debian/Mint/Astra Linux/ChromeOS Crostini, `.rpm` for Fedora/RHEL/RED OS/ALT Linux/openSUSE, `.AppImage`, `.tar.gz`), macOS 12+ (`Apple Silicon`, `Intel`, `Universal` via `.dmg`, `.pkg`), plus headless `valtis-cli` (13 targets: `linux-x64/arm64/386/armv7/riscv64`, `freebsd-x64/arm64`, `openbsd-x64`, `macos`, `windows`). **iOS, Windows 7/8.1, ReactOS, Haiku, NetBSD, and Solaris/illumos are explicitly unsupported.**
 
@@ -154,7 +154,7 @@ Official Windows installers (`VALTIS-*-x64.msi`, `arm64.msi`, `x86.msi`) are nat
 
 ```powershell
 # Always verify SHA-256 against SHA256SUMS.txt
-Get-FileHash .\VALTIS-1.3.5-x64.msi -Algorithm SHA256
+Get-FileHash .\VALTIS-1.4.0-x64.msi -Algorithm SHA256
 
 # For SignPath-signed releases, verify Authenticode status is Valid
 Get-AuthenticodeSignature .\ValtisNext.exe

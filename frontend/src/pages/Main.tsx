@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, ChevronRight, Globe2, RefreshCw, ShieldCheck } from 'lucide-react'
 import {
   CheckServicesAvailability,
@@ -28,12 +28,12 @@ import { ConnectButton } from '../components/ConnectButton'
 import { IconPickerModal } from '../components/IconPickerModal'
 import { LocationMetaModal } from '../components/LocationMetaModal'
 import { ProbeDetailsModal } from '../components/ProbeDetailsModal'
-import { RouteMapStage } from '../components/RouteMapStage'
 import { ServerIcon, stripFlagEmojis } from '../components/ServerIcon'
 import { ServerList } from '../components/ServerList'
 import { TactileButton } from '../components/ui/Controls'
 import { Tooltip } from '../components/ui/Tooltip'
 import { useI18n } from '../i18n'
+import { useAppearanceStore } from '../stores/useAppearanceStore'
 import { useConnectionStore } from '../stores/useConnectionStore'
 import { useServersStore } from '../stores/useServersStore'
 import { useSettingsStore } from '../stores/useSettingsStore'
@@ -41,12 +41,37 @@ import { pushToast } from '../stores/useToastStore'
 import { formatProtocolLabel, isAegisProfile } from '../utils/protocolLabel'
 import { playSoundEffect } from '../utils/sounds'
 
+const LazyRouteMapStage = lazy(() =>
+  import('../components/RouteMapStage').then((m) => ({ default: m.RouteMapStage })),
+)
+
 interface MainPageProps {
   onOpenAdvanced: (tab?: string, subId?: string) => void
 }
 
 export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
-  const { status, metrics, busy, error, connect, disconnect } = useConnectionStore()
+  // Granular selectors: 1.5s byte/speed metric ticks NEVER trigger MainPage/ServerList re-renders!
+  const status = useConnectionStore((s) => s.status)
+  const metricLatencyMs = useConnectionStore((s) => s.metrics?.latencyMs ?? 0)
+  const metricLastError = useConnectionStore((s) => s.metrics?.lastError ?? '')
+  const busy = useConnectionStore((s) => s.busy)
+  const error = useConnectionStore((s) => s.error)
+  const connect = useConnectionStore((s) => s.connect)
+  const disconnect = useConnectionStore((s) => s.disconnect)
+  const appearance = useAppearanceStore((s) => s.appearance)
+  const appearanceLoaded = useAppearanceStore((s) => s.loaded)
+  const [isMdViewport, setIsMdViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(min-width: 768px)').matches : true,
+  )
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const mq = window.matchMedia('(min-width: 768px)')
+    const onChange = () => setIsMdViewport(mq.matches)
+    onChange()
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [])
   const {
     profiles,
     subscriptions,
@@ -190,7 +215,7 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
   const isConnected = connState === 'CONNECTED'
   const isConnecting = connState === 'CONNECTING' || connState === 'RECONNECTING' || busy
   // Keep connection errors on the left panel; subscription/import errors render cleanly inside ServerList (zero duplicate red boxes)
-  const activeError = error || metrics?.lastError || ''
+  const activeError = error || metricLastError || ''
 
   const handleToggle = async () => {
     if (isConnected) {
@@ -233,8 +258,8 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
       ? activeProbe.subMs && activeProbe.latencyMs === 0
         ? '<1ms'
         : `${activeProbe.latencyMs}ms`
-      : metrics?.latencyMs && metrics.latencyMs > 0
-        ? `${metrics.latencyMs}ms`
+      : metricLatencyMs > 0
+        ? `${metricLatencyMs}ms`
         : ''
 
   const tunnelModeUpper = (tunnelStatus?.activeMode || status?.mode || 'mixed')
@@ -261,15 +286,25 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
     <div className="flex-1 grid grid-cols-1 grid-rows-[auto_minmax(0,1fr)] md:grid-rows-1 md:grid-cols-[276px_minmax(0,1fr)] lg:grid-cols-[312px_minmax(0,1fr)] xl:grid-cols-[348px_minmax(0,1fr)] min-h-0 overflow-hidden bg-[#090B0E] vt-page-enter">
       {/* Left 3D/2D Connection Control Stage (reflows cleanly above ServerList on <768px split-screen) */}
       <aside className="border-b md:border-b-0 md:border-r border-white/[0.08] flex flex-col justify-between min-h-0 max-h-[42vh] md:max-h-none overflow-y-auto bg-[#0B0E13] p-3 lg:p-4 gap-2.5 lg:gap-3">
-        {/* 1. Compact Bordered Collapsible 3D / 2D Self-Hosted Route Map */}
-        <div className="hidden md:block">
-          <RouteMapStage
-            countryCode={activeProfile?.country}
-            serverName={activeName}
-            latencyText={activeLatency}
-            state={connState}
-          />
-        </div>
+        {/* 1. Compact Bordered Collapsible 3D / 2D Self-Hosted Route Map (lazy-loaded ONLY when enabled & visible) */}
+        {appearanceLoaded && appearance.showRouteMap !== false && isMdViewport && (
+          <div>
+            <Suspense
+              fallback={
+                <div className="h-[132px] rounded-xl bg-[#11151B] border border-white/[0.08] flex items-center justify-center text-[11px] font-mono text-[#64748B]">
+                  Загрузка карты...
+                </div>
+              }
+            >
+              <LazyRouteMapStage
+                countryCode={activeProfile?.country}
+                serverName={activeName}
+                latencyText={activeLatency}
+                state={connState}
+              />
+            </Suspense>
+          </div>
+        )}
 
         {/* 2. Sculpted 3D Connect Actuator + Concise Active Node Pill */}
         <div className="shrink-0 flex flex-col items-center text-center py-0.5">
@@ -434,6 +469,7 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
       {/* Right Server Table Column */}
       <ServerList
         connected={isConnected}
+        showTrafficBar={appearance.showTrafficBar !== false}
         hideServerIps={userHideServerIPs}
         onToggleHideServerIps={async (nextHidden) => {
           try {

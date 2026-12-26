@@ -59,6 +59,7 @@ type SingBoxEngine struct {
 	remoteTUN    RemoteTUNRunner
 	remoteActive bool
 	reloading    bool
+	sessionGen   uint64
 	xraySidecar  *XraySidecar
 	onCrash      func(reason string)
 	lastCfg      RuntimeConfig
@@ -208,6 +209,7 @@ func (e *SingBoxEngine) Start(cfg RuntimeConfig) error {
 	if e.inst != nil || e.remoteActive {
 		e.stopLocked()
 	}
+	e.sessionGen++
 
 	if _, err := e.stateSvc.Transition(state.EventConnectRequested, ""); err != nil {
 		return err
@@ -427,6 +429,7 @@ func (e *SingBoxEngine) Stop() error {
 }
 
 func (e *SingBoxEngine) stopLocked() {
+	e.sessionGen++
 	if e.remoteActive && e.remoteTUN != nil {
 		_ = e.remoteTUN.StopTUN()
 		e.remoteActive = false
@@ -484,39 +487,57 @@ func (e *SingBoxEngine) Status() state.Status {
 // for both local sing-box instances and LocalSystem service TUN instances.
 func (e *SingBoxEngine) TrafficSnapshot() TrafficSnapshot {
 	e.mu.Lock()
-	defer e.mu.Unlock()
-
 	if e.metrics.State != state.StateConnected {
+		e.mu.Unlock()
 		return TrafficSnapshot{Connections: []ActiveConnection{}}
 	}
+	gen := e.sessionGen
+	useRemote := e.remoteActive && e.remoteTUN != nil
+	remoteClient := e.remoteTUN
+	trafficMgr := e.trafficMgr
+	fallbackSnap := TrafficSnapshot{
+		UpBps:           e.metrics.UpBps,
+		DownBps:         e.metrics.DownBps,
+		TotalUpBytes:    e.metrics.TotalUp,
+		TotalDownBytes:  e.metrics.TotalDown,
+		DirectUpBytes:   e.metrics.DirectUp,
+		DirectDownBytes: e.metrics.DirectDown,
+		ActiveCount:     e.metrics.ActiveConns,
+		Connections:     []ActiveConnection{},
+	}
+	e.mu.Unlock()
 
 	var totalUp, totalDown, directUp, directDown int64
 	var conns []ActiveConnection
-	if e.remoteActive && e.remoteTUN != nil {
-		snap, err := e.remoteTUN.TUNMetrics()
+	if useRemote {
+		// Perform LocalSystem named-pipe IPC strictly OUTSIDE e.mu.Lock() so UI/Stop never stall on IPC!
+		snap, err := remoteClient.TUNMetrics()
 		if err != nil {
-			// Preserve last valid sample on transient IPC error instead of zeroing cumulative totals!
-			return TrafficSnapshot{
-				UpBps:           e.metrics.UpBps,
-				DownBps:         e.metrics.DownBps,
-				TotalUpBytes:    e.metrics.TotalUp,
-				TotalDownBytes:  e.metrics.TotalDown,
-				DirectUpBytes:   e.metrics.DirectUp,
-				DirectDownBytes: e.metrics.DirectDown,
-				ActiveCount:     e.metrics.ActiveConns,
-				Connections:     []ActiveConnection{},
+			e.mu.Lock()
+			stillValid := e.metrics.State == state.StateConnected && e.sessionGen == gen
+			e.mu.Unlock()
+			if !stillValid {
+				return TrafficSnapshot{Connections: []ActiveConnection{}}
 			}
+			return fallbackSnap
 		}
 		totalUp = snap.TotalUpBytes
 		totalDown = snap.TotalDownBytes
 		directUp = snap.DirectUpBytes
 		directDown = snap.DirectDownBytes
 		conns = snap.Connections
-	} else if e.trafficMgr != nil {
-		totalUp, totalDown, directUp, directDown, conns = e.trafficMgr.Snapshot()
+	} else if trafficMgr != nil {
+		totalUp, totalDown, directUp, directDown, conns = trafficMgr.Snapshot()
 	}
 	if conns == nil {
 		conns = []ActiveConnection{}
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	// MEDIUM #17 fix: reject stale samples if a disconnect/reconnect occurred while sampling unlocked!
+	if e.metrics.State != state.StateConnected || e.sessionGen != gen {
+		return TrafficSnapshot{Connections: []ActiveConnection{}}
 	}
 
 	now := time.Now()

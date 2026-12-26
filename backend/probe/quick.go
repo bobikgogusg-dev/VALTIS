@@ -45,6 +45,7 @@ type QuickResult struct {
 	QuickMode        string      `json:"quickMode,omitempty"`        // Selected QuickPingMode ID
 	AvailabilityOnly bool        `json:"availabilityOnly,omitempty"` // True when run in fast Pass/Fail availability mode
 	CloudflareColo   string      `json:"cloudflareColo,omitempty"`   // Cloudflare edge POP (e.g. FRA, AMS, HEL) in trace mode
+	ExitIP           string      `json:"exitIp,omitempty"`           // Real exit IP parsed from trace mode (when available)
 	SpikeDetected    bool        `json:"spikeDetected,omitempty"`    // True if a ping spike was detected vs baseline or jitter
 	SpikeRechecked   bool        `json:"spikeRechecked,omitempty"`   // True if an automatic confirmation recheck ran
 	SpikeRecovered   bool        `json:"spikeRecovered,omitempty"`   // True if recheck smoothed a transient spike back to baseline

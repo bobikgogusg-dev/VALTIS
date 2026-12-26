@@ -1,6 +1,6 @@
 import React from 'react'
 import { AlertTriangle, Check, CheckCircle2, Info, X, XCircle } from 'lucide-react'
-import { useToastStore, type ToastKind } from '../stores/useToastStore'
+import { useToastStore, type ToastKind, type ToastPosition } from '../stores/useToastStore'
 
 function renderIcon(kind: ToastKind) {
   switch (kind) {
@@ -11,14 +11,28 @@ function renderIcon(kind: ToastKind) {
     case 'warn':
       return <AlertTriangle className="w-4 h-4 text-[#F59E0B] shrink-0 mt-0.5" strokeWidth={1.7} />
     case 'copy':
-      return <Check className="w-4 h-4 text-[#00FFFF] shrink-0 mt-0.5" strokeWidth={1.9} />
+      return <Check className="w-4 h-4 text-[var(--valtis-primary)] shrink-0 mt-0.5" strokeWidth={1.9} />
     default:
-      return <Info className="w-4 h-4 text-[#00FFFF] shrink-0 mt-0.5" strokeWidth={1.7} />
+      return <Info className="w-4 h-4 text-[var(--valtis-primary)] shrink-0 mt-0.5" strokeWidth={1.7} />
+  }
+}
+
+function positionClasses(pos: ToastPosition): string {
+  switch (pos) {
+    case 'top-right':
+      return 'top-14 right-4'
+    case 'top-left':
+      return 'top-14 left-4'
+    case 'bottom-left':
+      return 'bottom-8 left-4'
+    default:
+      return 'bottom-8 right-4'
   }
 }
 
 export const Toaster: React.FC = () => {
   const items = useToastStore((s) => s.items)
+  const position = useToastStore((s) => s.position)
   const dismiss = useToastStore((s) => s.dismiss)
 
   if (items.length === 0) return null
@@ -27,7 +41,7 @@ export const Toaster: React.FC = () => {
     <div
       aria-live="polite"
       aria-atomic="false"
-      className="fixed bottom-8 right-4 z-[85] flex flex-col gap-2 w-[348px] max-w-[calc(100vw-2rem)] pointer-events-none"
+      className={`fixed ${positionClasses(position)} z-[85] flex flex-col gap-2 w-[348px] max-w-[calc(100vw-2rem)] pointer-events-none`}
     >
       {items.map((item) => (
         <div
@@ -48,7 +62,7 @@ export const Toaster: React.FC = () => {
                     item.action?.onClick()
                     dismiss(item.id)
                   }}
-                  className="px-2 py-0.5 rounded bg-[#141414] hover:bg-[#262626] border border-[#262626] text-[#00FFFF] font-mono text-[11px] transition-colors"
+                  className="px-2 py-0.5 rounded bg-[#141414] hover:bg-[#262626] border border-[#262626] text-[var(--valtis-primary)] font-mono text-[11px] transition-colors"
                 >
                   {item.action.label}
                 </button>

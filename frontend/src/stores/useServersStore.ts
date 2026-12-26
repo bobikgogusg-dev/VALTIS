@@ -68,6 +68,7 @@ interface ProbePartialPayload {
     quickMode?: string
     availabilityOnly?: boolean
     cloudflareColo?: string
+    exitIp?: string
     spikeDetected?: boolean
     spikeRechecked?: boolean
     spikeRecovered?: boolean
@@ -241,193 +242,232 @@ export const useServersStore = create<ServersStore>((set, get) => ({
     let offComplete = () => {}
     let offCancelled = () => {}
 
+    // Micro-batch streaming quick ping partial events (85ms) so parallel probes don't clone probeResults 100x/sec
+    let pendingQuickBatch: ProbePartialPayload[] = []
+    let quickFlushTimer: number | null = null
+
+    const flushQuickBatch = () => {
+      if (quickFlushTimer !== null) {
+        window.clearTimeout(quickFlushTimer)
+        quickFlushTimer = null
+      }
+      if (pendingQuickBatch.length === 0) return
+      const batch = pendingQuickBatch
+      pendingQuickBatch = []
+      const curTok = get().activeRunToken
+      set((s) => {
+        const nextResults = { ...s.probeResults }
+        const nextRefreshing = { ...s.refreshingIds }
+        let lastDone = s.probeProgress?.done ?? 0
+        let lastTotal = s.probeProgress?.total ?? s.profiles.length
+        let lastName = s.probeProgress?.currentName ?? ''
+        let lastTunActive = Boolean(s.probeProgress?.tunActive)
+        let changed = false
+
+        for (const data of batch) {
+          if (!curTok || data.runToken !== curTok) continue
+          const qr = data.quickResult
+          if (!qr || qr.cacheSource === CacheSource.CacheSourceBench) continue
+          changed = true
+          const id = qr.locationId
+          const method = qr.method || LayerName.LayerTCP
+          const isAlive = qr.status === QuickStatus.QuickStatusOK || qr.status === QuickStatus.QuickStatusDegraded
+          const latencyVal = isAlive ? qr.latencyMs : -1
+          const prev = nextResults[id]
+          delete nextRefreshing[id]
+
+          let nextRes: ProbeResult
+          const isProtoURLTest = method === LayerName.LayerProtocol
+          const methodLabel =
+            (qr.methodLabel || '').trim() ||
+            (isProtoURLTest ? `URLTest via ${(qr.protocol || 'PROXY').toUpperCase()}` : String(method))
+          if (qr.status === QuickStatus.QuickStatusUnknown) {
+            nextRes = prev
+              ? { ...prev, quickStatus: QuickStatus.QuickStatusUnknown }
+              : ({
+                  locationId: id,
+                  name: qr.name || '',
+                  protocol: qr.protocol || '',
+                  target: qr.target || '',
+                  mode: ProbeMode.ModeQuick,
+                  quickStatus: QuickStatus.QuickStatusUnknown,
+                  layers: [],
+                  latencyMs: -1,
+                  latencyLayer: method,
+                  methodLabel,
+                  hostKind: qr.hostKind,
+                  cacheSource: qr.cacheSource || CacheSource.CacheSourceLive,
+                  locationAlive: false,
+                  protocolWorking: false,
+                  protocolTested: false,
+                  protocolDetail: '',
+                  health: '',
+                  healthReason: '',
+                  successRatePct: 0,
+                  consecutiveFails: 0,
+                  autoDisabled: false,
+                  fromCache: false,
+                  timestamp: qr.timestamp || '',
+                  timestampUnixMs: Date.now(),
+                } as ProbeResult)
+          } else if (
+            !isProtoURLTest &&
+            qr.quickMode !== 'tcp_only' &&
+            qr.quickMode !== 'protocol_handshake' &&
+            prev &&
+            prev.protocolTested
+          ) {
+            nextRes = {
+              ...prev,
+              target: qr.target || prev.target,
+              quickStatus: qr.status,
+              fromCache: Boolean(qr.fromCache),
+              hostKind: qr.hostKind || prev.hostKind,
+              suspicious: Boolean(qr.suspicious),
+              cloudflareColo: prev.cloudflareColo,
+              exitIp: '',
+              spikeDetected: Boolean(qr.spikeDetected),
+              spikeRechecked: Boolean(qr.spikeRechecked),
+              spikeRecovered: Boolean(qr.spikeRecovered),
+              spikePrevMs: qr.spikePrevMs || 0,
+              spikePeakMs: qr.spikePeakMs || 0,
+              spikeDeltaMs: qr.spikeDeltaMs || 0,
+              spikeReason: qr.spikeReason || '',
+              cacheSource: qr.cacheSource || CacheSource.CacheSourceLive,
+              timestampUnixMs: Date.now(),
+              latencyMs: isAlive && prev.latencyLayer === LayerName.LayerTCP ? latencyVal : prev.latencyMs,
+              subMs: isAlive && prev.latencyLayer === LayerName.LayerTCP ? Boolean(qr.subMs) : prev.subMs,
+              jitterMs: qr.jitterMs ?? prev.jitterMs,
+              rawProbes: qr.rawProbes || prev.rawProbes,
+            }
+          } else {
+            const tcpFallback = Boolean(qr.tcpFallbackOk)
+            const prevFails = prev?.consecutiveFails || 0
+            const nextFails = isAlive || tcpFallback ? 0 : prevFails + 1
+            const tcpLayer: LayerResult = {
+              layer: method,
+              success: isAlive,
+              latencyMs: latencyVal,
+              jitterMs: qr.jitterMs || 0,
+              lossPct: 0,
+              probes: qr.rawProbes || [],
+              errorCode: qr.errorCode || '',
+              skipped: false,
+              detail: isAlive
+                ? isProtoURLTest
+                  ? `${methodLabel}${qr.endpointLabel ? ` (${qr.endpointLabel})` : ''} OK`
+                  : `quick ${method} ok`
+                : tcpFallback
+                  ? 'TCP OK, URLTest timeout'
+                  : qr.errorCode || '',
+            }
+            const protoHealth = isProtoURLTest
+              ? isAlive
+                ? latencyVal >= 0 && latencyVal < 250
+                  ? Health.HealthGreen
+                  : Health.HealthYellow
+                : tcpFallback
+                  ? Health.HealthYellow
+                  : Health.HealthRed
+              : ('' as Health)
+            nextRes = {
+              locationId: id,
+              name: qr.name || '',
+              protocol: qr.protocol || '',
+              target: qr.target || '',
+              mode: ProbeMode.ModeQuick,
+              quickStatus: !isAlive && tcpFallback ? QuickStatus.QuickStatusDegraded : qr.status,
+              layers: [tcpLayer],
+              latencyMs: latencyVal,
+              subMs: Boolean(qr.subMs && isAlive),
+              jitterMs: qr.jitterMs || 0,
+              rawProbes: qr.rawProbes || [],
+              latencyLayer: method,
+              methodLabel,
+              endpointLabel: qr.endpointLabel || '',
+              quickMode: qr.quickMode || '',
+              availabilityOnly: Boolean(qr.availabilityOnly),
+              cloudflareColo: qr.cloudflareColo || '',
+              exitIp: qr.exitIp || '',
+              spikeDetected: Boolean(qr.spikeDetected),
+              spikeRechecked: Boolean(qr.spikeRechecked),
+              spikeRecovered: Boolean(qr.spikeRecovered),
+              spikePrevMs: qr.spikePrevMs || 0,
+              spikePeakMs: qr.spikePeakMs || 0,
+              spikeDeltaMs: qr.spikeDeltaMs || 0,
+              spikeReason: qr.spikeReason || '',
+              outboundUsed: qr.outboundUsed || '',
+              tunActive: Boolean(qr.tunActive),
+              tcpFallbackOk: tcpFallback,
+              slow: Boolean(qr.slow || (isAlive && latencyVal >= 1000)),
+              hostKind: qr.hostKind,
+              suspicious: Boolean(qr.suspicious),
+              cacheSource: qr.cacheSource || CacheSource.CacheSourceLive,
+              locationAlive: isAlive || tcpFallback,
+              protocolWorking: isProtoURLTest && isAlive,
+              protocolTested: isProtoURLTest,
+              protocolDetail: isProtoURLTest
+                ? isAlive
+                  ? `${methodLabel}${qr.endpointLabel ? ` (${qr.endpointLabel})` : ''} OK`
+                  : tcpFallback
+                    ? 'TCP OK, URLTest timeout'
+                    : qr.errorCode || 'proxy failed'
+                : '',
+              health: protoHealth,
+              healthReason: isProtoURLTest
+                ? isAlive
+                  ? 'proxy ok'
+                  : tcpFallback
+                    ? 'TCP OK, URLTest timeout'
+                    : qr.errorCode || 'proxy unreachable'
+                : '',
+              successRatePct: isProtoURLTest ? (isAlive ? 100 : 0) : 0,
+              consecutiveFails: isProtoURLTest ? nextFails : 0,
+              autoDisabled: isProtoURLTest && !isAlive && !tcpFallback && nextFails >= 3,
+              fromCache: Boolean(qr.fromCache),
+              timestamp: qr.timestamp || '',
+              timestampUnixMs: Date.now(),
+            } as ProbeResult
+          }
+
+          nextResults[id] = nextRes
+          lastTotal = data.total ?? lastTotal
+          lastDone = data.done ?? lastDone + 1
+          lastName = data.name || qr.name || lastName
+          if (qr.tunActive) lastTunActive = true
+        }
+
+        if (!changed) return s
+        return {
+          probeResults: nextResults,
+          refreshingIds: nextRefreshing,
+          probeProgress: {
+            running: s.busyPing && lastDone < lastTotal,
+            done: lastDone,
+            total: lastTotal,
+            currentName: lastName,
+            tunActive: lastTunActive,
+            tunAdapters: s.probeProgress?.tunAdapters,
+          },
+        }
+      })
+    }
+
     try {
       offPartial = Events.On('probe:partial', (ev) => {
         const data = unwrapEventData<ProbePartialPayload>(ev)
         if (!data) return
 
-        // 1. Streaming Quick Ping result (updates ONLY the single finished location!)
+        // 1. Streaming Quick Ping result (micro-batched every 85ms for smooth 60fps UI on 100+ nodes!)
         if (data.mode === ProbeMode.ModeQuick && data.quickResult) {
           const curTok = get().activeRunToken
-          if (curTok && data.runToken !== curTok) return
-          const qr = data.quickResult
-          // Never display bench-sourced results in live UI
-          if (qr.cacheSource === CacheSource.CacheSourceBench) return
-          const id = qr.locationId
-          const method = qr.method || LayerName.LayerTCP
-          const isAlive = qr.status === QuickStatus.QuickStatusOK || qr.status === QuickStatus.QuickStatusDegraded
-          const latencyVal = isAlive ? qr.latencyMs : -1
-          set((s) => {
-            const prev = s.probeResults[id]
-            const nextRefreshing = { ...s.refreshingIds }
-            delete nextRefreshing[id]
-
-            let nextRes: ProbeResult
-            const isProtoURLTest = method === LayerName.LayerProtocol
-            const methodLabel =
-              (qr.methodLabel || '').trim() ||
-              (isProtoURLTest ? `URLTest via ${(qr.protocol || 'PROXY').toUpperCase()}` : String(method))
-            if (qr.status === QuickStatus.QuickStatusUnknown) {
-              nextRes = prev
-                ? { ...prev, quickStatus: QuickStatus.QuickStatusUnknown }
-                : ({
-                    locationId: id,
-                    name: qr.name || '',
-                    protocol: qr.protocol || '',
-                    target: qr.target || '',
-                    mode: ProbeMode.ModeQuick,
-                    quickStatus: QuickStatus.QuickStatusUnknown,
-                    layers: [],
-                    latencyMs: -1,
-                    latencyLayer: method,
-                    methodLabel,
-                    hostKind: qr.hostKind,
-                    cacheSource: qr.cacheSource || CacheSource.CacheSourceLive,
-                    locationAlive: false,
-                    protocolWorking: false,
-                    protocolTested: false,
-                    protocolDetail: '',
-                    health: '',
-                    healthReason: '',
-                    successRatePct: 0,
-                    consecutiveFails: 0,
-                    autoDisabled: false,
-                    fromCache: false,
-                    timestamp: qr.timestamp || '',
-                    timestampUnixMs: Date.now(),
-                  } as ProbeResult)
-            } else if (
-              !isProtoURLTest &&
-              qr.quickMode !== 'tcp_only' &&
-              qr.quickMode !== 'protocol_handshake' &&
-              prev &&
-              prev.protocolTested
-            ) {
-              nextRes = {
-                ...prev,
-                target: qr.target || prev.target,
-                quickStatus: qr.status,
-                fromCache: Boolean(qr.fromCache),
-                hostKind: qr.hostKind || prev.hostKind,
-                suspicious: Boolean(qr.suspicious),
-                spikeDetected: Boolean(qr.spikeDetected),
-                spikeRechecked: Boolean(qr.spikeRechecked),
-                spikeRecovered: Boolean(qr.spikeRecovered),
-                spikePrevMs: qr.spikePrevMs || 0,
-                spikePeakMs: qr.spikePeakMs || 0,
-                spikeDeltaMs: qr.spikeDeltaMs || 0,
-                spikeReason: qr.spikeReason || '',
-                cacheSource: qr.cacheSource || CacheSource.CacheSourceLive,
-                timestampUnixMs: Date.now(),
-                latencyMs: isAlive && prev.latencyLayer === LayerName.LayerTCP ? latencyVal : prev.latencyMs,
-                subMs: isAlive && prev.latencyLayer === LayerName.LayerTCP ? Boolean(qr.subMs) : prev.subMs,
-                jitterMs: qr.jitterMs ?? prev.jitterMs,
-                rawProbes: qr.rawProbes || prev.rawProbes,
-              }
-            } else {
-              const tcpFallback = Boolean(qr.tcpFallbackOk)
-              const prevFails = prev?.consecutiveFails || 0
-              const nextFails = isAlive || tcpFallback ? 0 : prevFails + 1
-              const tcpLayer: LayerResult = {
-                layer: method,
-                success: isAlive,
-                latencyMs: latencyVal,
-                jitterMs: qr.jitterMs || 0,
-                lossPct: 0,
-                probes: qr.rawProbes || [],
-                errorCode: qr.errorCode || '',
-                skipped: false,
-                detail: isAlive
-                  ? isProtoURLTest
-                    ? `${methodLabel}${qr.endpointLabel ? ` (${qr.endpointLabel})` : ''} OK`
-                    : `quick ${method} ok`
-                  : tcpFallback
-                    ? 'TCP OK, URLTest timeout'
-                    : qr.errorCode || '',
-              }
-              const protoHealth = isProtoURLTest
-                ? isAlive
-                  ? latencyVal >= 0 && latencyVal < 250
-                    ? Health.HealthGreen
-                    : Health.HealthYellow
-                  : tcpFallback
-                    ? Health.HealthYellow
-                    : Health.HealthRed
-                : ('' as Health)
-              nextRes = {
-                locationId: id,
-                name: qr.name || '',
-                protocol: qr.protocol || '',
-                target: qr.target || '',
-                mode: ProbeMode.ModeQuick,
-                quickStatus: !isAlive && tcpFallback ? QuickStatus.QuickStatusDegraded : qr.status,
-                layers: [tcpLayer],
-                latencyMs: latencyVal,
-                subMs: Boolean(qr.subMs && isAlive),
-                jitterMs: qr.jitterMs || 0,
-                rawProbes: qr.rawProbes || [],
-                latencyLayer: method,
-                methodLabel,
-                endpointLabel: qr.endpointLabel || '',
-                quickMode: qr.quickMode || '',
-                availabilityOnly: Boolean(qr.availabilityOnly),
-                cloudflareColo: qr.cloudflareColo || '',
-                spikeDetected: Boolean(qr.spikeDetected),
-                spikeRechecked: Boolean(qr.spikeRechecked),
-                spikeRecovered: Boolean(qr.spikeRecovered),
-                spikePrevMs: qr.spikePrevMs || 0,
-                spikePeakMs: qr.spikePeakMs || 0,
-                spikeDeltaMs: qr.spikeDeltaMs || 0,
-                spikeReason: qr.spikeReason || '',
-                outboundUsed: qr.outboundUsed || '',
-                tunActive: Boolean(qr.tunActive),
-                tcpFallbackOk: tcpFallback,
-                slow: Boolean(qr.slow || (isAlive && latencyVal >= 1000)),
-                hostKind: qr.hostKind,
-                suspicious: Boolean(qr.suspicious),
-                cacheSource: qr.cacheSource || CacheSource.CacheSourceLive,
-                locationAlive: isAlive || tcpFallback,
-                protocolWorking: isProtoURLTest && isAlive,
-                protocolTested: isProtoURLTest,
-                protocolDetail: isProtoURLTest
-                  ? isAlive
-                    ? `${methodLabel}${qr.endpointLabel ? ` (${qr.endpointLabel})` : ''} OK`
-                    : tcpFallback
-                      ? 'TCP OK, URLTest timeout'
-                      : qr.errorCode || 'proxy failed'
-                  : '',
-                health: protoHealth,
-                healthReason: isProtoURLTest
-                  ? isAlive
-                    ? 'proxy ok'
-                    : tcpFallback
-                      ? 'TCP OK, URLTest timeout'
-                      : qr.errorCode || 'proxy unreachable'
-                  : '',
-                successRatePct: isProtoURLTest ? (isAlive ? 100 : 0) : 0,
-                consecutiveFails: isProtoURLTest ? nextFails : 0,
-                autoDisabled: isProtoURLTest && !isAlive && !tcpFallback && nextFails >= 3,
-                fromCache: Boolean(qr.fromCache),
-                timestamp: qr.timestamp || '',
-                timestampUnixMs: Date.now(),
-              } as ProbeResult
-            }
-
-            const total = data.total ?? s.probeProgress?.total ?? s.profiles.length
-            const done = data.done ?? (s.probeProgress ? s.probeProgress.done + 1 : 1)
-            return {
-              probeResults: { ...s.probeResults, [id]: nextRes },
-              refreshingIds: nextRefreshing,
-              probeProgress: {
-                running: s.busyPing && done < total,
-                done,
-                total,
-                currentName: data.name || qr.name || '',
-                tunActive: Boolean(qr.tunActive || s.probeProgress?.tunActive),
-                tunAdapters: s.probeProgress?.tunAdapters,
-              },
-            }
-          })
+          if (!curTok || data.runToken !== curTok) return
+          pendingQuickBatch.push(data)
+          if (pendingQuickBatch.length >= 12) {
+            flushQuickBatch()
+          } else if (quickFlushTimer === null) {
+            quickFlushTimer = window.setTimeout(flushQuickBatch, 85)
+          }
           return
         }
 
@@ -475,6 +515,7 @@ export const useServersStore = create<ServersStore>((set, get) => ({
         if (data.mode === ProbeMode.ModeQuick) {
           const curTok = get().activeRunToken
           if (curTok && data.runToken !== curTok) return
+          flushQuickBatch()
           set((s) => ({
             busyPing: false,
             refreshingIds: {},
@@ -527,6 +568,7 @@ export const useServersStore = create<ServersStore>((set, get) => ({
         if (data.mode === ProbeMode.ModeQuick) {
           const curTok = get().activeRunToken
           if (curTok && data.runToken !== curTok) return
+          flushQuickBatch()
           set((s) => ({
             busyPing: false,
             refreshingIds: {},
@@ -548,6 +590,11 @@ export const useServersStore = create<ServersStore>((set, get) => ({
     }
 
     return () => {
+      if (quickFlushTimer !== null) {
+        window.clearTimeout(quickFlushTimer)
+        quickFlushTimer = null
+      }
+      pendingQuickBatch = []
       offPartial()
       offComplete()
       offCancelled()

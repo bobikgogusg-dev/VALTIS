@@ -52,9 +52,9 @@ func TestV120PingModeCatalogOrderAndPersistence(t *testing.T) {
 		t.Fatalf("expected 4 ping orders starting with top_down, got %+v", orders)
 	}
 
-	// Default settings: Cloudflare 204 + Top-Down
+	// Default settings: Smart Universal + Top-Down
 	def := svc.GetProbeSettings()
-	if def.QuickPingMode != probe.QuickModeCloudflare204 || def.PingOrder != probe.PingOrderTopDown {
+	if def.QuickPingMode != probe.QuickModeSmartUniversal || def.PingOrder != probe.PingOrderTopDown {
 		t.Fatalf("unexpected defaults: mode=%s order=%s", def.QuickPingMode, def.PingOrder)
 	}
 
@@ -158,20 +158,20 @@ func TestV120ProbeURLSSRFHardeningAndStrictStatuses(t *testing.T) {
 	}
 
 	// Captive-portal 302 redirect MUST be rejected strictly
-	if _, _, rerr := runSingleHTTPProbe(context.Background(), dialFn, srv.URL+"/redirect", 2*time.Second, expect200Or204); rerr == nil {
+	if _, _, _, rerr := runSingleHTTPProbe(context.Background(), dialFn, srv.URL+"/redirect", 2*time.Second, expect200Or204); rerr == nil {
 		t.Fatal("runSingleHTTPProbe must reject HTTP 302 redirects")
 	}
 
 	// Strict 204 mode MUST reject HTTP 200 captive portal pages
-	if _, _, cerr := runSingleHTTPProbe(context.Background(), dialFn, srv.URL+"/captive200", 2*time.Second, expectStrict204); cerr == nil {
+	if _, _, _, cerr := runSingleHTTPProbe(context.Background(), dialFn, srv.URL+"/captive200", 2*time.Second, expectStrict204); cerr == nil {
 		t.Fatal("expectStrict204 must reject HTTP 200 captive portal HTML")
 	}
 
 	// Trace mode requires valid colo= payload
-	if _, _, berr := runSingleHTTPProbe(context.Background(), dialFn, srv.URL+"/captive200", 2*time.Second, expectTrace200); berr == nil {
+	if _, _, _, berr := runSingleHTTPProbe(context.Background(), dialFn, srv.URL+"/captive200", 2*time.Second, expectTrace200); berr == nil {
 		t.Fatal("expectTrace200 must reject HTML lacking colo=")
 	}
-	if ms, colo, terr := runSingleHTTPProbe(context.Background(), dialFn, srv.URL+"/trace", 2*time.Second, expectTrace200); terr != nil || ms <= 0 || colo != "AMS" {
+	if ms, colo, _, terr := runSingleHTTPProbe(context.Background(), dialFn, srv.URL+"/trace", 2*time.Second, expectTrace200); terr != nil || ms <= 0 || colo != "AMS" {
 		t.Fatalf("expectTrace200 failed on valid trace: ms=%d colo=%q err=%v", ms, colo, terr)
 	}
 }

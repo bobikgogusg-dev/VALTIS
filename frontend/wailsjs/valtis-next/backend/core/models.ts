@@ -253,6 +253,82 @@ export class AegisKeyPairBundle {
 }
 
 /**
+ * AppearanceSettings stores user UI customization preferences persisted in DPAPI storage.
+ * These settings are global to the desktop client (never tied to a single subscription).
+ */
+export class AppearanceSettings {
+    /**
+     * "#00FFFF" default or custom #RRGGBB
+     */
+    "accentColor": string;
+
+    /**
+     * "compact" | "normal" | "spacious"
+     */
+    "listDensity": string;
+
+    /**
+     * 90 | 100 | 110
+     */
+    "fontScale": number;
+
+    /**
+     * Show 3D/2D Route Map card on Main
+     */
+    "showRouteMap": boolean;
+
+    /**
+     * Show top traffic bar on Main
+     */
+    "showTrafficBar": boolean;
+
+    /**
+     * Show bottom status bar
+     */
+    "showStatusBar": boolean;
+
+    /**
+     * Tracks completion of "Я новичок" tour
+     */
+    "beginnerTourCompleted": boolean;
+
+    /** Creates a new AppearanceSettings instance. */
+    constructor($$source: Partial<AppearanceSettings> = {}) {
+        if (!("accentColor" in $$source)) {
+            this["accentColor"] = "";
+        }
+        if (!("listDensity" in $$source)) {
+            this["listDensity"] = "";
+        }
+        if (!("fontScale" in $$source)) {
+            this["fontScale"] = 0;
+        }
+        if (!("showRouteMap" in $$source)) {
+            this["showRouteMap"] = false;
+        }
+        if (!("showTrafficBar" in $$source)) {
+            this["showTrafficBar"] = false;
+        }
+        if (!("showStatusBar" in $$source)) {
+            this["showStatusBar"] = false;
+        }
+        if (!("beginnerTourCompleted" in $$source)) {
+            this["beginnerTourCompleted"] = false;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new AppearanceSettings instance from a string or object.
+     */
+    static createFrom($$source: any = {}): AppearanceSettings {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new AppearanceSettings($$parsedSource as Partial<AppearanceSettings>);
+    }
+}
+
+/**
  * BackgroundRefreshStatus describes the live background subscription auto-refresh loop state.
  */
 export class BackgroundRefreshStatus {
@@ -476,6 +552,7 @@ export class ClientSettings {
     "manualCollapsed"?: boolean;
     "defaultChainEntryId"?: string;
     "serviceToggles"?: routing$0.ServiceRoutingToggles | null;
+    "appearance"?: AppearanceSettings | null;
 
     /** Creates a new ClientSettings instance. */
     constructor($$source: Partial<ClientSettings> = {}) {
@@ -522,12 +599,16 @@ export class ClientSettings {
     static createFrom($$source: any = {}): ClientSettings {
         const $$createField19_0 = $$createType2;
         const $$createField24_0 = $$createType4;
+        const $$createField25_0 = $$createType6;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("splitProcesses" in $$parsedSource) {
             $$parsedSource["splitProcesses"] = $$createField19_0($$parsedSource["splitProcesses"]);
         }
         if ("serviceToggles" in $$parsedSource) {
             $$parsedSource["serviceToggles"] = $$createField24_0($$parsedSource["serviceToggles"]);
+        }
+        if ("appearance" in $$parsedSource) {
+            $$parsedSource["appearance"] = $$createField25_0($$parsedSource["appearance"]);
         }
         return new ClientSettings($$parsedSource as Partial<ClientSettings>);
     }
@@ -615,6 +696,62 @@ export class DiagStepResult {
     static createFrom($$source: any = {}): DiagStepResult {
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         return new DiagStepResult($$parsedSource as Partial<DiagStepResult>);
+    }
+}
+
+/**
+ * EffectiveSubscriptionPolicy is the resolved runtime configuration for one subscription (or global scope).
+ */
+export class EffectiveSubscriptionPolicy {
+    "pingMode": string;
+    "customPingUrl": string;
+    "routingProfile": string;
+    "dnsMode": string;
+    "customDns": string;
+    "tunnelMode": string;
+    "hideServerIp": boolean;
+    "autoUpdateEnabled": boolean;
+    "updateIntervalHours": number;
+
+    /** Creates a new EffectiveSubscriptionPolicy instance. */
+    constructor($$source: Partial<EffectiveSubscriptionPolicy> = {}) {
+        if (!("pingMode" in $$source)) {
+            this["pingMode"] = "";
+        }
+        if (!("customPingUrl" in $$source)) {
+            this["customPingUrl"] = "";
+        }
+        if (!("routingProfile" in $$source)) {
+            this["routingProfile"] = "";
+        }
+        if (!("dnsMode" in $$source)) {
+            this["dnsMode"] = "";
+        }
+        if (!("customDns" in $$source)) {
+            this["customDns"] = "";
+        }
+        if (!("tunnelMode" in $$source)) {
+            this["tunnelMode"] = "";
+        }
+        if (!("hideServerIp" in $$source)) {
+            this["hideServerIp"] = false;
+        }
+        if (!("autoUpdateEnabled" in $$source)) {
+            this["autoUpdateEnabled"] = false;
+        }
+        if (!("updateIntervalHours" in $$source)) {
+            this["updateIntervalHours"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new EffectiveSubscriptionPolicy instance from a string or object.
+     */
+    static createFrom($$source: any = {}): EffectiveSubscriptionPolicy {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new EffectiveSubscriptionPolicy($$parsedSource as Partial<EffectiveSubscriptionPolicy>);
     }
 }
 
@@ -708,9 +845,9 @@ export class KeyAndLocationSummary {
      * Creates a new KeyAndLocationSummary instance from a string or object.
      */
     static createFrom($$source: any = {}): KeyAndLocationSummary {
-        const $$createField0_0 = $$createType6;
-        const $$createField6_0 = $$createType8;
-        const $$createField7_0 = $$createType10;
+        const $$createField0_0 = $$createType8;
+        const $$createField6_0 = $$createType10;
+        const $$createField7_0 = $$createType12;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("keys" in $$parsedSource) {
             $$parsedSource["keys"] = $$createField0_0($$parsedSource["keys"]);
@@ -951,10 +1088,10 @@ export class LocationCustomizationSnapshot {
      * Creates a new LocationCustomizationSnapshot instance from a string or object.
      */
     static createFrom($$source: any = {}): LocationCustomizationSnapshot {
-        const $$createField0_0 = $$createType12;
+        const $$createField0_0 = $$createType14;
         const $$createField1_0 = $$createType2;
         const $$createField2_0 = $$createType2;
-        const $$createField3_0 = $$createType10;
+        const $$createField3_0 = $$createType12;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("overrides" in $$parsedSource) {
             $$parsedSource["overrides"] = $$createField0_0($$parsedSource["overrides"]);
@@ -1216,7 +1353,8 @@ export class Metrics {
 }
 
 /**
- * NotificationSettings controls in-app toasts, Windows native notifications, tray alerts, and audio chimes.
+ * NotificationSettings controls in-app toasts, Windows native notifications, tray alerts,
+ * custom templates, DND mode, sound presets, volume, and per-event custom audio files.
  */
 export class NotificationSettings {
     "toastInApp": boolean;
@@ -1228,6 +1366,37 @@ export class NotificationSettings {
     "notifyErrors": boolean;
     "notifySubscription": boolean;
     "notifyDegradation": boolean;
+
+    /**
+     * "minimal" | "soft" | "tech" | "classic" | "silent"
+     */
+    "soundPreset"?: string;
+
+    /**
+     * 0..100 (default 75)
+     */
+    "soundVolume"?: number;
+
+    /**
+     * event -> stored filename in <storageDir>/sounds/
+     */
+    "customSounds"?: { [_ in string]?: string };
+
+    /**
+     * "bottom-right" | "top-right" | "bottom-left" | "top-left"
+     */
+    "toastPosition"?: string;
+
+    /**
+     * 2..10 (default 4)
+     */
+    "toastDurationSec"?: number;
+    "doNotDisturb"?: boolean;
+
+    /**
+     * event -> optional custom title/text template
+     */
+    "customTemplates"?: { [_ in string]?: string };
 
     /** Creates a new NotificationSettings instance. */
     constructor($$source: Partial<NotificationSettings> = {}) {
@@ -1266,7 +1435,15 @@ export class NotificationSettings {
      * Creates a new NotificationSettings instance from a string or object.
      */
     static createFrom($$source: any = {}): NotificationSettings {
+        const $$createField11_0 = $$createType15;
+        const $$createField15_0 = $$createType15;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("customSounds" in $$parsedSource) {
+            $$parsedSource["customSounds"] = $$createField11_0($$parsedSource["customSounds"]);
+        }
+        if ("customTemplates" in $$parsedSource) {
+            $$parsedSource["customTemplates"] = $$createField15_0($$parsedSource["customTemplates"]);
+        }
         return new NotificationSettings($$parsedSource as Partial<NotificationSettings>);
     }
 }
@@ -1302,8 +1479,8 @@ export class PacketTuningSnapshot {
      * Creates a new PacketTuningSnapshot instance from a string or object.
      */
     static createFrom($$source: any = {}): PacketTuningSnapshot {
-        const $$createField0_0 = $$createType13;
-        const $$createField1_0 = $$createType14;
+        const $$createField0_0 = $$createType16;
+        const $$createField1_0 = $$createType17;
         const $$createField2_0 = $$createType2;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("tuning" in $$parsedSource) {
@@ -1418,8 +1595,8 @@ export class Profile {
      * Creates a new Profile instance from a string or object.
      */
     static createFrom($$source: any = {}): Profile {
-        const $$createField8_0 = $$createType16;
-        const $$createField12_0 = $$createType17;
+        const $$createField8_0 = $$createType19;
+        const $$createField12_0 = $$createType20;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("style" in $$parsedSource) {
             $$parsedSource["style"] = $$createField8_0($$parsedSource["style"]);
@@ -1543,8 +1720,8 @@ export class RoutingSnapshot {
      * Creates a new RoutingSnapshot instance from a string or object.
      */
     static createFrom($$source: any = {}): RoutingSnapshot {
-        const $$createField2_0 = $$createType19;
-        const $$createField3_0 = $$createType21;
+        const $$createField2_0 = $$createType22;
+        const $$createField3_0 = $$createType24;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("profiles" in $$parsedSource) {
             $$parsedSource["profiles"] = $$createField2_0($$parsedSource["profiles"]);
@@ -1611,7 +1788,7 @@ export class SRSSyncSnapshot {
      * Creates a new SRSSyncSnapshot instance from a string or object.
      */
     static createFrom($$source: any = {}): SRSSyncSnapshot {
-        const $$createField1_0 = $$createType23;
+        const $$createField1_0 = $$createType26;
         const $$createField2_0 = $$createType3;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("entries" in $$parsedSource) {
@@ -1671,7 +1848,7 @@ export class ServiceCheckReport {
      * Creates a new ServiceCheckReport instance from a string or object.
      */
     static createFrom($$source: any = {}): ServiceCheckReport {
-        const $$createField7_0 = $$createType25;
+        const $$createField7_0 = $$createType28;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("services" in $$parsedSource) {
             $$parsedSource["services"] = $$createField7_0($$parsedSource["services"]);
@@ -1901,6 +2078,8 @@ export class Subscription {
     "ownerTspu"?: SubscriptionTSPUConfig | null;
     "lockTspu"?: boolean;
     "lockTspuReason"?: string;
+    "policy"?: SubscriptionPolicy | null;
+    "ownerPolicy"?: SubscriptionOwnerPolicy | null;
 
     /** Creates a new Subscription instance. */
     constructor($$source: Partial<Subscription> = {}) {
@@ -1939,12 +2118,14 @@ export class Subscription {
      * Creates a new Subscription instance from a string or object.
      */
     static createFrom($$source: any = {}): Subscription {
-        const $$createField7_0 = $$createType27;
-        const $$createField8_0 = $$createType29;
+        const $$createField7_0 = $$createType30;
+        const $$createField8_0 = $$createType32;
         const $$createField18_0 = $$createType2;
         const $$createField19_0 = $$createType2;
-        const $$createField28_0 = $$createType31;
-        const $$createField30_0 = $$createType31;
+        const $$createField28_0 = $$createType34;
+        const $$createField30_0 = $$createType34;
+        const $$createField33_0 = $$createType36;
+        const $$createField34_0 = $$createType38;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("quickLinks" in $$parsedSource) {
             $$parsedSource["quickLinks"] = $$createField7_0($$parsedSource["quickLinks"]);
@@ -1964,7 +2145,348 @@ export class Subscription {
         if ("ownerTspu" in $$parsedSource) {
             $$parsedSource["ownerTspu"] = $$createField30_0($$parsedSource["ownerTspu"]);
         }
+        if ("policy" in $$parsedSource) {
+            $$parsedSource["policy"] = $$createField33_0($$parsedSource["policy"]);
+        }
+        if ("ownerPolicy" in $$parsedSource) {
+            $$parsedSource["ownerPolicy"] = $$createField34_0($$parsedSource["ownerPolicy"]);
+        }
         return new Subscription($$parsedSource as Partial<Subscription>);
+    }
+}
+
+/**
+ * SubscriptionOwnerPolicy stores authoritative directives and section locks supplied by the subscription owner
+ * via HTTP headers or `#directive:` comments in the subscription body.
+ */
+export class SubscriptionOwnerPolicy {
+    /**
+     * Ping owner directives & lock
+     */
+    "pingMode"?: string;
+    "pingEndpoint"?: string;
+    "lockPing"?: boolean;
+    "lockPingReason"?: string;
+
+    /**
+     * Routing owner directives & lock
+     */
+    "routingProfile"?: string;
+    "lockRouting"?: boolean;
+    "lockRoutingReason"?: string;
+
+    /**
+     * DNS owner directives & lock
+     */
+    "dnsMode"?: string;
+    "customDns"?: string;
+    "lockDns"?: boolean;
+    "lockDnsReason"?: string;
+
+    /**
+     * Tunnel owner directives & lock
+     */
+    "tunnelMode"?: string;
+    "lockTunnel"?: boolean;
+    "lockTunnelReason"?: string;
+
+    /**
+     * Auto-refresh owner directives & lock
+     */
+    "autoUpdateEnabled"?: boolean | null;
+    "updateIntervalHours"?: number;
+    "lockAutoRefresh"?: boolean;
+    "lockAutoRefreshReason"?: string;
+
+    /** Creates a new SubscriptionOwnerPolicy instance. */
+    constructor($$source: Partial<SubscriptionOwnerPolicy> = {}) {
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new SubscriptionOwnerPolicy instance from a string or object.
+     */
+    static createFrom($$source: any = {}): SubscriptionOwnerPolicy {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new SubscriptionOwnerPolicy($$parsedSource as Partial<SubscriptionOwnerPolicy>);
+    }
+}
+
+/**
+ * SubscriptionPolicy holds isolated per-subscription user overrides.
+ * Adding or modifying one subscription NEVER resets or alters another subscription's policy.
+ * Precedence per section: Owner Lock > User Override (*UserTouched) > Owner Default > Global App Setting.
+ */
+export class SubscriptionPolicy {
+    /**
+     * Ping overrides
+     * "" = inherit global; otherwise QuickPingMode
+     */
+    "pingMode"?: string;
+
+    /**
+     * "" = inherit global
+     */
+    "customPingUrl"?: string;
+    "pingUserTouched"?: boolean;
+
+    /**
+     * Routing override
+     * "" = inherit global; global|direct|ru_direct|smart|custom
+     */
+    "routingProfile"?: string;
+    "routingUserTouched"?: boolean;
+
+    /**
+     * DNS overrides
+     * "" = inherit global; doh|dot|auto|custom|system|fakeip
+     */
+    "dnsMode"?: string;
+
+    /**
+     * custom DoH/DoT/IP endpoint
+     */
+    "customDns"?: string;
+    "dnsUserTouched"?: boolean;
+
+    /**
+     * Tunnel override
+     * "" = inherit global; system_proxy|tun|socks5|http|mixed
+     */
+    "tunnelMode"?: string;
+    "tunnelUserTouched"?: boolean;
+
+    /**
+     * Hide Server IP user override (only effective when owner did not lock HideServerIP)
+     */
+    "userHideServerIp"?: boolean | null;
+
+    /**
+     * Auto-refresh overrides
+     * nil = inherit global
+     */
+    "autoUpdateEnabled"?: boolean | null;
+    "updateIntervalHours"?: number;
+    "autoUserTouched"?: boolean;
+
+    /** Creates a new SubscriptionPolicy instance. */
+    constructor($$source: Partial<SubscriptionPolicy> = {}) {
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new SubscriptionPolicy instance from a string or object.
+     */
+    static createFrom($$source: any = {}): SubscriptionPolicy {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new SubscriptionPolicy($$parsedSource as Partial<SubscriptionPolicy>);
+    }
+}
+
+/**
+ * SubscriptionPolicyEntry represents one subscription inside the Settings scope selector.
+ */
+export class SubscriptionPolicyEntry {
+    "subId": string;
+    "subName": string;
+    "profileCount": number;
+    "pinned": boolean;
+    "hasUserOverrides": boolean;
+    "lockCount": number;
+    "locks": SubscriptionPolicyLocks;
+    "userPolicy": SubscriptionPolicy;
+    "ownerPolicy": SubscriptionOwnerPolicy;
+    "effective": EffectiveSubscriptionPolicy;
+
+    /** Creates a new SubscriptionPolicyEntry instance. */
+    constructor($$source: Partial<SubscriptionPolicyEntry> = {}) {
+        if (!("subId" in $$source)) {
+            this["subId"] = "";
+        }
+        if (!("subName" in $$source)) {
+            this["subName"] = "";
+        }
+        if (!("profileCount" in $$source)) {
+            this["profileCount"] = 0;
+        }
+        if (!("pinned" in $$source)) {
+            this["pinned"] = false;
+        }
+        if (!("hasUserOverrides" in $$source)) {
+            this["hasUserOverrides"] = false;
+        }
+        if (!("lockCount" in $$source)) {
+            this["lockCount"] = 0;
+        }
+        if (!("locks" in $$source)) {
+            this["locks"] = (new SubscriptionPolicyLocks());
+        }
+        if (!("userPolicy" in $$source)) {
+            this["userPolicy"] = (new SubscriptionPolicy());
+        }
+        if (!("ownerPolicy" in $$source)) {
+            this["ownerPolicy"] = (new SubscriptionOwnerPolicy());
+        }
+        if (!("effective" in $$source)) {
+            this["effective"] = (new EffectiveSubscriptionPolicy());
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new SubscriptionPolicyEntry instance from a string or object.
+     */
+    static createFrom($$source: any = {}): SubscriptionPolicyEntry {
+        const $$createField6_0 = $$createType39;
+        const $$createField7_0 = $$createType35;
+        const $$createField8_0 = $$createType37;
+        const $$createField9_0 = $$createType40;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("locks" in $$parsedSource) {
+            $$parsedSource["locks"] = $$createField6_0($$parsedSource["locks"]);
+        }
+        if ("userPolicy" in $$parsedSource) {
+            $$parsedSource["userPolicy"] = $$createField7_0($$parsedSource["userPolicy"]);
+        }
+        if ("ownerPolicy" in $$parsedSource) {
+            $$parsedSource["ownerPolicy"] = $$createField8_0($$parsedSource["ownerPolicy"]);
+        }
+        if ("effective" in $$parsedSource) {
+            $$parsedSource["effective"] = $$createField9_0($$parsedSource["effective"]);
+        }
+        return new SubscriptionPolicyEntry($$parsedSource as Partial<SubscriptionPolicyEntry>);
+    }
+}
+
+/**
+ * SubscriptionPolicyLocks summarizes all admin lock flags for one subscription.
+ */
+export class SubscriptionPolicyLocks {
+    "ping": boolean;
+    "pingReason"?: string;
+    "routing": boolean;
+    "routingReason"?: string;
+    "dns": boolean;
+    "dnsReason"?: string;
+    "tunnel": boolean;
+    "tunnelReason"?: string;
+    "autoRefresh": boolean;
+    "autoRefreshReason"?: string;
+    "tspu": boolean;
+    "tspuReason"?: string;
+    "hideServerIp": boolean;
+    "hideServerIpReason"?: string;
+
+    /** Creates a new SubscriptionPolicyLocks instance. */
+    constructor($$source: Partial<SubscriptionPolicyLocks> = {}) {
+        if (!("ping" in $$source)) {
+            this["ping"] = false;
+        }
+        if (!("routing" in $$source)) {
+            this["routing"] = false;
+        }
+        if (!("dns" in $$source)) {
+            this["dns"] = false;
+        }
+        if (!("tunnel" in $$source)) {
+            this["tunnel"] = false;
+        }
+        if (!("autoRefresh" in $$source)) {
+            this["autoRefresh"] = false;
+        }
+        if (!("tspu" in $$source)) {
+            this["tspu"] = false;
+        }
+        if (!("hideServerIp" in $$source)) {
+            this["hideServerIp"] = false;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new SubscriptionPolicyLocks instance from a string or object.
+     */
+    static createFrom($$source: any = {}): SubscriptionPolicyLocks {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new SubscriptionPolicyLocks($$parsedSource as Partial<SubscriptionPolicyLocks>);
+    }
+}
+
+/**
+ * SubscriptionPolicyPatch carries explicit per-section updates from the UI.
+ */
+export class SubscriptionPolicyPatch {
+    "pingMode"?: string | null;
+    "customPingUrl"?: string | null;
+    "routingProfile"?: string | null;
+    "dnsMode"?: string | null;
+    "customDns"?: string | null;
+    "tunnelMode"?: string | null;
+    "userHideServerIp"?: boolean | null;
+    "clearUserHideIp"?: boolean;
+    "autoUpdateEnabled"?: boolean | null;
+    "clearAutoUpdate"?: boolean;
+    "updateIntervalHours"?: number | null;
+
+    /** Creates a new SubscriptionPolicyPatch instance. */
+    constructor($$source: Partial<SubscriptionPolicyPatch> = {}) {
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new SubscriptionPolicyPatch instance from a string or object.
+     */
+    static createFrom($$source: any = {}): SubscriptionPolicyPatch {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new SubscriptionPolicyPatch($$parsedSource as Partial<SubscriptionPolicyPatch>);
+    }
+}
+
+/**
+ * SubscriptionPolicyView is the authoritative Wails snapshot for the sticky Settings Subscription Scope Bar.
+ */
+export class SubscriptionPolicyView {
+    /**
+     * "" = Global settings
+     */
+    "selectedSubId": string;
+    "global": EffectiveSubscriptionPolicy;
+    "subscriptions": SubscriptionPolicyEntry[];
+
+    /** Creates a new SubscriptionPolicyView instance. */
+    constructor($$source: Partial<SubscriptionPolicyView> = {}) {
+        if (!("selectedSubId" in $$source)) {
+            this["selectedSubId"] = "";
+        }
+        if (!("global" in $$source)) {
+            this["global"] = (new EffectiveSubscriptionPolicy());
+        }
+        if (!("subscriptions" in $$source)) {
+            this["subscriptions"] = [];
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new SubscriptionPolicyView instance from a string or object.
+     */
+    static createFrom($$source: any = {}): SubscriptionPolicyView {
+        const $$createField1_0 = $$createType40;
+        const $$createField2_0 = $$createType42;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("global" in $$parsedSource) {
+            $$parsedSource["global"] = $$createField1_0($$parsedSource["global"]);
+        }
+        if ("subscriptions" in $$parsedSource) {
+            $$parsedSource["subscriptions"] = $$createField2_0($$parsedSource["subscriptions"]);
+        }
+        return new SubscriptionPolicyView($$parsedSource as Partial<SubscriptionPolicyView>);
     }
 }
 
@@ -2156,7 +2678,7 @@ export class SubscriptionTSPUEntry {
      */
     static createFrom($$source: any = {}): SubscriptionTSPUEntry {
         const $$createField4_0 = $$createType2;
-        const $$createField8_0 = $$createType30;
+        const $$createField8_0 = $$createType33;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("tags" in $$parsedSource) {
             $$parsedSource["tags"] = $$createField4_0($$parsedSource["tags"]);
@@ -2223,9 +2745,9 @@ export class TSPUGovernanceView {
      * Creates a new TSPUGovernanceView instance from a string or object.
      */
     static createFrom($$source: any = {}): TSPUGovernanceView {
-        const $$createField5_0 = $$createType30;
-        const $$createField6_0 = $$createType30;
-        const $$createField7_0 = $$createType33;
+        const $$createField5_0 = $$createType33;
+        const $$createField6_0 = $$createType33;
+        const $$createField7_0 = $$createType44;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("effectiveTspu" in $$parsedSource) {
             $$parsedSource["effectiveTspu"] = $$createField5_0($$parsedSource["effectiveTspu"]);
@@ -2348,9 +2870,9 @@ export class TrafficCountersState {
      * Creates a new TrafficCountersState instance from a string or object.
      */
     static createFrom($$source: any = {}): TrafficCountersState {
-        const $$createField13_0 = $$createType35;
-        const $$createField14_0 = $$createType36;
-        const $$createField15_0 = $$createType36;
+        const $$createField13_0 = $$createType46;
+        const $$createField14_0 = $$createType47;
+        const $$createField15_0 = $$createType47;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("custom" in $$parsedSource) {
             $$parsedSource["custom"] = $$createField13_0($$parsedSource["custom"]);
@@ -2407,7 +2929,7 @@ export class TrafficSnapshot {
      * Creates a new TrafficSnapshot instance from a string or object.
      */
     static createFrom($$source: any = {}): TrafficSnapshot {
-        const $$createField7_0 = $$createType38;
+        const $$createField7_0 = $$createType49;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("connections" in $$parsedSource) {
             $$parsedSource["connections"] = $$createField7_0($$parsedSource["connections"]);
@@ -2459,7 +2981,7 @@ export class VPN9StepReport {
      * Creates a new VPN9StepReport instance from a string or object.
      */
     static createFrom($$source: any = {}): VPN9StepReport {
-        const $$createField8_0 = $$createType40;
+        const $$createField8_0 = $$createType51;
         const $$createField9_0 = $$createType2;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("steps" in $$parsedSource) {
@@ -2514,39 +3036,50 @@ const $$createType1 = $Create.Array($$createType0);
 const $$createType2 = $Create.Array($Create.Any);
 const $$createType3 = routing$0.ServiceRoutingToggles.createFrom;
 const $$createType4 = $Create.Nullable($$createType3);
-const $$createType5 = KeySummary.createFrom;
-const $$createType6 = $Create.Array($$createType5);
-const $$createType7 = LocationHealthRow.createFrom;
+const $$createType5 = AppearanceSettings.createFrom;
+const $$createType6 = $Create.Nullable($$createType5);
+const $$createType7 = KeySummary.createFrom;
 const $$createType8 = $Create.Array($$createType7);
-const $$createType9 = custom$0.DeletedLocation.createFrom;
+const $$createType9 = LocationHealthRow.createFrom;
 const $$createType10 = $Create.Array($$createType9);
-const $$createType11 = custom$0.LocationOverride.createFrom;
-const $$createType12 = $Create.Map($Create.Any, $$createType11);
-const $$createType13 = packet$0.TuningConfig.createFrom;
-const $$createType14 = packet$0.Constraints.createFrom;
-const $$createType15 = CardStyle.createFrom;
-const $$createType16 = $Create.Nullable($$createType15);
-const $$createType17 = $Create.Map($Create.Any, $Create.Any);
-const $$createType18 = routing$0.RoutingProfile.createFrom;
-const $$createType19 = $Create.Array($$createType18);
-const $$createType20 = routing$0.Rule.createFrom;
-const $$createType21 = $Create.Array($$createType20);
-const $$createType22 = routing$0.SRSEntry.createFrom;
-const $$createType23 = $Create.Array($$createType22);
-const $$createType24 = ServiceProbeItem.createFrom;
-const $$createType25 = $Create.Array($$createType24);
-const $$createType26 = QuickLink.createFrom;
-const $$createType27 = $Create.Array($$createType26);
-const $$createType28 = SubscriptionQuotaBar.createFrom;
-const $$createType29 = $Create.Array($$createType28);
-const $$createType30 = SubscriptionTSPUConfig.createFrom;
-const $$createType31 = $Create.Nullable($$createType30);
-const $$createType32 = SubscriptionTSPUEntry.createFrom;
-const $$createType33 = $Create.Array($$createType32);
-const $$createType34 = CustomTrafficCounter.createFrom;
-const $$createType35 = $Create.Array($$createType34);
-const $$createType36 = $Create.Array($Create.Any);
-const $$createType37 = ActiveConnection.createFrom;
-const $$createType38 = $Create.Array($$createType37);
-const $$createType39 = DiagStepResult.createFrom;
-const $$createType40 = $Create.Array($$createType39);
+const $$createType11 = custom$0.DeletedLocation.createFrom;
+const $$createType12 = $Create.Array($$createType11);
+const $$createType13 = custom$0.LocationOverride.createFrom;
+const $$createType14 = $Create.Map($Create.Any, $$createType13);
+const $$createType15 = $Create.Map($Create.Any, $Create.Any);
+const $$createType16 = packet$0.TuningConfig.createFrom;
+const $$createType17 = packet$0.Constraints.createFrom;
+const $$createType18 = CardStyle.createFrom;
+const $$createType19 = $Create.Nullable($$createType18);
+const $$createType20 = $Create.Map($Create.Any, $Create.Any);
+const $$createType21 = routing$0.RoutingProfile.createFrom;
+const $$createType22 = $Create.Array($$createType21);
+const $$createType23 = routing$0.Rule.createFrom;
+const $$createType24 = $Create.Array($$createType23);
+const $$createType25 = routing$0.SRSEntry.createFrom;
+const $$createType26 = $Create.Array($$createType25);
+const $$createType27 = ServiceProbeItem.createFrom;
+const $$createType28 = $Create.Array($$createType27);
+const $$createType29 = QuickLink.createFrom;
+const $$createType30 = $Create.Array($$createType29);
+const $$createType31 = SubscriptionQuotaBar.createFrom;
+const $$createType32 = $Create.Array($$createType31);
+const $$createType33 = SubscriptionTSPUConfig.createFrom;
+const $$createType34 = $Create.Nullable($$createType33);
+const $$createType35 = SubscriptionPolicy.createFrom;
+const $$createType36 = $Create.Nullable($$createType35);
+const $$createType37 = SubscriptionOwnerPolicy.createFrom;
+const $$createType38 = $Create.Nullable($$createType37);
+const $$createType39 = SubscriptionPolicyLocks.createFrom;
+const $$createType40 = EffectiveSubscriptionPolicy.createFrom;
+const $$createType41 = SubscriptionPolicyEntry.createFrom;
+const $$createType42 = $Create.Array($$createType41);
+const $$createType43 = SubscriptionTSPUEntry.createFrom;
+const $$createType44 = $Create.Array($$createType43);
+const $$createType45 = CustomTrafficCounter.createFrom;
+const $$createType46 = $Create.Array($$createType45);
+const $$createType47 = $Create.Array($Create.Any);
+const $$createType48 = ActiveConnection.createFrom;
+const $$createType49 = $Create.Array($$createType48);
+const $$createType50 = DiagStepResult.createFrom;
+const $$createType51 = $Create.Array($$createType50);

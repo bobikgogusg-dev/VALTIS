@@ -12,7 +12,7 @@
 
 ---
 
-## 1. Установка на Windows, Linux и macOS (v1.3.5)
+## 1. Установка на Windows, Linux и macOS (v1.4.0)
 
 ### Умная автоустановка (рекомендуется)
 Скрипт сам определяет ОС, дистрибутив и архитектуру процессора, проверяет контрольную сумму SHA-256 по `SHA256SUMS.txt` и обновляет VALTIS поверх без потери ключей и настроек:
@@ -27,18 +27,18 @@
 
 ### Ручная загрузка из GitHub Releases
 - **Windows 10/11 (`x64`, `ARM64`, `x86` 32-bit):**
-  - **Основной установщик:** **`VALTIS-1.3.5-x64.msi`** (или `arm64.msi` / `x86.msi`). Ставится встроенной службой `msiexec.exe`, автоматически регистрирует службу **`ValtisNext`** для TUN без прав администратора, при обновлении поверх запоминает старую папку и сохраняет все ключи и настройки в `%LOCALAPPDATA%\VALTIS_NEXT`.
-  - **Портативный `.exe` архив:** **`VALTIS-1.3.5-windows-x64-portable.zip`** (внутри `ValtisNext.exe` + подписанный `wintun.dll` + `core\xray.exe`).
+  - **Основной установщик:** **`VALTIS-1.4.0-x64.msi`** (или `arm64.msi` / `x86.msi`). Ставится встроенной службой `msiexec.exe`, автоматически регистрирует службу **`ValtisNext`** для TUN без прав администратора, при обновлении поверх запоминает старую папку и сохраняет все ключи и настройки в `%LOCALAPPDATA%\VALTIS_NEXT`.
+  - **Портативный `.exe` архив:** **`VALTIS-1.4.0-windows-x64-portable.zip`** (внутри `ValtisNext.exe` + подписанный `wintun.dll` + `core\xray.exe`).
 - **Linux (`x64` и `ARM64`) и ChromeOS (Crostini):**
-  - Ubuntu / Debian / Mint / Pop!_OS / **Astra Linux** / **ChromeOS Crostini**: `sudo apt install ./VALTIS-1.3.5-linux-amd64.deb` (или `./VALTIS-1.3.5-linux-arm64.deb` на ARM64 Linux / ARM64 Chromebook; выдает `cap_net_admin` для TUN без `sudo`; на ChromeOS Crostini используйте локальный SOCKS5/HTTP-прокси, т.к. TUN контейнера не перехватывает основной браузер ChromeOS)
-  - Fedora / RHEL / **РЕД ОС** / **ALT Linux** / openSUSE: `sudo dnf install ./VALTIS-1.3.5-linux-amd64.rpm`
-  - Arch / Manjaro / SteamOS / любой Linux: `chmod +x VALTIS-1.3.5-linux-amd64.AppImage && ./VALTIS-1.3.5-linux-amd64.AppImage`
-- **macOS (`Apple Silicon M1-M4`, `Intel`, `Universal`):** откройте **`VALTIS-1.3.5-macos-universal.dmg`** и перетащите `VALTIS.app` в «Программы» (или запустите `.pkg`). При первом запуске без платного Apple Developer ID нажмите **ПКМ -> Открыть**.
-- **Консольный CLI (13 таргетов: Linux x64/ARM64/32-bit/ARMv7/RISC-V, FreeBSD x64/ARM64, OpenBSD x64, macOS, Windows):** распакуйте `VALTIS-1.3.5-cli-headless-all.tar.gz` и запускайте `./valtis-cli ping <ссылка>` или `./valtis-cli connect <ссылка>`.
+  - Ubuntu / Debian / Mint / Pop!_OS / **Astra Linux** / **ChromeOS Crostini**: `sudo apt install ./VALTIS-1.4.0-linux-amd64.deb` (или `./VALTIS-1.4.0-linux-arm64.deb` на ARM64 Linux / ARM64 Chromebook; выдает `cap_net_admin` для TUN без `sudo`; на ChromeOS Crostini используйте локальный SOCKS5/HTTP-прокси, т.к. TUN контейнера не перехватывает основной браузер ChromeOS)
+  - Fedora / RHEL / **РЕД ОС** / **ALT Linux** / openSUSE: `sudo dnf install ./VALTIS-1.4.0-linux-amd64.rpm`
+  - Arch / Manjaro / SteamOS / любой Linux: `chmod +x VALTIS-1.4.0-linux-amd64.AppImage && ./VALTIS-1.4.0-linux-amd64.AppImage`
+- **macOS (`Apple Silicon M1-M4`, `Intel`, `Universal`):** откройте **`VALTIS-1.4.0-macos-universal.dmg`** и перетащите `VALTIS.app` в «Программы» (или запустите `.pkg`). При первом запуске без платного Apple Developer ID нажмите **ПКМ -> Открыть**.
+- **Консольный CLI (13 таргетов: Linux x64/ARM64/32-bit/ARMv7/RISC-V, FreeBSD x64/ARM64, OpenBSD x64, macOS, Windows):** распакуйте `VALTIS-1.4.0-cli-headless-all.tar.gz` и запускайте `./valtis-cli ping <ссылка>` или `./valtis-cli connect <ссылка>`.
 
 > **Про SmartScreen на Windows:** пока открытый проект ждет одобрения сертификата SignPath Foundation, Windows может показать «Неизвестный издатель». Всегда сверяйте SHA-256 с `SHA256SUMS.txt`:
 > ```powershell
-> Get-FileHash .\VALTIS-1.3.5-x64.msi -Algorithm SHA256
+> Get-FileHash .\VALTIS-1.4.0-x64.msi -Algorithm SHA256
 > ```
 
 ---

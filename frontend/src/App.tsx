@@ -1,14 +1,14 @@
-import { Component, type ErrorInfo, type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react'
+import { Component, type ErrorInfo, type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Events } from '@wailsio/runtime'
-import { ArrowLeft, Search, Settings, ShieldCheck } from 'lucide-react'
+import { ArrowLeft, HelpCircle, Search, Settings, ShieldCheck } from 'lucide-react'
 import {
-  GetNotificationSettings,
   GetTunnelStatus,
   RequestAppQuit,
   SetLanguage,
 } from '../wailsjs/valtis-next/backend/core/coreservice'
 import type { TunnelStatus } from '../wailsjs/valtis-next/backend/tunnel/models'
 import valtisLogoPng from './assets/branding/valtis-logo.png'
+import { BeginnerGuideModal } from './components/BeginnerGuideModal'
 import { BrandingProvider, useBranding } from './components/BrandingProvider'
 import { CommandPalette } from './components/CommandPalette'
 import { ConfirmModal } from './components/ConfirmModal'
@@ -76,11 +76,13 @@ class LazyPageErrorBoundary extends Component<LazyErrorBoundaryProps, LazyErrorB
     return <div className="flex-1 flex flex-col min-h-0">{this.props.children}</div>
   }
 }
+import { useAppearanceStore } from './stores/useAppearanceStore'
 import { useConnectionStore } from './stores/useConnectionStore'
+import { useNotificationsStore } from './stores/useNotificationsStore'
 import { useServersStore } from './stores/useServersStore'
 import { useSettingsStore } from './stores/useSettingsStore'
 import { pushToast, type ToastKind } from './stores/useToastStore'
-import { playSoundEffect, setSoundEffectsEnabled } from './utils/sounds'
+import { playSoundEffect } from './utils/sounds'
 
 function mapBackendToastKind(kind?: string): ToastKind {
   switch ((kind || '').toLowerCase()) {
@@ -107,8 +109,12 @@ function AppShell() {
   const [advRetryKey, setAdvRetryKey] = useState(0)
   const LazyAdvancedPage = useMemo(() => lazy(loadAdvancedPage), [advRetryKey])
   const [paletteOpen, setPaletteOpen] = useState(false)
+  const [guideOpen, setGuideOpen] = useState(false)
   const [confirmQuitOpen, setConfirmQuitOpen] = useState(false)
   const [tunnelStatus, setTunnelStatus] = useState<TunnelStatus | null>(null)
+  const appearance = useAppearanceStore((s) => s.appearance)
+  const syncAppearance = useAppearanceStore((s) => s.sync)
+  const syncNotifications = useNotificationsStore((s) => s.sync)
 
   const { brand, providerState } = useBranding()
   const { t } = useI18n()
@@ -125,6 +131,7 @@ function AppShell() {
   const syncServers = useServersStore((s) => s.sync)
   const initProbeEvents = useServersStore((s) => s.initProbeEvents)
   const refreshSubscription = useServersStore((s) => s.refreshSubscription)
+  const importRaw = useServersStore((s) => s.importRaw)
   const startQuickPingAll = useServersStore((s) => s.startQuickPingAll)
   const selectProfile = useServersStore((s) => s.selectProfile)
   const settings = useSettingsStore((s) => s.settings)
@@ -177,6 +184,8 @@ function AppShell() {
       void syncConn()
       void syncServers()
       void syncSettings()
+      void syncAppearance()
+      void syncNotifications()
     }
     let onMountVis: (() => void) | null = null
     if (!document.hidden) {
@@ -190,16 +199,11 @@ function AppShell() {
       }
       document.addEventListener('visibilitychange', onMountVis)
     }
-    void GetNotificationSettings()
-      .then((cfg) => {
-        if (cfg) setSoundEffectsEnabled(Boolean(cfg.soundEffects))
-      })
-      .catch(() => {})
     return () => {
       if (onMountVis) document.removeEventListener('visibilitychange', onMountVis)
       unsub()
     }
-  }, [initProbeEvents, syncConn, syncServers, syncSettings])
+  }, [initProbeEvents, syncConn, syncServers, syncSettings, syncAppearance, syncNotifications])
 
   useEffect(() => {
     void GetTunnelStatus()
@@ -238,8 +242,12 @@ function AppShell() {
           | undefined
         if (!item?.message) return
         const kind = mapBackendToastKind(item.kind)
-        if (kind === 'success') playSoundEffect('connected')
-        if (kind === 'error') playSoundEffect('error')
+        const rawKind = (item.kind || '').toLowerCase()
+        if (rawKind === 'disconnect') playSoundEffect('disconnect')
+        else if (rawKind === 'subscription') playSoundEffect('subscription')
+        else if (rawKind === 'degradation' || rawKind === 'warning' || rawKind === 'warn') playSoundEffect('degradation')
+        else if (kind === 'success') playSoundEffect('connected')
+        else if (kind === 'error') playSoundEffect('error')
         pushToast({
           kind,
           title: item.title,
@@ -275,9 +283,41 @@ function AppShell() {
     }
   }, [openAdvancedTab, syncConn, syncServers])
 
-  // V4.4 Global Keyboard Shortcuts (Ctrl+K, Ctrl+,, Ctrl+Shift+C, Ctrl+R, Ctrl+Q, Esc)
+  // V4.4 Global Keyboard Shortcuts bound ONCE via ref (zero re-bind churn on state ticks)
+  const shortcutsRef = useRef({
+    handleToggleConnect,
+    refreshSubscription,
+    isConnected,
+    isConnecting,
+    page,
+    paletteOpen,
+    guideOpen,
+    confirmQuitOpen,
+  })
+  shortcutsRef.current = {
+    handleToggleConnect,
+    refreshSubscription,
+    isConnected,
+    isConnecting,
+    page,
+    paletteOpen,
+    guideOpen,
+    confirmQuitOpen,
+  }
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const cur = shortcutsRef.current
+      const anyModalOpen = cur.guideOpen || cur.paletteOpen || cur.confirmQuitOpen
+      if (anyModalOpen) {
+        if (e.key === 'Escape') {
+          if (cur.confirmQuitOpen) setConfirmQuitOpen(false)
+          else if (cur.paletteOpen) setPaletteOpen(false)
+          else if (cur.guideOpen) setGuideOpen(false)
+        }
+        return
+      }
+
       const ctrl = e.ctrlKey || e.metaKey
       const keyLower = e.key.toLowerCase()
       const targetTag = ((e.target as HTMLElement | null)?.tagName || '').toLowerCase()
@@ -299,30 +339,30 @@ function AppShell() {
       }
       if (ctrl && e.shiftKey && keyLower === 'c') {
         e.preventDefault()
-        void handleToggleConnect()
+        void cur.handleToggleConnect()
         return
       }
       if (ctrl && keyLower === 'r' && !isEditable) {
         e.preventDefault()
-        void refreshSubscription()
+        void cur.refreshSubscription()
         return
       }
       if (ctrl && keyLower === 'q') {
         e.preventDefault()
-        if (isConnected || isConnecting) {
+        if (cur.isConnected || cur.isConnecting) {
           setConfirmQuitOpen(true)
         } else {
           void RequestAppQuit()
         }
         return
       }
-      if (e.key === 'Escape' && page === 'advanced' && !paletteOpen && !confirmQuitOpen && !isEditable) {
+      if (e.key === 'Escape' && cur.page === 'advanced' && !isEditable) {
         setPage('main')
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [handleToggleConnect, refreshSubscription, isConnected, isConnecting, page, paletteOpen, confirmQuitOpen])
+  }, [])
 
   const displayBrandName = useMemo(() => {
     const mode = (settings?.clientIdentityMode || 'valtis').toLowerCase()
@@ -392,7 +432,7 @@ function AppShell() {
               {displayBrandName}
             </span>
             <span className="px-1.5 py-0.5 rounded bg-[#141922] border border-white/[0.08] text-[10px] font-mono text-[#64748B]">
-              1.3.5
+              1.4.0
             </span>
             {providerState?.enabled && brand.show_powered_by && (
               <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#141922] text-[#94A3B8] border border-white/[0.08]">
@@ -403,6 +443,18 @@ function AppShell() {
         </div>
 
         <div className="flex items-center gap-2">
+          <Tooltip content="Пошаговый гид для новичков и ответы на частые вопросы (FAQ)" side="bottom">
+            <button
+              type="button"
+              aria-label="Я новичок — открыть пошаговый гид и FAQ"
+              onClick={() => setGuideOpen(true)}
+              className="vt-btn vt-btn-secondary px-2.5 py-1 text-[11px] font-medium rounded-lg text-[var(--valtis-primary)] border-[var(--valtis-primary)]/30 hover:border-[var(--valtis-primary)]/55"
+            >
+              <HelpCircle className="w-3.5 h-3.5 shrink-0" strokeWidth={1.7} />
+              <span>Я новичок</span>
+            </button>
+          </Tooltip>
+
           <Tooltip content="Быстрый поиск локаций, настроек и действий" shortcut="Ctrl+K" side="bottom">
             <button
               type="button"
@@ -474,20 +526,56 @@ function AppShell() {
       )}
 
       {/* V4.9 24px Persistent Status Bar */}
-      <StatusBar
-        brandLabel={displayBrandName}
-        version="1.3.5"
-        tunnelMode={tunnelModeUpper}
-        tunnelPort={tunnelPortText}
-        state={status?.state || 'IDLE'}
-        serverName={activeName}
-        latencyText={activeLatency}
-        downBps={metrics?.downBps || 0}
-        upBps={metrics?.upBps || 0}
-        activeConns={metrics?.activeConns || 0}
-        onOpenConnections={() => openAdvancedTab('connections')}
-        onOpenLogs={() => openAdvancedTab('logs')}
-        onOpenDiagnostics={() => openAdvancedTab('tunnel')}
+      {appearance.showStatusBar !== false && (
+        <StatusBar
+          brandLabel={displayBrandName}
+          version="1.4.0"
+          tunnelMode={tunnelModeUpper}
+          tunnelPort={tunnelPortText}
+          state={status?.state || 'IDLE'}
+          serverName={activeName}
+          latencyText={activeLatency}
+          downBps={metrics?.downBps || 0}
+          upBps={metrics?.upBps || 0}
+          activeConns={metrics?.activeConns || 0}
+          onOpenConnections={() => openAdvancedTab('connections')}
+          onOpenLogs={() => openAdvancedTab('logs')}
+          onOpenDiagnostics={() => openAdvancedTab('tunnel')}
+        />
+      )}
+
+      {/* Interactive Beginner Tour & Actionable FAQ */}
+      <BeginnerGuideModal
+        open={guideOpen}
+        onClose={() => setGuideOpen(false)}
+        onPasteClipboard={async () => {
+          let text = ''
+          try {
+            text = (await navigator.clipboard.readText()) || ''
+          } catch {
+            pushToast({ kind: 'warn', message: 'Нет доступа к буферу обмена. Нажмите «+ Ключ» и вставьте ссылку вручную (Ctrl+V).' })
+            return
+          }
+          if (!text.trim()) {
+            pushToast({ kind: 'warn', message: 'Буфер обмена пуст. Скопируйте ссылку подписки или ключ.' })
+            return
+          }
+          setPage('main')
+          try {
+            await importRaw(text.trim())
+          } catch (e: unknown) {
+            pushToast({ kind: 'error', message: e instanceof Error ? e.message : 'Не удалось импортировать ключ из буфера' })
+          }
+        }}
+        onRunSmartPing={async () => {
+          setPage('main')
+          try {
+            await startQuickPingAll(true)
+          } catch {
+            pushToast({ kind: 'error', message: 'Не удалось запустить проверку пинга' })
+          }
+        }}
+        onOpenAdvancedTab={(tName) => openAdvancedTab(tName)}
       />
 
       {/* V4.2 Global In-App Toast Stack */}

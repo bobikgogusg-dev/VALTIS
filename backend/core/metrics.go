@@ -77,6 +77,7 @@ type ClientSettings struct {
 	ManualCollapsed     bool                           `json:"manualCollapsed,omitempty"`
 	DefaultChainEntryID string                         `json:"defaultChainEntryId,omitempty"`
 	ServiceToggles      *routing.ServiceRoutingToggles `json:"serviceToggles,omitempty"`
+	Appearance          *AppearanceSettings            `json:"appearance,omitempty"`
 }
 
 // DefaultClientSettings returns safe VALTIS defaults.
@@ -538,9 +539,21 @@ func (s *CoreService) startProfileLocked(uriOrID string, silent bool) (Metrics, 
 	// stop the previous core while activeProfileID STILL points to the outgoing location, and flush its final bytes
 	// right before stopping so zero outgoing bytes leak into the replacement location!
 	wasConnected := s.engine != nil && s.engine.Status().State == state.StateConnected
+	startedOK := false
 	if wasConnected {
 		s.engine.BeginReload()
-		defer s.engine.EndReload()
+		defer func() {
+			s.engine.EndReload()
+			if !startedOK {
+				// HIGH #1 fix: when Kill Switch is enabled, KEEP WFP blocking armed fail-closed on failed server switch
+				// (user can retry another server or click Disconnect to disarm); when KS is off, cleanly tear down to Idle.
+				if !effectiveKillSwitch {
+					_ = s.engine.Stop()
+				} else {
+					s.engine.AppendLog("WARN", "[KILLSWITCH] Fail-closed: WFP block stays armed after failed server switch until reconnect or explicit Disconnect")
+				}
+			}
+		}()
 		if useTunnelEngine {
 			_ = tEng.Stop()
 		}
@@ -552,11 +565,12 @@ func (s *CoreService) startProfileLocked(uriOrID string, silent bool) (Metrics, 
 	s.mu.Lock()
 	s.activeProfileID = chosen.ID
 	tuningCopy := s.effectivePacketTuningForProfileLocked(*chosen)
+	subTunnelOverride, subTunnelLocked := s.effectiveTunnelModeForProfileLocked(*chosen)
 	s.saveToDiskLocked()
 	s.mu.Unlock()
 
 	if useTunnelEngine {
-		eff, inb, terr := tEng.Prepare(chosen.ID, cfgSettings.KillSwitch)
+		eff, inb, terr := tEng.PrepareWithModeOverride(chosen.ID, subTunnelOverride, subTunnelLocked, cfgSettings.KillSwitch)
 		// Auto-resolve ALL busy local proxy ports cleanly WITHOUT recursively re-entering StartProfile!
 		for attempt := 0; attempt < 3 && terr != nil; attempt++ {
 			var ce *tunnel.ConflictError
@@ -566,7 +580,7 @@ func (s *CoreService) startProfileLocked(uriOrID string, silent bool) (Metrics, 
 			if _, aerr := s.applySuggestedFreePortNoReload(); aerr != nil {
 				break
 			}
-			eff, inb, terr = tEng.Prepare(chosen.ID, cfgSettings.KillSwitch)
+			eff, inb, terr = tEng.PrepareWithModeOverride(chosen.ID, subTunnelOverride, subTunnelLocked, cfgSettings.KillSwitch)
 		}
 		if terr != nil {
 			s.engine.AppendLog("ERR", "Туннель: "+terr.Error())
@@ -590,8 +604,7 @@ func (s *CoreService) startProfileLocked(uriOrID string, silent bool) (Metrics, 
 		}
 	}
 
-	s.ensureDNSManager()
-	dnsCopy := s.dnsMgr.Config()
+	dnsCopy := s.effectiveDNSForProfile(*chosen)
 	effRoutingEng, effRoutingProf, chainOb, chainName, chainErr := s.resolveProfileRoutingAndChain(*chosen)
 	if chainErr != nil {
 		if useTunnelEngine {
@@ -613,8 +626,8 @@ func (s *CoreService) startProfileLocked(uriOrID string, silent bool) (Metrics, 
 		RoutingEngine:        effRoutingEng,
 		KillSwitch:           effectiveKillSwitch,
 		ProtocolMode:         cfgSettings.ProtocolMode,
-		DNSMode:              cfgSettings.DNSMode,
-		CustomDNS:            cfgSettings.CustomDNS,
+		DNSMode:              string(dnsCopy.Mode),
+		CustomDNS:            dnsCopy.ResolvedEndpoint(),
 		DNSConfig:            &dnsCopy,
 		SplitMode:            splitCopy.Mode,
 		SplitProcs:           splitCopy.Processes,
@@ -652,6 +665,7 @@ func (s *CoreService) startProfileLocked(uriOrID string, silent bool) (Metrics, 
 			return s.GetMetrics(), err
 		}
 	}
+	startedOK = true
 	s.engine.AppendLog("INFO", fmt.Sprintf("[SHIELD] Active (mode=%s, handshake=%v, anti16kb=%v, fragment=%s, ks=%v)",
 		effectiveMode, tuningCopy.HandshakeShield, tuningCopy.Anti16KBGuard, tuningCopy.Fragmentation, effectiveKillSwitch))
 	s.mu.RLock()
@@ -843,6 +857,9 @@ func (s *CoreService) replaceSubscriptionProfiles(sub Subscription, incoming []P
 				sub.TSPU = nil
 				sub.TSPUUserTouched = false
 			}
+			// Per-subscription isolated settings (Ping, Routing, DNS, Tunnel, HideIP, AutoRefresh):
+			// preserve ALL user-touched overrides unless the owner explicitly locked that section.
+			mergeSubscriptionPolicyOnRefresh(prev, &sub)
 			if sub.Description == "" {
 				sub.Description = prev.Description
 			}
@@ -989,6 +1006,7 @@ func (s *CoreService) PingAll() []Profile {
 				}
 			}
 		}
+		subPingModes, subPingEndpoints, subPingLocked := s.collectSubPingOverridesLocked()
 		s.mu.RUnlock()
 		ownVPNActive := s.engine != nil && s.engine.Status().State == state.StateConnected
 		pingTimeout := DefaultURLTestTimeout
@@ -1007,6 +1025,9 @@ func (s *CoreService) PingAll() []Profile {
 			SpikeSettings:    pSettings,
 			OwnVPNActive:     ownVPNActive,
 			LockedIPs:        lockedIPs,
+			SubPingModes:     subPingModes,
+			SubPingEndpoints: subPingEndpoints,
+			SubPingLocked:    subPingLocked,
 			Seed:             s.settings.Seed,
 			Registry:         reg,
 			Cache:            s.urlTestCache,

@@ -2,7 +2,7 @@
 
 [English](README.md) | **Русский** | [Руководство от А до Я](docs/guide/README.ru.md) | [Для ИИ-агентов (`llms.txt`)](llms.txt)
 
-Open-source кроссплатформенный VPN-клиент для ПК (**Windows 10/11, Linux вкл. Astra Linux / ALT Linux / РЕД ОС, macOS + консольный CLI**) на базе **Wails v3 + Go + React/TypeScript** со встроенным ядром **sing-box 1.14** (включая нативный **AnyTLS**), встроенным сайдкаром **Xray-core** (XHTTP + постквантовый ML-KEM-768 + единый пакетный пробер), нативной Windows-службой **Wintun TUN** / Linux TUN (`CAP_NET_ADMIN`) + GNOME/KDE прокси / macOS `networksetup` + `utun`, WFP Kill Switch, умной маршрутизацией (`.srs` рулсеты, Multi-Hop, split tunneling, анти-шпионский блок трекеров), **8-режимным честным движком пинга, проверкой доступности и автоперепроверкой скачков**, реалистичной 3D/2D-картой Natural Earth, точным учетом только VPN-трафика по локациям (+ до 3 своих счетчиков), фоновым обновлением подписок при включенном VPN и единым волно-адаптивным протоколом **`VALTIS-Aegis`** (`valtis-aegis://`).
+Open-source кроссплатформенный VPN-клиент для ПК (**Windows 10/11, Linux вкл. Astra Linux / ALT Linux / РЕД ОС, macOS + консольный CLI**) на базе **Wails v3 + Go + React/TypeScript** со встроенным ядром **sing-box 1.14** (включая нативный **AnyTLS**), встроенным сайдкаром **Xray-core** (XHTTP + постквантовый ML-KEM-768 + единый пакетный пробер), нативной Windows-службой **Wintun TUN** / Linux TUN (`CAP_NET_ADMIN`) + GNOME/KDE прокси / macOS `networksetup` + `utun`, WFP Kill Switch, умной маршрутизацией (`.srs` рулсеты, Multi-Hop, split tunneling, анти-шпионский блок трекеров), **9-режимным честным движком Пинг 2.0 и проверкой доступности** (по умолчанию **Умный авто** Топ #1 + кастомный эндпоинт владельца + строгие режимы + Exit IP + автоперепроверка скачков), **изолированными настройками для каждой подписки и замками владельца** (добавление 2-го ключа никогда не сбрасывает 1-й), **кастомными звуками и уведомлениями** (5 пресетов + загрузка своих `.wav`/`.mp3`/`.ogg` + DND + шаблоны), **гибкой кастомизацией интерфейса** (акцентный цвет, плотность списка, масштаб шрифта, скрытие виджетов), интерактивным гидом **«Я новичок» и FAQ**, реалистичной 3D/2D-картой Natural Earth, точным учетом только VPN-трафика по локациям (+ до 3 своих счетчиков), фоновым обновлением подписок при включенном VPN и единым волно-адаптивным протоколом **`VALTIS-Aegis`** (`valtis-aegis://`).
 
 > **Платформы:** Windows 10/11 (`x64`, `ARM64`, `x86` 32-bit `.msi` с обновлением поверх и сохранением всех ключей + portable `.zip`), Linux (`x64`, `ARM64`: `.deb` для Ubuntu/Debian/Mint/Astra Linux/ChromeOS Crostini, `.rpm` для Fedora/RHEL/РЕД ОС/ALT Linux/openSUSE, `.AppImage`, `.tar.gz`), macOS 12+ (`Apple Silicon`, `Intel`, `Universal`: `.dmg`, `.pkg`) + консольный `valtis-cli` (13 таргетов: `linux-x64/arm64/386/armv7/riscv64`, `freebsd-x64/arm64`, `openbsd-x64`, `macos`, `windows`). **iOS, Windows 7/8.1, ReactOS, Haiku, NetBSD и Solaris/illumos не поддерживаются.**
 
@@ -133,7 +133,7 @@ Open-source кроссплатформенный VPN-клиент для ПК (*
 powershell -ExecutionPolicy Bypass -File .\scripts\build_all.ps1 -Arch amd64
 
 # Проверка хеша перед запуском
-Get-FileHash .\VALTIS-1.3.5-x64.msi -Algorithm SHA256
+Get-FileHash .\VALTIS-1.4.0-x64.msi -Algorithm SHA256
 ```
 
 ## Лицензия

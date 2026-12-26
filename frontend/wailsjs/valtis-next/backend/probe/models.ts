@@ -385,6 +385,11 @@ export class ProbeResult {
     "cloudflareColo"?: string;
 
     /**
+     * Real exit IP parsed from Cloudflare HTTPS trace
+     */
+    "exitIp"?: string;
+
+    /**
      * True when a sudden ping spike was detected
      */
     "spikeDetected"?: boolean;
@@ -534,7 +539,7 @@ export class ProbeResult {
     static createFrom($$source: any = {}): ProbeResult {
         const $$createField6_0 = $$createType2;
         const $$createField10_0 = $$createType0;
-        const $$createField43_0 = $$createType4;
+        const $$createField44_0 = $$createType4;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("layers" in $$parsedSource) {
             $$parsedSource["layers"] = $$createField6_0($$parsedSource["layers"]);
@@ -543,7 +548,7 @@ export class ProbeResult {
             $$parsedSource["rawProbes"] = $$createField10_0($$parsedSource["rawProbes"]);
         }
         if ("history" in $$parsedSource) {
-            $$parsedSource["history"] = $$createField43_0($$parsedSource["history"]);
+            $$parsedSource["history"] = $$createField44_0($$parsedSource["history"]);
         }
         return new ProbeResult($$parsedSource as Partial<ProbeResult>);
     }
@@ -558,6 +563,7 @@ export enum QuickPingMode {
      */
     $zero = "",
 
+    QuickModeSmartUniversal = "smart_universal",
     QuickModeCloudflare204 = "cloudflare_204",
     QuickModeCloudflareTrace = "cloudflare_trace",
     QuickModeGstatic204 = "gstatic_204",

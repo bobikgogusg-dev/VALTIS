@@ -41,6 +41,7 @@ type ProbeResult struct {
 	QuickMode        string        `json:"quickMode,omitempty"`        // Active QuickPingMode ID
 	AvailabilityOnly bool          `json:"availabilityOnly,omitempty"` // True when run in fast availability-only mode
 	CloudflareColo   string        `json:"cloudflareColo,omitempty"`   // Cloudflare POP code (e.g. FRA, AMS) from trace mode
+	ExitIP           string        `json:"exitIp,omitempty"`           // Real exit IP parsed from Cloudflare HTTPS trace
 	SpikeDetected    bool          `json:"spikeDetected,omitempty"`    // True when a sudden ping spike was detected
 	SpikeRechecked   bool          `json:"spikeRechecked,omitempty"`   // True when auto-recheck verified the spike
 	SpikeRecovered   bool          `json:"spikeRecovered,omitempty"`   // True when auto-recheck confirmed the spike was transient
@@ -573,6 +574,7 @@ func (o *Orchestrator) RecordQuickResult(qr QuickResult) ProbeResult {
 		QuickMode:        qr.QuickMode,
 		AvailabilityOnly: qr.AvailabilityOnly,
 		CloudflareColo:   qr.CloudflareColo,
+		ExitIP:           qr.ExitIP,
 		SpikeDetected:    qr.SpikeDetected,
 		SpikeRechecked:   qr.SpikeRechecked,
 		SpikeRecovered:   qr.SpikeRecovered,
