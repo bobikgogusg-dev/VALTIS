@@ -628,7 +628,8 @@ func (b *sharedXrayBatch) probeItem(ctx context.Context, idx int, mode probe.Qui
 }
 
 // runXrayGroupsShared probes unique Xray profiles using shared multi-inbound xray.exe chunks
-// (preserving strict top-down worker order and falling back to single-profile execution if any chunk fails to boot).
+// for single-outbound profiles, and dedicated hardened sidecar probes for full multi-outbound Xray JSON balancers
+// (such as AUTO / LTE-AUTO configs), preserving strict worker order and bounded concurrency.
 func runXrayGroupsShared(
 	ctx context.Context,
 	groups []*xrayRouteGroup,
@@ -637,6 +638,45 @@ func runXrayGroupsShared(
 	emit func(*xrayRouteGroup, probe.QuickResult),
 ) {
 	mode := probe.NormalizeQuickPingMode(string(opts.QuickMode))
+	var batchGroups []*xrayRouteGroup
+	var fullJSONGroups []*xrayRouteGroup
+	for _, g := range groups {
+		if strings.TrimSpace(g.rep.RawXrayJSON) != "" {
+			fullJSONGroups = append(fullJSONGroups, g)
+		} else {
+			batchGroups = append(batchGroups, g)
+		}
+	}
+
+	// Probe full Xray JSON multi-outbound / balancer profiles (e.g. AUTO / LTE-AUTO) via their complete balancer config
+	if len(fullJSONGroups) > 0 {
+		maxConc := 4
+		if opts.Concurrency > 0 && opts.Concurrency < maxConc {
+			maxConc = opts.Concurrency
+		}
+		jobs := make(chan *xrayRouteGroup, len(fullJSONGroups))
+		for _, g := range fullJSONGroups {
+			jobs <- g
+		}
+		close(jobs)
+		var fwg sync.WaitGroup
+		for w := 0; w < maxConc && w < len(fullJSONGroups); w++ {
+			fwg.Add(1)
+			go func() {
+				defer fwg.Done()
+				for g := range jobs {
+					if ctx.Err() != nil {
+						emit(g, makeURLTestCancelledResult(g.rep, modeMethodLabel(mode, g.rep.Protocol, opts.ProviderEndpoint)))
+						continue
+					}
+					emit(g, runXrayQuickPing(ctx, g.rep, opts, tunActive))
+				}
+			}()
+		}
+		fwg.Wait()
+	}
+
+	groups = batchGroups
 	for start := 0; start < len(groups); start += xrayBatchChunkSize {
 		if ctx.Err() != nil {
 			for i := start; i < len(groups); i++ {

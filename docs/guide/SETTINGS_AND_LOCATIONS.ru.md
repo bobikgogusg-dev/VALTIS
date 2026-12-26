@@ -1,6 +1,6 @@
 # Полный справочник настроек и локаций VALTIS (от А до Я)
 
-[English](SETTINGS_AND_LOCATIONS.md) | **Русский** | [Назад в руководство](README.ru.md) | [Техспецификация для ИИ](../ai/PROTOCOLS_AND_CONFIG_MATRIX.md)
+[English](SETTINGS_AND_LOCATIONS.md) | **Русский** | [中文](SETTINGS_AND_LOCATIONS.zh.md) | [Назад в руководство](README.ru.md) | [Техспецификация для ИИ](../ai/PROTOCOLS_AND_CONFIG_MATRIX.md)
 
 ## 1. Главный экран и управление локациями
 

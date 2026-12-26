@@ -273,7 +273,7 @@ func FetchSubscriptionContext(ctx context.Context, subURL string, opts FetchOpti
 	}
 	uaList := []string{
 		"Happ/4.7.2/Windows",
-		"Valtis/1.4.2 (sing-box; v2rayN; HiddifyNext)",
+		"Valtis/1.4.3 (sing-box; v2rayN; HiddifyNext)",
 		"v2rayN/7.10",
 		"HiddifyNext/2.5.7 (Windows)",
 	}
@@ -1171,6 +1171,16 @@ func parseTrojanURI(raw string) (Profile, error) {
 		tr := map[string]any{"type": "httpupgrade"}
 		if path := strings.TrimSpace(q.Get("path")); path != "" {
 			tr["path"] = path
+		}
+		if h := strings.TrimSpace(q.Get("host")); h != "" {
+			tr["host"] = h
+		}
+		ob["transport"] = tr
+	case "xhttp", "splithttp":
+		tr := map[string]any{
+			"type": "xhttp",
+			"path": firstNonEmpty(strings.TrimSpace(q.Get("path")), "/"),
+			"mode": firstNonEmpty(strings.TrimSpace(q.Get("mode")), "auto"),
 		}
 		if h := strings.TrimSpace(q.Get("host")); h != "" {
 			tr["host"] = h

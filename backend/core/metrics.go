@@ -1121,6 +1121,7 @@ func (s *CoreService) GetProfiles() []Profile {
 			p.Address = ""
 			p.Port = 0
 			p.RawURI = ""
+			p.RawXrayJSON = ""
 			p.Outbound = sanitizeLockedOutbound(p.Outbound)
 		}
 		cp[i] = p

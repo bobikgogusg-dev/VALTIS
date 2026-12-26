@@ -432,7 +432,7 @@ function AppShell() {
               {displayBrandName}
             </span>
             <span className="px-1.5 py-0.5 rounded bg-[#141922] border border-white/[0.08] text-[10px] font-mono text-[#64748B]">
-              1.4.2
+              1.4.3
             </span>
             {providerState?.enabled && brand.show_powered_by && (
               <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#141922] text-[#94A3B8] border border-white/[0.08]">
@@ -529,7 +529,7 @@ function AppShell() {
       {appearance.showStatusBar !== false && (
         <StatusBar
           brandLabel={displayBrandName}
-          version="1.4.2"
+          version="1.4.3"
           tunnelMode={tunnelModeUpper}
           tunnelPort={tunnelPortText}
           state={status?.state || 'IDLE'}

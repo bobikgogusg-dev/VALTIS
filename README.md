@@ -1,6 +1,6 @@
 # VALTIS
 
-**English** | [Русский](README.ru.md) | [User Guide A-Z](docs/guide/README.md) | [For AI Agents (`llms.txt`)](llms.txt)
+**English** | [Русский](README.ru.md) | [中文](README.zh.md) | [User Guide A-Z](docs/guide/README.md) | [For AI Agents (`llms.txt`)](llms.txt)
 
 Open-source cross-platform desktop VPN client (**Windows 10/11, Linux incl. Astra Linux / ALT Linux / RED OS, macOS + Headless CLI**) built on **Wails v3 + Go + React/TypeScript** with an embedded **sing-box 1.14** core (including native **AnyTLS**), bundled **Xray-core** sidecar (XHTTP + ML-KEM-768 + shared batch prober), native **Wintun TUN** Windows service / Linux `CAP_NET_ADMIN` TUN / macOS `networksetup` & `utun`, WFP Kill Switch, deterministic smart routing (`.srs` rule-sets, Multi-Hop, split tunneling, anti-spyware blocking), **9-mode honest Ping 2.0 & Availability engine** (default **Smart Universal** Top #1 + owner custom ping endpoints + strict modes + Exit IP + 2-probe spike auto-recheck), **per-subscription isolated settings & admin locks** (adding a 2nd key never resets the 1st), **custom sounds & notifications** (5 presets + user `.wav`/`.mp3`/`.ogg` upload + DND + templates), **UI appearance customization** (accent colors, density, font scale, widget toggles), interactive **Beginner Tour & FAQ**, realistic Natural Earth 3D/2D route map, strict proxy-only & per-location traffic counters (+ up to 3 custom counters), background subscription refresh while VPN is connected, and the unified wave-adaptive **`VALTIS-Aegis`** protocol (`valtis-aegis://`).
 
@@ -33,7 +33,7 @@ Open-source cross-platform desktop VPN client (**Windows 10/11, Linux incl. Astr
 
 | Audience | Start Here | What You Get |
 |---|---|---|
-| **Users (Plain & Concise)** | [User Guide A-Z (EN)](docs/guide/README.md) · [Руководство (RU)](docs/guide/README.ru.md) | Quickstart MSI setup, [Protocols Guide](docs/guide/PROTOCOLS.md) (`VALTIS-Aegis` XHTTP + all 12+ protocols), [Settings & Locations A-Z](docs/guide/SETTINGS_AND_LOCATIONS.md) |
+| **Users (Plain & Concise)** | [User Guide A-Z (EN)](docs/guide/README.md) · [Руководство (RU)](docs/guide/README.ru.md) · [使用指南 (中文)](docs/guide/README.zh.md) | Quickstart MSI setup, [Protocols & How-To Guide](docs/guide/PROTOCOLS.md) (`VALTIS-Aegis` XHTTP + AUTO/LTE-AUTO JSON + all 12+ protocols), [Settings & Locations A-Z](docs/guide/SETTINGS_AND_LOCATIONS.md) |
 | **AI Agents & Engineers (Full Technical Spec)** | [`llms.txt`](llms.txt) · [`docs/ai/`](docs/ai/ARCHITECTURE_AND_INVARIANT_SPEC.md) | [Architecture & Invariants](docs/ai/ARCHITECTURE_AND_INVARIANT_SPEC.md), [VALTIS-Aegis & XHTTP Spec](docs/ai/VALTIS_AEGIS_XHTTP_SPEC.md), [Protocols, Headers & Config Matrix](docs/ai/PROTOCOLS_AND_CONFIG_MATRIX.md), [Core Optimization Audit](docs/CORE_OPTIMIZATION_AUDIT.md) |
 
 ---
@@ -154,7 +154,7 @@ Official Windows installers (`VALTIS-*-x64.msi`, `arm64.msi`, `x86.msi`) are nat
 
 ```powershell
 # Always verify SHA-256 against SHA256SUMS.txt
-Get-FileHash .\VALTIS-1.4.2-x64.msi -Algorithm SHA256
+Get-FileHash .\VALTIS-1.4.3-x64.msi -Algorithm SHA256
 
 # For SignPath-signed releases, verify Authenticode status is Valid
 Get-AuthenticodeSignature .\ValtisNext.exe

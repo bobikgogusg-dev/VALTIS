@@ -1,16 +1,13 @@
-# VALTIS (v1.4.2)
+# VALTIS (v1.4.3)
 
 > Open-source cross-platform desktop VPN client (Windows 10/11 x64/ARM64/x86, Linux x64/ARM64 incl. Astra Linux / ALT Linux / RED OS / ChromeOS Crostini, macOS 12+ Apple Silicon/Intel/Universal + 13-target Headless CLI incl. Linux RISC-V/32-bit/ARMv7, FreeBSD x64/ARM64, OpenBSD x64) built on Wails v3 + Go + React/TypeScript with embedded sing-box 1.14, bundled Xray-core sidecar, native OS proxy/TUN engines, realistic Natural Earth 3D/2D map, strict proxy-only & per-location traffic accounting, 9-mode honest Ping 2.0 (`smart_universal` Top #1 default + owner custom ping + strict modes + Exit IP + 2-probe spike auto-recheck), per-subscription isolated settings & owner locks (`sub_policy.go`, adding Key #2 never resets Key #1), custom sounds & notifications (5 presets + `.wav`/`.mp3`/`.ogg` upload <= 2 MB + DND + templates), UI appearance customization (`appearance.go`), interactive Beginner Tour & FAQ, tolerant URI + Xray JSON parser, MSI in-place upgrade, and VALTIS-Aegis 5-gear protocol.
 
 ## Documentation Tracks
 
-### For Humans (Concise, Plain Language)
-- [User Guide Index (RU)](docs/guide/README.ru.md): Quickstart, MSI install, TUN service, LTE tips, troubleshooting
-- [User Guide Index (EN)](docs/guide/README.md): English quickstart and navigation
-- [Protocols Guide (RU)](docs/guide/PROTOCOLS.ru.md): Plain-language explanation of VALTIS-Aegis (XHTTP fork/profile) and all 12+ supported protocols
-- [Protocols Guide (EN)](docs/guide/PROTOCOLS.md): English protocols guide
-- [Settings & Locations Handbook A-Z (RU)](docs/guide/SETTINGS_AND_LOCATIONS.ru.md): Every setting, traffic counters, IP hiding & owner lock, mandatory HWID, UA spoofing, animations, window size, ping, background refresh
-- [Settings & Locations Handbook A-Z (EN)](docs/guide/SETTINGS_AND_LOCATIONS.md): English A-Z handbook
+### For Humans (Concise, Plain Language, 3 Languages: EN / RU / 中文)
+- [User Guide Index (EN)](docs/guide/README.md) · [RU](docs/guide/README.ru.md) · [中文](docs/guide/README.zh.md): Quickstart, MSI/Linux/macOS install, TUN service, LTE tips, troubleshooting
+- [Protocols & How-To Guide (EN)](docs/guide/PROTOCOLS.md) · [RU](docs/guide/PROTOCOLS.ru.md) · [中文](docs/guide/PROTOCOLS.zh.md): Step-by-step usage of VALTIS-Aegis (5 gears, XHTTP+xmux+ML-KEM, AnyTLS, RU-Bridge, Live Wave Autopilot, Feature Constructor), AUTO/LTE-AUTO Xray JSON balancers, third-party export, and all 12+ supported protocols
+- [Settings & Locations Handbook A-Z (EN)](docs/guide/SETTINGS_AND_LOCATIONS.md) · [RU](docs/guide/SETTINGS_AND_LOCATIONS.ru.md) · [中文](docs/guide/SETTINGS_AND_LOCATIONS.zh.md): Every setting, traffic counters, IP hiding & owner lock, mandatory HWID, UA spoofing, animations, window size, Ping 2.0, per-subscription isolation, custom sounds, appearance, beginner tour, and background refresh
 
 ### For AI Coding Agents (Exhaustive Technical Specifications)
 - [Architecture & Invariant Spec](docs/ai/ARCHITECTURE_AND_INVARIANT_SPEC.md): Process topology, Go backend truth source, Wails v3 bindings, DPAPI storage, Named Pipe IPC security, WFP Kill Switch, lifecycle locks, background refresh, traffic counters
@@ -35,7 +32,7 @@
 - `backend/core/xray_runner.go`: Dual-core Xray-core sidecar with per-launch random SOCKS5 auth, PE architecture verification, crash watchdog
 - `backend/core/fetch.go`: Subscription fetcher (HTTPS-only, mandatory `x-hwid`, UA spoof presets, active-tunnel proxy fallback, `hide-server-ip` policy, unlimited multiline description)
 - `backend/core/sub_background.go`: Jittered background subscription refresher (safe while VPN connected, zero connection drop)
-- `backend/core/subscription.go`: Tolerant URI parser (unescaped XHTTP `extra={...}`, raw `#fragment`, Hysteria2 `mport` + `obfs=salamander`, fail-closed `pinSHA256`, URI `vmess://`, `http(s)://`) + fail-closed Xray-core JSON outbound parser (`ParseSubscriptionWithStats`)
+- `backend/core/subscription.go`: Tolerant URI parser (unescaped XHTTP `extra={...}`, raw `#fragment`, Hysteria2 `mport` + `obfs=salamander`, fail-closed `pinSHA256`, Trojan XHTTP, URI `vmess://`, `http(s)://`) + full Xray/Happ JSON array & multi-outbound balancer parser (`RawXrayJSON`, preserving AUTO / LTE-AUTO configs with `burstObservatory` & `balancers`) (`ParseSubscriptionWithStats`)
 - `backend/core/traffic_monitor.go` + `backend/core/traffic_counters.go`: `ProxyTrafficBundle` (independent monotonic `proxy` vs `direct` vs `all` trackers attached before `inst.Start()`), pre-switch flush, DPAPI persistent lifetime + `PerLocation` stats + up to 3 custom counters
 - `frontend/src/components/RouteMapStage.tsx`: Self-hosted Natural Earth 110m (`world-atlas` + `topojson-client`, 177 real countries) 3D Orthographic Globe + 2D World Atlas (zero CDN)
 - `backend/core/urltest.go` + `backend/core/xray_batch_probe.go` + `backend/probe/ping_modes.go` + `backend/probe/spike.go`: 9-mode Ping 2.0 & Availability engine (`smart_universal` Top #1 default + strict Cloudflare/gstatic/CF-Trace+ExitIP/Worker + parallel Dual + Availability-Only + Handshake + TCP), shared Xray batch sidecar with broken-profile isolation, configurable execution order (`top_down` default), ping spike detection & auto-recheck, and per-subscription ping mode/endpoint overrides

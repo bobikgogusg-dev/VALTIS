@@ -15,6 +15,7 @@ import (
 	"github.com/sagernet/sing-box/option"
 	sjson "github.com/sagernet/sing/common/json"
 	M "github.com/sagernet/sing/common/metadata"
+	"golang.org/x/net/proxy"
 	"golang.org/x/sync/semaphore"
 
 	"valtis-next/backend/probe"
@@ -1018,52 +1019,87 @@ func runDirectLightModeBatch(
 }
 
 func runXrayQuickPing(ctx context.Context, p Profile, opts URLTestOptions, tunActive bool) probe.QuickResult {
-	label := "URLTest via Xray · XHTTP"
+	effMode, effCustom, effProv := opts.effectivePingForProfile(p)
+	label := modeMethodLabel(effMode, p.Protocol, effProv)
 	hostKind := probe.ClassifyHost(p.Address)
-	ms, epLabel, err := ProbeXrayProfileWithEndpoint(ctx, p, opts.Timeout, opts.ProviderEndpoint)
-	if err == nil && ms > 0 {
-		st := probe.QuickStatusOK
-		if ms >= probe.SlowLatencyThresholdMs {
-			st = probe.QuickStatusDegraded
+	epKey := quickCacheEndpointKey(effMode, effCustom, effProv)
+
+	sc, err := StartXraySidecar(p)
+	if err == nil {
+		defer sc.Stop()
+		var auth *proxy.Auth
+		if sc.Username() != "" && sc.Password() != "" {
+			auth = &proxy.Auth{User: sc.Username(), Password: sc.Password()}
 		}
-		probe.LogDebug("[quick-xray] loc=%s target=%s:%d latency=%dms endpoint=%s status=ok",
-			p.Name, p.Address, p.Port, ms, epLabel)
-		return probe.QuickResult{
-			LocationID:    p.ID,
-			Name:          p.Name,
-			Protocol:      p.Protocol,
-			Target:        p.Address,
-			Method:        probe.LayerProtocol,
-			MethodLabel:   label,
-			EndpointLabel: epLabel,
-			OutboundUsed:  "xray-sidecar",
-			TUNActive:     tunActive,
-			Slow:          ms >= probe.SlowLatencyThresholdMs,
-			LatencyMs:     ms,
-			RawProbes:     []int{ms},
-			Status:        st,
-			HostKind:      hostKind,
-			CacheSource:   probe.CacheSourceLive,
-			Timestamp:     time.Now(),
+		var dialer proxy.Dialer
+		dialer, err = proxy.SOCKS5("tcp", fmt.Sprintf("127.0.0.1:%d", sc.Port()), auth, proxy.Direct)
+		if err == nil {
+			cd, hasCtx := dialer.(proxy.ContextDialer)
+			dialFn := func(c context.Context, network, addr string) (net.Conn, error) {
+				if hasCtx {
+					return cd.DialContext(c, network, addr)
+				}
+				return dialer.Dial(network, addr)
+			}
+			out, perr := runHTTPProbeOverDialer(ctx, dialFn, effMode, effCustom, effProv, opts.Timeout)
+			if perr == nil && out.LatencyMs > 0 {
+				st := probe.QuickStatusOK
+				if effMode != probe.QuickModeAvailability && out.LatencyMs >= probe.SlowLatencyThresholdMs {
+					st = probe.QuickStatusDegraded
+				}
+				exitIP := out.ExitIP
+				if opts.LockedIPs[p.ID] {
+					exitIP = ""
+				}
+				probe.LogDebug("[quick-xray] loc=%s target=%s:%d latency=%dms endpoint=%s status=ok",
+					p.Name, p.Address, p.Port, out.LatencyMs, out.EndpointLabel)
+				return probe.QuickResult{
+					LocationID:       p.ID,
+					Name:             p.Name,
+					Protocol:         p.Protocol,
+					Target:           p.Address,
+					Method:           probe.LayerProtocol,
+					MethodLabel:      label,
+					EndpointLabel:    out.EndpointLabel,
+					EndpointKey:      epKey,
+					QuickMode:        string(effMode),
+					AvailabilityOnly: effMode == probe.QuickModeAvailability,
+					CloudflareColo:   out.CloudflareColo,
+					ExitIP:           exitIP,
+					OutboundUsed:     "xray-sidecar",
+					TUNActive:        tunActive || opts.OwnVPNActive,
+					Slow:             effMode != probe.QuickModeAvailability && out.LatencyMs >= probe.SlowLatencyThresholdMs,
+					LatencyMs:        out.LatencyMs,
+					RawProbes:        []int{out.LatencyMs},
+					Status:           st,
+					HostKind:         hostKind,
+					CacheSource:      probe.CacheSourceLive,
+					Timestamp:        time.Now(),
+				}
+			}
+			err = perr
 		}
 	}
 	if ctx.Err() != nil {
 		return makeURLTestCancelledResult(p, label)
 	}
-	// Check raw TCP reachability for honest degraded diagnostics (TCP OK vs dead server)
+	// Check raw TCP reachability for honest degraded diagnostics ONLY when subscription IP is not owner-locked
 	tcpOK := false
-	if p.Address != "" && p.Port > 0 {
+	if !opts.LockedIPs[p.ID] && p.Address != "" && p.Port > 0 {
 		if c, derr := net.DialTimeout("tcp", net.JoinHostPort(p.Address, fmt.Sprintf("%d", p.Port)), 1200*time.Millisecond); derr == nil {
 			_ = c.Close()
 			tcpOK = true
 		}
 	}
-	errCode := "timeout"
+	errCode := classifyURLTestError(err)
 	if err != nil && strings.Contains(strings.ToLower(err.Error()), "xray.exe") {
 		errCode = "xray_missing"
 	}
 	res := makeURLTestErrorResult(p, label, errCode)
-	res.TUNActive = tunActive
+	res.TUNActive = tunActive || opts.OwnVPNActive
+	res.QuickMode = string(effMode)
+	res.EndpointKey = epKey
+	res.AvailabilityOnly = effMode == probe.QuickModeAvailability
 	res.TCPFallbackOK = tcpOK
 	if tcpOK {
 		res.Status = probe.QuickStatusDegraded

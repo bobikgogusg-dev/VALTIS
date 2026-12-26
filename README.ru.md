@@ -1,6 +1,6 @@
 # VALTIS
 
-[English](README.md) | **Русский** | [Руководство от А до Я](docs/guide/README.ru.md) | [Для ИИ-агентов (`llms.txt`)](llms.txt)
+[English](README.md) | **Русский** | [中文](README.zh.md) | [Руководство от А до Я](docs/guide/README.ru.md) | [Для ИИ-агентов (`llms.txt`)](llms.txt)
 
 Open-source кроссплатформенный VPN-клиент для ПК (**Windows 10/11, Linux вкл. Astra Linux / ALT Linux / РЕД ОС, macOS + консольный CLI**) на базе **Wails v3 + Go + React/TypeScript** со встроенным ядром **sing-box 1.14** (включая нативный **AnyTLS**), встроенным сайдкаром **Xray-core** (XHTTP + постквантовый ML-KEM-768 + единый пакетный пробер), нативной Windows-службой **Wintun TUN** / Linux TUN (`CAP_NET_ADMIN`) + GNOME/KDE прокси / macOS `networksetup` + `utun`, WFP Kill Switch, умной маршрутизацией (`.srs` рулсеты, Multi-Hop, split tunneling, анти-шпионский блок трекеров), **9-режимным честным движком Пинг 2.0 и проверкой доступности** (по умолчанию **Умный авто** Топ #1 + кастомный эндпоинт владельца + строгие режимы + Exit IP + автоперепроверка скачков), **изолированными настройками для каждой подписки и замками владельца** (добавление 2-го ключа никогда не сбрасывает 1-й), **кастомными звуками и уведомлениями** (5 пресетов + загрузка своих `.wav`/`.mp3`/`.ogg` + DND + шаблоны), **гибкой кастомизацией интерфейса** (акцентный цвет, плотность списка, масштаб шрифта, скрытие виджетов), интерактивным гидом **«Я новичок» и FAQ**, реалистичной 3D/2D-картой Natural Earth, точным учетом только VPN-трафика по локациям (+ до 3 своих счетчиков), фоновым обновлением подписок при включенном VPN и единым волно-адаптивным протоколом **`VALTIS-Aegis`** (`valtis-aegis://`).
 
@@ -33,7 +33,7 @@ Open-source кроссплатформенный VPN-клиент для ПК (*
 
 | Для кого | Раздел | Что внутри |
 |---|---|---|
-| **Для пользователей (просто и кратко)** | [Руководство от А до Я (RU)](docs/guide/README.ru.md) · [User Guide (EN)](docs/guide/README.md) | Быстрый старт и LTE, [Протоколы (XHTTP/Aegis + все 12+)](docs/guide/PROTOCOLS.ru.md), [Справочник всех настроек и локаций](docs/guide/SETTINGS_AND_LOCATIONS.ru.md) |
+| **Для пользователей (просто и кратко)** | [Руководство от А до Я (RU)](docs/guide/README.ru.md) · [User Guide (EN)](docs/guide/README.md) · [使用指南 (中文)](docs/guide/README.zh.md) | Быстрый старт и LTE, [Как использовать улучшенные протоколы (XHTTP/Aegis + AUTO/LTE-AUTO + все 12+)](docs/guide/PROTOCOLS.ru.md), [Справочник всех настроек и локаций](docs/guide/SETTINGS_AND_LOCATIONS.ru.md) |
 | **Для ИИ-агентов и инженеров (максимум деталей)** | [`llms.txt`](llms.txt) · [`docs/ai/`](docs/ai/ARCHITECTURE_AND_INVARIANT_SPEC.md) | [Архитектура и инварианты](docs/ai/ARCHITECTURE_AND_INVARIANT_SPEC.md), [Спецификация VALTIS-Aegis и XHTTP](docs/ai/VALTIS_AEGIS_XHTTP_SPEC.md), [Матрица протоколов, заголовков и конфигов](docs/ai/PROTOCOLS_AND_CONFIG_MATRIX.md), [Аудит языка и оптимизации ядра](docs/CORE_OPTIMIZATION_AUDIT.md) |
 
 ---
@@ -133,7 +133,7 @@ Open-source кроссплатформенный VPN-клиент для ПК (*
 powershell -ExecutionPolicy Bypass -File .\scripts\build_all.ps1 -Arch amd64
 
 # Проверка хеша перед запуском
-Get-FileHash .\VALTIS-1.4.2-x64.msi -Algorithm SHA256
+Get-FileHash .\VALTIS-1.4.3-x64.msi -Algorithm SHA256
 ```
 
 ## Лицензия

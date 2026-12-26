@@ -1556,6 +1556,7 @@ export class Profile {
     "chainEntryId"?: string;
     "latencyMs": number;
     "rawUri": string;
+    "rawXrayJson"?: string;
     "outbound": { [_ in string]?: any };
 
     /** Creates a new Profile instance. */
@@ -1596,13 +1597,13 @@ export class Profile {
      */
     static createFrom($$source: any = {}): Profile {
         const $$createField8_0 = $$createType19;
-        const $$createField12_0 = $$createType20;
+        const $$createField13_0 = $$createType20;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("style" in $$parsedSource) {
             $$parsedSource["style"] = $$createField8_0($$parsedSource["style"]);
         }
         if ("outbound" in $$parsedSource) {
-            $$parsedSource["outbound"] = $$createField12_0($$parsedSource["outbound"]);
+            $$parsedSource["outbound"] = $$createField13_0($$parsedSource["outbound"]);
         }
         return new Profile($$parsedSource as Partial<Profile>);
     }

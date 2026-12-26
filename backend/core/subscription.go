@@ -16,19 +16,20 @@ import (
 
 // Profile represents a parsed server entry ready for sing-box execution and React rendering.
 type Profile struct {
-	ID         string         `json:"id"`
-	SubID      string         `json:"subId,omitempty"`
-	Name       string         `json:"name"`
-	Protocol   string         `json:"protocol"`
-	Address    string         `json:"address"`
-	Port       int            `json:"port"`
-	Country    string         `json:"country"`
+	ID           string         `json:"id"`
+	SubID        string         `json:"subId,omitempty"`
+	Name         string         `json:"name"`
+	Protocol     string         `json:"protocol"`
+	Address      string         `json:"address"`
+	Port         int            `json:"port"`
+	Country      string         `json:"country"`
 	CustomIcon   string         `json:"customIcon,omitempty"`
 	Style        *CardStyle     `json:"style,omitempty"`
 	ChainEntryID string         `json:"chainEntryId,omitempty"`
 	LatencyMs    int            `json:"latencyMs"`
-	RawURI     string         `json:"rawUri"`
-	Outbound   map[string]any `json:"outbound"`
+	RawURI       string         `json:"rawUri"`
+	RawXrayJSON  string         `json:"rawXrayJson,omitempty"`
+	Outbound     map[string]any `json:"outbound"`
 }
 
 // ParseSubscription parses raw text containing one or more URI schemes (or a base64/base64url subscription payload).
@@ -638,7 +639,8 @@ func parseHysteria2URI(raw string) (Profile, error) {
 
 func parseJSONOutbounds(raw string) ([]Profile, int, error) {
 	var list []map[string]any
-	if strings.HasPrefix(raw, "[") {
+	isArray := strings.HasPrefix(raw, "[")
+	if isArray {
 		if err := json.Unmarshal([]byte(raw), &list); err != nil {
 			return nil, 0, fmt.Errorf("subscription: invalid json array: %w", err)
 		}
@@ -648,6 +650,13 @@ func parseJSONOutbounds(raw string) ([]Profile, int, error) {
 			return nil, 0, fmt.Errorf("subscription: invalid json object: %w", err)
 		}
 		if obs, ok := single["outbounds"].([]any); ok && len(obs) > 0 {
+			// If this single JSON document is a named full Xray AUTO/balancer profile (has remarks + balancers/observatory),
+			// keep it intact as ONE multi-outbound profile instead of shattering its balancer slots!
+			if hasFullXrayBalancerOrRemarks(single) {
+				if fp, ok := parseFullXrayConfigProfile(single, 0); ok {
+					return []Profile{fp}, 0, nil
+				}
+			}
 			for _, item := range obs {
 				if m, ok := item.(map[string]any); ok {
 					list = append(list, m)
@@ -661,6 +670,15 @@ func parseJSONOutbounds(raw string) ([]Profile, int, error) {
 	profiles := make([]Profile, 0, len(list))
 	skipped := 0
 	for i, ob := range list {
+		// 0. Full Xray/Happ JSON config element inside a JSON array (e.g. AUTO / LTE-AUTO / multi-outbound balancer configs)
+		if _, hasOutbounds := ob["outbounds"].([]any); hasOutbounds {
+			if fp, ok := parseFullXrayConfigProfile(ob, i); ok {
+				profiles = append(profiles, fp)
+			} else if !isBlackholeOnlyXrayConfig(ob) {
+				skipped++
+			}
+			continue
+		}
 		// 1. Native sing-box outbound format (`type` + `server` + `server_port`)
 		typ, _ := ob["type"].(string)
 		if typ != "" {
@@ -704,6 +722,170 @@ func parseJSONOutbounds(raw string) ([]Profile, int, error) {
 		return nil, skipped, errors.New("subscription: json contains no valid outbounds")
 	}
 	return profiles, skipped, nil
+}
+
+// hasFullXrayBalancerOrRemarks reports whether a single JSON config object represents one complete
+// multi-outbound Xray AUTO/balancer profile (rather than a flat {outbounds:[...]} bundle).
+func hasFullXrayBalancerOrRemarks(doc map[string]any) bool {
+	if strings.TrimSpace(asJSONString(doc["remarks"])) == "" {
+		return false
+	}
+	if _, ok := doc["burstObservatory"].(map[string]any); ok {
+		return true
+	}
+	if _, ok := doc["observatory"].(map[string]any); ok {
+		return true
+	}
+	if rt, ok := doc["routing"].(map[string]any); ok {
+		if bals, ok := rt["balancers"].([]any); ok && len(bals) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// isBlackholeOnlyXrayConfig returns true for informational/stub Happ JSON cards containing only blackhole/freedom outbounds.
+func isBlackholeOnlyXrayConfig(doc map[string]any) bool {
+	obs, ok := doc["outbounds"].([]any)
+	if !ok || len(obs) == 0 {
+		return false
+	}
+	hasAny := false
+	for _, it := range obs {
+		m, _ := it.(map[string]any)
+		if m == nil {
+			continue
+		}
+		p := strings.ToLower(strings.TrimSpace(asJSONString(m["protocol"])))
+		if p == "" {
+			continue
+		}
+		hasAny = true
+		if p != "blackhole" && p != "freedom" && p != "dns" && p != "loopback" {
+			return false
+		}
+	}
+	return hasAny
+}
+
+// parseFullXrayConfigProfile parses one complete Xray/Happ JSON config object (such as AUTO #1..#5, LTE-AUTO,
+// or single-node Happ JSON with `remarks` + `outbounds`) into a VALTIS Profile.
+// Multi-outbound / balancer / XHTTP configs preserve the full sanitized Xray JSON in Profile.RawXrayJSON
+// so Xray-core executes the exact balancer, burstObservatory, xmux, and XHTTP transport natively!
+func parseFullXrayConfigProfile(doc map[string]any, idx int) (Profile, bool) {
+	rawObs, ok := doc["outbounds"].([]any)
+	if !ok || len(rawObs) == 0 {
+		return Profile{}, false
+	}
+	var proxyProfiles []Profile
+	hasDialerChain := false
+	for oi, item := range rawObs {
+		m, ok := item.(map[string]any)
+		if !ok || m == nil {
+			continue
+		}
+		proto := strings.ToLower(strings.TrimSpace(asJSONString(m["protocol"])))
+		if proto == "" || proto == "freedom" || proto == "blackhole" || proto == "dns" || proto == "loopback" {
+			continue
+		}
+		// Check if any proxy outbound uses internal dialerProxy/proxySettings chaining (common in multi-hop / fragment AUTO configs).
+		if ss, ok := m["streamSettings"].(map[string]any); ok {
+			if so, ok := ss["sockopt"].(map[string]any); ok {
+				if dp, dpOK, _ := jsonFieldCI(so, "dialerProxy"); dpOK && hasNonEmptyJSONValue(dp) {
+					hasDialerChain = true
+				}
+			}
+		}
+		if ps, psOK, _ := jsonFieldCI(m, "proxySettings"); psOK && ps != nil {
+			if pm, ok := ps.(map[string]any); ok {
+				if tv, tvOK, _ := jsonFieldCI(pm, "tag"); tvOK && hasNonEmptyJSONValue(tv) {
+					hasDialerChain = true
+				}
+			}
+		}
+		if xp, ok := parseXrayJSONOutbound(m, oi); ok {
+			proxyProfiles = append(proxyProfiles, xp)
+		} else if xp, ok := parseXrayJSONOutboundRelaxedForFullConfig(m, oi); ok {
+			proxyProfiles = append(proxyProfiles, xp)
+		}
+	}
+	if len(proxyProfiles) == 0 {
+		return Profile{}, false
+	}
+
+	primary := proxyProfiles[0]
+	remarks := strings.TrimSpace(asJSONString(doc["remarks"]))
+	if remarks == "" {
+		if meta, ok := doc["meta"].(map[string]any); ok {
+			remarks = strings.TrimSpace(asJSONString(meta["name"]))
+		}
+	}
+	if remarks != "" {
+		primary.Name = remarks
+		primary.Country = DetectCountry(remarks)
+	}
+
+	hasBalancers := false
+	if _, ok := doc["burstObservatory"].(map[string]any); ok {
+		hasBalancers = true
+	}
+	if _, ok := doc["observatory"].(map[string]any); ok {
+		hasBalancers = true
+	}
+	if rt, ok := doc["routing"].(map[string]any); ok {
+		if bals, ok := rt["balancers"].([]any); ok && len(bals) > 0 {
+			hasBalancers = true
+		}
+	}
+
+	// Preserve full Xray JSON whenever this profile uses multiple outbounds, balancers/observatory,
+	// internal dialerProxy/proxySettings chains, or Xray-only transports (XHTTP / SplitHTTP / ML-KEM).
+	needsFullXray := len(proxyProfiles) > 1 || hasBalancers || hasDialerChain || RequiresXrayCore(primary)
+	rawDocBytes, err := json.Marshal(doc)
+	if err != nil {
+		return Profile{}, false
+	}
+	if needsFullXray {
+		primary.RawXrayJSON = string(rawDocBytes)
+	}
+	primary.ID = shortID(fmt.Sprintf("xrayfull:%d:%s:%s", idx, primary.Name, string(rawDocBytes)))
+	return primary, true
+}
+
+// parseXrayJSONOutboundRelaxedForFullConfig extracts display metadata (protocol, host, port, transport)
+// for outbounds inside a complete Xray JSON config that use internal dialerProxy/proxySettings chaining
+// (which will be executed natively by Xray-core with all referenced sibling outbounds intact).
+func parseXrayJSONOutboundRelaxedForFullConfig(raw map[string]any, idx int) (Profile, bool) {
+	clone := make(map[string]any, len(raw))
+	for k, v := range raw {
+		if strings.EqualFold(k, "proxySettings") {
+			continue
+		}
+		if strings.EqualFold(k, "streamSettings") {
+			if ss, ok := v.(map[string]any); ok {
+				ssCopy := make(map[string]any, len(ss))
+				for sk, sv := range ss {
+					if strings.EqualFold(sk, "sockopt") {
+						if so, ok := sv.(map[string]any); ok {
+							soCopy := make(map[string]any, len(so))
+							for okk, ovv := range so {
+								if !strings.EqualFold(okk, "dialerProxy") {
+									soCopy[okk] = ovv
+								}
+							}
+							ssCopy[sk] = soCopy
+							continue
+						}
+					}
+					ssCopy[sk] = sv
+				}
+				clone[k] = ssCopy
+				continue
+			}
+		}
+		clone[k] = v
+	}
+	return parseXrayJSONOutbound(clone, idx)
 }
 
 // parseXrayJSONOutbound translates an Xray-core JSON outbound (used by Happ / 3x-ui / Remnawave JSON exports)
@@ -891,13 +1073,12 @@ func parseXrayJSONOutbound(raw map[string]any, idx int) (Profile, bool) {
 			}
 			sni := firstNonEmpty(strings.TrimSpace(asJSONString(tlsSet["serverName"])), host)
 			fp := firstNonEmpty(strings.TrimSpace(asJSONString(tlsSet["fingerprint"])), "chrome")
+			// Hardened: ignore untrusted allowInsecure=true in imported Xray JSON to prevent MITM downgrade!
 			tlsObj := map[string]any{
 				"enabled":     true,
 				"server_name": sni,
+				"insecure":    false,
 				"utls":        map[string]any{"enabled": true, "fingerprint": fp},
-			}
-			if allowInsec, ok := tlsSet["allowInsecure"].(bool); ok && allowInsec {
-				tlsObj["insecure"] = true
 			}
 			ob["tls"] = tlsObj
 		case "reality":
@@ -980,6 +1161,24 @@ func parseXrayJSONOutbound(raw map[string]any, idx int) (Profile, bool) {
 			}
 			if extra, ok := xSet["extra"]; ok && extra != nil {
 				tr["extra"] = extra
+			}
+			ob["transport"] = tr
+		case "http", "h2":
+			hSet, _ := stream["httpSettings"].(map[string]any)
+			tr := map[string]any{
+				"type": "http",
+				"path": firstNonEmpty(strings.TrimSpace(asJSONString(hSet["path"])), "/"),
+			}
+			if hosts, ok := hSet["host"].([]any); ok && len(hosts) > 0 {
+				var hs []string
+				for _, hv := range hosts {
+					if s := strings.TrimSpace(asJSONString(hv)); s != "" {
+						hs = append(hs, s)
+					}
+				}
+				if len(hs) > 0 {
+					tr["host"] = hs
+				}
 			}
 			ob["transport"] = tr
 		default:

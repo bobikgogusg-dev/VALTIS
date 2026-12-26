@@ -11,7 +11,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,12 +22,16 @@ import (
 	"golang.org/x/net/proxy"
 
 	"valtis-next/backend/packet"
+	"valtis-next/backend/probe"
 	"valtis-next/backend/protocols/aegis"
 )
 
-// RequiresXrayCore reports whether a profile uses Xray-specific transports or encryption
-// (e.g. XHTTP / SplitHTTP, VLESS ML-KEM-768, or VALTIS-Aegis XHTTP/CDN gears) not natively supported by sing-box.
+// RequiresXrayCore reports whether a profile uses Xray-specific transports, encryption, or full Xray JSON balancers
+// (e.g. XHTTP / SplitHTTP, VLESS ML-KEM-768, AUTO/LTE-AUTO Xray JSON balancers, or VALTIS-Aegis XHTTP/CDN gears).
 func RequiresXrayCore(p Profile) bool {
+	if strings.TrimSpace(p.RawXrayJSON) != "" {
+		return true
+	}
 	if strings.EqualFold(p.Protocol, aegis.TypeName) || strings.EqualFold(p.Protocol, aegis.TypeAlias) {
 		if cfg, err := aegis.ParseURI(p.RawURI); err == nil {
 			// Only engage Xray sidecar for real remote endpoints with XHTTP/CDN gears when xray.exe exists.
@@ -39,7 +42,7 @@ func RequiresXrayCore(p Profile) bool {
 		return false
 	}
 	if raw := strings.TrimSpace(p.RawURI); raw != "" {
-		if u, err := url.Parse(raw); err == nil {
+		if u, _, _, err := parseTolerantProxyURI(raw); err == nil {
 			q := u.Query()
 			typ := strings.ToLower(strings.TrimSpace(q.Get("type")))
 			if typ == "xhttp" || typ == "splithttp" {
@@ -140,12 +143,20 @@ func BuildXrayConfigJSONWithAuth(p Profile, socksPort int, socksUser, socksPass 
 
 // BuildXrayConfigJSONWithOptions builds a hardened Xray-core JSON config applying per-subscription / global
 // packet.TuningConfig (HandshakeShield, Anti16KBGuard, Fragmentation, XHTTP 16KB padding, REALITY-safe 1-3 packet split).
+// Supports: full Xray JSON configs (AUTO / LTE-AUTO multi-outbound balancers), valtis-aegis://, vless://, trojan://,
+// and single-outbound JSON profiles with empty RawURI.
 func BuildXrayConfigJSONWithOptions(p Profile, socksPort int, socksUser, socksPass string, tuning *packet.TuningConfig) ([]byte, error) {
 	if socksPort <= 0 {
 		return nil, errors.New("xray: invalid socks port")
 	}
+	if strings.TrimSpace(p.RawXrayJSON) != "" {
+		return buildHardenedFullXrayConfig(p.RawXrayJSON, socksPort, socksUser, socksPass, tuning)
+	}
 	raw := strings.TrimSpace(p.RawURI)
 	if raw == "" {
+		if p.Outbound != nil {
+			return buildXrayConfigFromOutboundMap(p, socksPort, socksUser, socksPass, tuning)
+		}
 		return nil, errors.New("xray: profile missing raw URI")
 	}
 	var aegisFrag aegis.TLSFragmentConfig
@@ -162,18 +173,19 @@ func BuildXrayConfigJSONWithOptions(p Profile, socksPort int, socksUser, socksPa
 		}
 		raw = vlessURI
 	}
-	u, err := url.Parse(raw)
+	u, _, _, err := parseTolerantProxyURI(raw)
 	if err != nil {
 		return nil, fmt.Errorf("xray: parse uri: %w", err)
 	}
-	if !strings.EqualFold(u.Scheme, "vless") {
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "vless" && scheme != "trojan" {
 		return nil, fmt.Errorf("xray: unsupported scheme %q for xray sidecar", u.Scheme)
 	}
 	uid := strings.TrimSpace(u.User.Username())
 	host := strings.TrimSpace(u.Hostname())
 	port := parsePortOr(u.Port(), 443)
 	if uid == "" || host == "" {
-		return nil, errors.New("xray: missing uuid or server host")
+		return nil, errors.New("xray: missing credentials or server host")
 	}
 
 	q := u.Query()
@@ -191,7 +203,11 @@ func BuildXrayConfigJSONWithOptions(p Profile, socksPort int, socksUser, socksPa
 	}
 	security := strings.ToLower(strings.TrimSpace(q.Get("security")))
 	if security == "" {
-		security = "none"
+		if scheme == "trojan" {
+			security = "tls"
+		} else {
+			security = "none"
+		}
 	}
 	sni := strings.TrimSpace(q.Get("sni"))
 	if sni == "" {
@@ -227,8 +243,8 @@ func BuildXrayConfigJSONWithOptions(p Profile, socksPort int, socksUser, socksPa
 		streamSettings["realitySettings"] = map[string]any{
 			"serverName":  sni,
 			"fingerprint": fp,
-			"publicKey":   strings.TrimSpace(q.Get("pbk")),
-			"shortId":     strings.TrimSpace(q.Get("sid")),
+			"publicKey":   strings.TrimSpace(firstNonEmpty(q.Get("pbk"), q.Get("publicKey"))),
+			"shortId":     strings.TrimSpace(firstNonEmpty(q.Get("sid"), q.Get("shortId"))),
 			"spiderX":     strings.TrimSpace(q.Get("spx")),
 		}
 	}
@@ -270,6 +286,7 @@ func BuildXrayConfigJSONWithOptions(p Profile, socksPort int, socksUser, socksPa
 			}
 			xhttpCfg["extra"] = extraMap
 		}
+		sanitizeXHTTPXmux(xhttpCfg)
 		streamSettings["xhttpSettings"] = xhttpCfg
 	case "ws":
 		wsCfg := map[string]any{"path": q.Get("path")}
@@ -283,14 +300,6 @@ func BuildXrayConfigJSONWithOptions(p Profile, socksPort int, socksUser, socksPa
 		}
 	}
 
-	userObj := map[string]any{
-		"id":         uid,
-		"encryption": enc,
-	}
-	if flow != "" && network == "tcp" {
-		userObj["flow"] = flow
-	}
-
 	socksSettings := map[string]any{
 		"auth": "noauth",
 		"udp":  true,
@@ -302,8 +311,31 @@ func BuildXrayConfigJSONWithOptions(p Profile, socksPort int, socksUser, socksPa
 		}
 	}
 
-	outbounds := []map[string]any{
-		{
+	var proxyOutbound map[string]any
+	if scheme == "trojan" {
+		proxyOutbound = map[string]any{
+			"tag":      "proxy",
+			"protocol": "trojan",
+			"settings": map[string]any{
+				"servers": []map[string]any{
+					{
+						"address":  host,
+						"port":     port,
+						"password": uid,
+					},
+				},
+			},
+			"streamSettings": streamSettings,
+		}
+	} else {
+		userObj := map[string]any{
+			"id":         uid,
+			"encryption": enc,
+		}
+		if flow != "" && network == "tcp" {
+			userObj["flow"] = flow
+		}
+		proxyOutbound = map[string]any{
 			"tag":      "proxy",
 			"protocol": "vless",
 			"settings": map[string]any{
@@ -316,7 +348,11 @@ func BuildXrayConfigJSONWithOptions(p Profile, socksPort int, socksUser, socksPa
 				},
 			},
 			"streamSettings": streamSettings,
-		},
+		}
+	}
+
+	outbounds := []map[string]any{
+		proxyOutbound,
 		{
 			"tag":      "direct",
 			"protocol": "freedom",
@@ -420,6 +456,486 @@ func BuildXrayConfigJSONWithOptions(p Profile, socksPort int, socksUser, socksPa
 		"outbounds": outbounds,
 	}
 
+	return json.MarshalIndent(doc, "", "  ")
+}
+
+// sanitizeXHTTPXmux enforces Xray 26.x mutual exclusion between xmux.maxConcurrency and xmux.maxConnections.
+func sanitizeXHTTPXmux(xhttpCfg map[string]any) {
+	if xhttpCfg == nil {
+		return
+	}
+	extra, ok := xhttpCfg["extra"].(map[string]any)
+	if !ok || extra == nil {
+		return
+	}
+	xmux, ok := extra["xmux"].(map[string]any)
+	if !ok || xmux == nil {
+		return
+	}
+	if mc, hasMC := xmux["maxConcurrency"]; hasMC && mc != nil && mc != "" && mc != 0 && mc != float64(0) {
+		delete(xmux, "maxConnections")
+	}
+}
+
+func containsGeoAssetRef(vals []any) bool {
+	for _, v := range vals {
+		if s, ok := v.(string); ok {
+			ls := strings.ToLower(strings.TrimSpace(s))
+			if strings.HasPrefix(ls, "geosite:") || strings.HasPrefix(ls, "geoip:") || strings.HasPrefix(ls, "ext:") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func filterNonGeoStrings(vals []any) []any {
+	out := make([]any, 0, len(vals))
+	for _, v := range vals {
+		if s, ok := v.(string); ok {
+			ls := strings.ToLower(strings.TrimSpace(s))
+			if strings.HasPrefix(ls, "geosite:") || strings.HasPrefix(ls, "geoip:") || strings.HasPrefix(ls, "ext:") {
+				continue
+			}
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func deleteKeyCI(m map[string]any, target string) {
+	if m == nil {
+		return
+	}
+	for k := range m {
+		if strings.EqualFold(k, target) {
+			delete(m, k)
+		}
+	}
+}
+
+func sanitizeStreamSettingsSecurity(ss map[string]any, tuning *packet.TuningConfig) {
+	if ss == nil {
+		return
+	}
+	for k, v := range ss {
+		switch strings.ToLower(k) {
+		case "tlssettings":
+			if tlsSet, ok := v.(map[string]any); ok {
+				// Enforce strict TLS verification and block arbitrary file writes via masterKeyLog!
+				deleteKeyCI(tlsSet, "masterKeyLog")
+				deleteKeyCI(tlsSet, "allowInsecure")
+				tlsSet["allowInsecure"] = false
+				if tuning != nil && strings.TrimSpace(tuning.UTLSFingerprint) != "" {
+					if strings.TrimSpace(asJSONString(tlsSet["fingerprint"])) == "" {
+						tlsSet["fingerprint"] = strings.TrimSpace(tuning.UTLSFingerprint)
+					}
+				}
+			}
+		case "realitysettings":
+			if realSet, ok := v.(map[string]any); ok {
+				deleteKeyCI(realSet, "masterKeyLog")
+				if tuning != nil && strings.TrimSpace(tuning.UTLSFingerprint) != "" {
+					if strings.TrimSpace(asJSONString(realSet["fingerprint"])) == "" {
+						realSet["fingerprint"] = strings.TrimSpace(tuning.UTLSFingerprint)
+					}
+				}
+			}
+		case "xhttpsettings", "splithttpsettings":
+			if xh, ok := v.(map[string]any); ok {
+				if tuning != nil && tuning.Anti16KBGuard && tuning.XHTTPPadding {
+					extraMap, ok := xh["extra"].(map[string]any)
+					if !ok || extraMap == nil {
+						extraMap = map[string]any{}
+					}
+					if _, hasPad := extraMap["xPaddingBytes"]; !hasPad {
+						extraMap["xPaddingBytes"] = "100-1000"
+					}
+					if _, hasObfs := extraMap["xPaddingObfsMode"]; !hasObfs {
+						extraMap["xPaddingObfsMode"] = true
+					}
+					xh["extra"] = extraMap
+				}
+				sanitizeXHTTPXmux(xh)
+				if extraMap, ok := xh["extra"].(map[string]any); ok {
+					if dlMap, ok := extraMap["downloadSettings"].(map[string]any); ok {
+						sanitizeStreamSettingsSecurity(dlMap, tuning)
+					}
+				}
+			}
+		}
+	}
+}
+
+func sanitizeObservatoryURL(raw string) string {
+	clean, err := probe.ValidateProbeURL(raw, false, false)
+	if err != nil || !strings.HasPrefix(strings.ToLower(clean), "https://") {
+		return "https://cp.cloudflare.com/generate_204"
+	}
+	return clean
+}
+
+// buildHardenedFullXrayConfig takes an imported full Xray JSON profile (e.g. AUTO #1..#5, LTE-AUTO, or Happ multi-outbound
+// balancer config) and hardens it for VALTIS sidecar execution:
+//   - Replaces all inbounds with ONE authenticated loopback 127.0.0.1:<socksPort> SOCKS5 inbound ("socks-in").
+//   - Replaces log with warning-only stdout (zero arbitrary file write paths).
+//   - Strips masterKeyLog, api/stats/fakedns, burstObservatory.pingConfig.connectivity (SSRF), and ALL geosite:/geoip:/ext: refs.
+//   - Drops any untrusted routing rules targeting freedom/direct outbounds (preventing direct-route leaks).
+//   - Enforces allowInsecure=false on all TLS outbounds, fixes Xray 26.x xmux mutual exclusion, and applies tuning.
+//   - Guarantees "socks-in" routes cleanly to the profile's primary balancerTag (or primary proxy outbound).
+func buildHardenedFullXrayConfig(rawJSON string, socksPort int, socksUser, socksPass string, tuning *packet.TuningConfig) ([]byte, error) {
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(rawJSON), &doc); err != nil {
+		return nil, fmt.Errorf("xray: invalid full json config: %w", err)
+	}
+	rawObs, ok := doc["outbounds"].([]any)
+	if !ok || len(rawObs) == 0 {
+		return nil, errors.New("xray: full json config missing outbounds")
+	}
+
+	// Sanitize outbounds: enforce allowInsecure=false, strip masterKeyLog, sanitize xmux, track freedom tags & primary proxy tag.
+	firstProxyTag := ""
+	freedomTags := map[string]bool{}
+	for i, it := range rawObs {
+		m, ok := it.(map[string]any)
+		if !ok || m == nil {
+			continue
+		}
+		proto := strings.ToLower(strings.TrimSpace(asJSONString(m["protocol"])))
+		tag := strings.TrimSpace(asJSONString(m["tag"]))
+		if tag == "" {
+			tag = fmt.Sprintf("out-%d", i)
+			m["tag"] = tag
+		}
+		if proto == "freedom" {
+			freedomTags[tag] = true
+		}
+		if firstProxyTag == "" && proto != "" && proto != "freedom" && proto != "blackhole" && proto != "dns" && proto != "loopback" {
+			firstProxyTag = tag
+		}
+		if ss, ok := m["streamSettings"].(map[string]any); ok {
+			sanitizeStreamSettingsSecurity(ss, tuning)
+		}
+	}
+	if firstProxyTag == "" {
+		return nil, errors.New("xray: full json config contains no proxy outbound")
+	}
+
+	// Sanitize DNS block: drop geosite:/geoip:/ext: from domains, expectIPs, expectedIPs, unexpectedIPs.
+	if dnsObj, ok := doc["dns"].(map[string]any); ok {
+		if srvs, ok := dnsObj["servers"].([]any); ok {
+			cleanSrvs := make([]any, 0, len(srvs))
+			for _, sv := range srvs {
+				if sm, ok := sv.(map[string]any); ok {
+					dropServer := false
+					for _, dk := range []string{"domains", "expectIPs", "expectedIPs", "unexpectedIPs"} {
+						if vals, ok := sm[dk].([]any); ok && containsGeoAssetRef(vals) {
+							filtered := filterNonGeoStrings(vals)
+							if len(filtered) == 0 {
+								if dk == "domains" {
+									dropServer = true
+									break
+								}
+								delete(sm, dk)
+							} else {
+								sm[dk] = filtered
+							}
+						}
+					}
+					if !dropServer {
+						cleanSrvs = append(cleanSrvs, sm)
+					}
+				} else {
+					cleanSrvs = append(cleanSrvs, sv)
+				}
+			}
+			if len(cleanSrvs) > 0 {
+				dnsObj["servers"] = cleanSrvs
+			} else {
+				delete(doc, "dns")
+			}
+		}
+	}
+
+	// Sanitize routing rules:
+	// - NEVER allow untrusted subscription rules to route traffic to freedom/direct (prevents direct-route leaks!)
+	// - Strip geosite:/geoip:/ext: across domain/domains/ip/source/sourceIP/localIP
+	// - Detect authoritative default balancerTag from original rules before falling back to balancers[0].
+	firstBalancer := ""
+	inferredDefaultBalancer := ""
+	validBalancers := map[string]bool{}
+	var cleanRules []any
+	var cleanBalancers []any
+	domainStrategy := "AsIs"
+	if rt, ok := doc["routing"].(map[string]any); ok {
+		if ds := strings.TrimSpace(asJSONString(rt["domainStrategy"])); ds != "" {
+			domainStrategy = ds
+		}
+		if bals, ok := rt["balancers"].([]any); ok {
+			for _, b := range bals {
+				if bm, ok := b.(map[string]any); ok {
+					bt := strings.TrimSpace(asJSONString(bm["tag"]))
+					if bt != "" {
+						validBalancers[bt] = true
+						if firstBalancer == "" {
+							firstBalancer = bt
+						}
+					}
+					cleanBalancers = append(cleanBalancers, bm)
+				}
+			}
+		}
+		if rules, ok := rt["rules"].([]any); ok {
+			for _, r := range rules {
+				rm, ok := r.(map[string]any)
+				if !ok || rm == nil {
+					continue
+				}
+				// Infer default balancer from any broad balancer rule (even if its original inboundTag was custom)
+				if bt := strings.TrimSpace(asJSONString(rm["balancerTag"])); bt != "" && validBalancers[bt] {
+					_, hasDom := rm["domain"]
+					_, hasDoms := rm["domains"]
+					_, hasIP := rm["ip"]
+					if !hasDom && !hasDoms && !hasIP {
+						inferredDefaultBalancer = bt
+					}
+				}
+				// Security #1: reject any untrusted routing rule targeting a freedom outbound!
+				if outTag := strings.TrimSpace(asJSONString(rm["outboundTag"])); outTag != "" && freedomTags[outTag] {
+					continue
+				}
+				// Security #6: strip geosite:/geoip:/ext: across all domain and IP rule fields
+				dropRule := false
+				for _, rk := range []string{"domain", "domains", "ip", "source", "sourceIP", "localIP"} {
+					if vals, ok := rm[rk].([]any); ok && containsGeoAssetRef(vals) {
+						filtered := filterNonGeoStrings(vals)
+						if len(filtered) == 0 {
+							dropRule = true
+							break
+						}
+						rm[rk] = filtered
+					}
+				}
+				if dropRule {
+					continue
+				}
+				// Remap client inbound tags cleanly to our hardened "socks-in" (drop rules targeting unrelated removed inbounds)
+				if inTags, ok := rm["inboundTag"].([]any); ok && len(inTags) > 0 {
+					var newIn []string
+					seenIn := map[string]bool{}
+					for _, t := range inTags {
+						ts := strings.ToLower(strings.TrimSpace(asJSONString(t)))
+						if ts == "dns-proxy" {
+							if !seenIn["dns-proxy"] {
+								seenIn["dns-proxy"] = true
+								newIn = append(newIn, "dns-proxy")
+							}
+						} else if ts == "socks" || ts == "socks-in" || ts == "http" || ts == "mixed" || ts == "tun" || strings.HasPrefix(ts, "in-") {
+							if !seenIn["socks-in"] {
+								seenIn["socks-in"] = true
+								newIn = append(newIn, "socks-in")
+							}
+						}
+					}
+					if len(newIn) == 0 {
+						continue
+					}
+					rm["inboundTag"] = newIn
+				}
+				cleanRules = append(cleanRules, rm)
+			}
+		}
+	}
+
+	primaryBalancer := inferredDefaultBalancer
+	if primaryBalancer == "" {
+		primaryBalancer = firstBalancer
+	}
+
+	// Ensure final catch-all rule routes "socks-in" into primaryBalancer (if configured) or firstProxyTag.
+	catchAll := map[string]any{
+		"type":       "field",
+		"inboundTag": []string{"socks-in"},
+	}
+	if primaryBalancer != "" {
+		catchAll["balancerTag"] = primaryBalancer
+	} else {
+		catchAll["outboundTag"] = firstProxyTag
+	}
+	cleanRules = append(cleanRules, catchAll)
+
+	routingOut := map[string]any{
+		"domainStrategy": domainStrategy,
+		"rules":          cleanRules,
+	}
+	if len(cleanBalancers) > 0 {
+		routingOut["balancers"] = cleanBalancers
+	}
+
+	socksSettings := map[string]any{
+		"auth": "noauth",
+		"udp":  true,
+	}
+	if strings.TrimSpace(socksUser) != "" && strings.TrimSpace(socksPass) != "" {
+		socksSettings["auth"] = "password"
+		socksSettings["accounts"] = []map[string]any{
+			{"user": socksUser, "pass": socksPass},
+		}
+	}
+
+	outDoc := map[string]any{
+		"log": map[string]any{"loglevel": "warning"},
+		"inbounds": []map[string]any{
+			{
+				"tag":      "socks-in",
+				"listen":   "127.0.0.1",
+				"port":     socksPort,
+				"protocol": "socks",
+				"settings": socksSettings,
+			},
+		},
+		"outbounds": rawObs,
+		"routing":   routingOut,
+	}
+	// Sanitize burstObservatory & observatory: strip pingConfig.connectivity (SSRF) and enforce public HTTPS probe URL!
+	if bo, ok := doc["burstObservatory"].(map[string]any); ok && bo != nil {
+		if pc, ok := bo["pingConfig"].(map[string]any); ok && pc != nil {
+			deleteKeyCI(pc, "connectivity")
+			pc["destination"] = sanitizeObservatoryURL(asJSONString(pc["destination"]))
+		}
+		outDoc["burstObservatory"] = bo
+	}
+	if ob, ok := doc["observatory"].(map[string]any); ok && ob != nil {
+		ob["probeURL"] = sanitizeObservatoryURL(asJSONString(ob["probeURL"]))
+		outDoc["observatory"] = ob
+	}
+	if pol, ok := doc["policy"]; ok && pol != nil {
+		outDoc["policy"] = pol
+	}
+	if dnsObj, ok := doc["dns"]; ok && dnsObj != nil {
+		outDoc["dns"] = dnsObj
+	}
+	return json.MarshalIndent(outDoc, "", "  ")
+}
+
+// buildXrayConfigFromOutboundMap builds an Xray-core config for a single-outbound JSON-imported profile
+// whose RawURI is empty (e.g. bare VLESS/Trojan XHTTP JSON outbound).
+func buildXrayConfigFromOutboundMap(p Profile, socksPort int, socksUser, socksPass string, tuning *packet.TuningConfig) ([]byte, error) {
+	ob := p.Outbound
+	typ := strings.ToLower(strings.TrimSpace(asJSONString(ob["type"])))
+	host := strings.TrimSpace(firstNonEmpty(asJSONString(ob["server"]), p.Address))
+	port := asJSONInt(ob["server_port"], p.Port)
+	if port <= 0 {
+		port = 443
+	}
+	if host == "" {
+		return nil, errors.New("xray: outbound missing server host")
+	}
+
+	streamSettings := map[string]any{"network": "tcp", "security": "none"}
+	if tlsMap, ok := ob["tls"].(map[string]any); ok {
+		if enabled, _ := tlsMap["enabled"].(bool); enabled {
+			sni := firstNonEmpty(strings.TrimSpace(asJSONString(tlsMap["server_name"])), host)
+			fp := "chrome"
+			if utlsMap, ok := tlsMap["utls"].(map[string]any); ok {
+				if f := strings.TrimSpace(asJSONString(utlsMap["fingerprint"])); f != "" {
+					fp = f
+				}
+			}
+			if realMap, ok := tlsMap["reality"].(map[string]any); ok {
+				if re, _ := realMap["enabled"].(bool); re {
+					streamSettings["security"] = "reality"
+					streamSettings["realitySettings"] = map[string]any{
+						"serverName":  sni,
+						"fingerprint": fp,
+						"publicKey":   strings.TrimSpace(asJSONString(realMap["public_key"])),
+						"shortId":     strings.TrimSpace(asJSONString(realMap["short_id"])),
+					}
+				}
+			}
+			if streamSettings["security"] == "none" {
+				streamSettings["security"] = "tls"
+				streamSettings["tlsSettings"] = map[string]any{
+					"serverName":    sni,
+					"fingerprint":   fp,
+					"allowInsecure": false,
+				}
+			}
+		}
+	}
+	if trMap, ok := ob["transport"].(map[string]any); ok {
+		tt := strings.ToLower(strings.TrimSpace(asJSONString(trMap["type"])))
+		if tt == "xhttp" || tt == "splithttp" {
+			streamSettings["network"] = "xhttp"
+			xh := map[string]any{
+				"path": firstNonEmpty(strings.TrimSpace(asJSONString(trMap["path"])), "/"),
+				"mode": firstNonEmpty(strings.TrimSpace(asJSONString(trMap["mode"])), "auto"),
+			}
+			if h := strings.TrimSpace(asJSONString(trMap["host"])); h != "" {
+				xh["host"] = h
+			}
+			if extra, ok := trMap["extra"]; ok && extra != nil {
+				xh["extra"] = extra
+			}
+			streamSettings["xhttpSettings"] = xh
+		} else if tt == "grpc" {
+			streamSettings["network"] = "grpc"
+			streamSettings["grpcSettings"] = map[string]any{"serviceName": asJSONString(trMap["service_name"])}
+		} else if tt == "ws" {
+			streamSettings["network"] = "ws"
+			streamSettings["wsSettings"] = map[string]any{"path": firstNonEmpty(asJSONString(trMap["path"]), "/")}
+		}
+	}
+	sanitizeStreamSettingsSecurity(streamSettings, tuning)
+
+	var proxyOb map[string]any
+	switch typ {
+	case "vless":
+		uid := strings.TrimSpace(asJSONString(ob["uuid"]))
+		if uid == "" {
+			return nil, errors.New("xray: vless outbound missing uuid")
+		}
+		u := map[string]any{"id": uid, "encryption": firstNonEmpty(asJSONString(ob["encryption"]), "none")}
+		if flow := strings.TrimSpace(asJSONString(ob["flow"])); flow != "" && streamSettings["network"] == "tcp" {
+			u["flow"] = flow
+		}
+		proxyOb = map[string]any{
+			"tag":      "proxy",
+			"protocol": "vless",
+			"settings": map[string]any{
+				"vnext": []map[string]any{{"address": host, "port": port, "users": []map[string]any{u}}},
+			},
+			"streamSettings": streamSettings,
+		}
+	case "trojan":
+		pass := strings.TrimSpace(asJSONString(ob["password"]))
+		if pass == "" {
+			return nil, errors.New("xray: trojan outbound missing password")
+		}
+		proxyOb = map[string]any{
+			"tag":      "proxy",
+			"protocol": "trojan",
+			"settings": map[string]any{
+				"servers": []map[string]any{{"address": host, "port": port, "password": pass}},
+			},
+			"streamSettings": streamSettings,
+		}
+	default:
+		return nil, fmt.Errorf("xray: unsupported outbound type %q", typ)
+	}
+
+	socksSettings := map[string]any{"auth": "noauth", "udp": true}
+	if strings.TrimSpace(socksUser) != "" && strings.TrimSpace(socksPass) != "" {
+		socksSettings["auth"] = "password"
+		socksSettings["accounts"] = []map[string]any{{"user": socksUser, "pass": socksPass}}
+	}
+	doc := map[string]any{
+		"log": map[string]any{"loglevel": "warning"},
+		"inbounds": []map[string]any{{
+			"tag": "socks-in", "listen": "127.0.0.1", "port": socksPort, "protocol": "socks", "settings": socksSettings,
+		}},
+		"outbounds": []map[string]any{proxyOb, {"tag": "direct", "protocol": "freedom"}},
+	}
 	return json.MarshalIndent(doc, "", "  ")
 }
 

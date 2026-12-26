@@ -20,6 +20,15 @@ func (s *CoreService) GetProfileOutboundJSON(profileID string) (string, error) {
 			if s.isSubIPLockedLocked(p.SubID) {
 				return "", errors.New("просмотр и экспорт конфига запрещен владельцем подписки")
 			}
+			if strings.TrimSpace(p.RawXrayJSON) != "" {
+				var doc any
+				if json.Unmarshal([]byte(p.RawXrayJSON), &doc) == nil {
+					if b, err := json.MarshalIndent(doc, "", "  "); err == nil {
+						return string(b), nil
+					}
+				}
+				return p.RawXrayJSON, nil
+			}
 			if p.Outbound == nil {
 				return "{}", nil
 			}
@@ -127,6 +136,44 @@ func (s *CoreService) SaveProfileOutboundJSON(profileID, rawJSON string) (Profil
 	if err := json.Unmarshal([]byte(trimmed), &ob); err != nil {
 		return Profile{}, fmt.Errorf("синтаксическая ошибка JSON: %w", err)
 	}
+
+	// Support full Xray JSON round-trip editing (when JSON contains an "outbounds" array)
+	if _, hasObs := ob["outbounds"].([]any); hasObs {
+		parsedFull, ok := parseFullXrayConfigProfile(ob, 0)
+		if !ok {
+			return Profile{}, errors.New("Xray JSON не содержит валидных прокси-выходов")
+		}
+		if _, err := buildHardenedFullXrayConfig(trimmed, 20899, "v-check", "v-pass", nil); err != nil {
+			return Profile{}, fmt.Errorf("Xray отклонил конфиг: %w", err)
+		}
+		s.mu.Lock()
+		var updated Profile
+		found := false
+		for i := range s.profiles {
+			if s.profiles[i].ID == id {
+				s.profiles[i].RawXrayJSON = trimmed
+				s.profiles[i].Outbound = parsedFull.Outbound
+				s.profiles[i].Protocol = parsedFull.Protocol
+				if parsedFull.Address != "" {
+					s.profiles[i].Address = parsedFull.Address
+				}
+				if parsedFull.Port > 0 {
+					s.profiles[i].Port = parsedFull.Port
+				}
+				updated = s.profiles[i]
+				found = true
+				break
+			}
+		}
+		if !found {
+			s.mu.Unlock()
+			return Profile{}, fmt.Errorf("profile %q not found", id)
+		}
+		s.saveToDiskLocked()
+		s.mu.Unlock()
+		return updated, nil
+	}
+
 	typ, _ := ob["type"].(string)
 	if strings.TrimSpace(typ) == "" {
 		return Profile{}, errors.New("в JSON отсутствует обязательное поле \"type\"")
@@ -158,6 +205,7 @@ func (s *CoreService) SaveProfileOutboundJSON(profileID, rawJSON string) (Profil
 	for i := range s.profiles {
 		if s.profiles[i].ID == id {
 			s.profiles[i].Outbound = ob
+			s.profiles[i].RawXrayJSON = ""
 			s.profiles[i].Protocol = strings.ToLower(strings.TrimSpace(typ))
 			if srv, ok := ob["server"].(string); ok && srv != "" {
 				s.profiles[i].Address = srv

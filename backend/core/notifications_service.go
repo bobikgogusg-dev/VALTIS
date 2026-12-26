@@ -469,9 +469,8 @@ func (s *CoreService) GetTopFastestProfiles(limit int) []Profile {
 	if limit <= 0 {
 		limit = 5
 	}
-	s.mu.RLock()
-	profs := append([]Profile(nil), s.profiles...)
-	s.mu.RUnlock()
+	// Use GetProfiles() so owner-enforced hide-server-ip redaction applies to Address/RawURI/RawXrayJSON/Outbound!
+	profs := s.GetProfiles()
 	probeRes := s.GetAllProbeResults()
 
 	if len(profs) == 0 {

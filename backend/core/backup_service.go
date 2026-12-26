@@ -55,12 +55,13 @@ func (s *CoreService) ExportBackupJSON() (string, error) {
 
 	s.mu.RLock()
 	subs := append([]Subscription(nil), s.subscriptions...)
-	profs := append([]Profile(nil), s.profiles...)
 	activeID := s.activeProfileID
 	settings := s.settings
 	pt := s.packetTuning
 	tEng := s.tunnelEng
 	s.mu.RUnlock()
+	// Use GetProfiles() so subscriptions with owner hide-server-ip=1 never leak RawXrayJSON/RawURI/IPs into backups!
+	profs := s.GetProfiles()
 
 	dnsCfg := s.dnsMgr.Config()
 	var tunCfg *tunnel.TunnelConfig

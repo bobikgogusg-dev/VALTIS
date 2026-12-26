@@ -1,6 +1,6 @@
 # VALTIS Settings & Locations Handbook (A to Z)
 
-**English** | [Русский](SETTINGS_AND_LOCATIONS.ru.md) | [Back to User Guide](README.md) | [AI Config Matrix](../ai/PROTOCOLS_AND_CONFIG_MATRIX.md)
+**English** | [Русский](SETTINGS_AND_LOCATIONS.ru.md) | [中文](SETTINGS_AND_LOCATIONS.zh.md) | [Back to User Guide](README.md) | [AI Config Matrix](../ai/PROTOCOLS_AND_CONFIG_MATRIX.md)
 
 ## 1. Main Screen & Locations
 

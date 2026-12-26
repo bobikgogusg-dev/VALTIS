@@ -70,8 +70,8 @@ Crucially, every gear uses **audited, widely supported wire formats** so third-p
 
 - Runs only while connected to an Aegis profile in `mode == "auto"`.
 - **Jittered schedule:** CSPRNG-seeded `90..240s` intervals (zero fixed heartbeats).
-- **Probe payload:** Downloads `26..44 KB` (exceeds 16 KB TSPU cutoff) over rotated HTTPS endpoints through the active tunnel (direct over OS TUN or via active local SOCKS5 port).
-- **Escalation:** `WaveDetector` classifies `stall_16kb`, `tls_reset`, `syn_timeout`, or `throttle`. On confirmed wave, `Gearbox.ShiftNext()` advances along `GearOrder` and triggers atomic `reloadActiveProfile()` with `BeginReload()` keeping WFP Kill Switch armed.
+- **Fail-closed probe transport:** Downloads `26..44 KB` (exceeds 16 KB TSPU cutoff) over rotated HTTPS endpoints strictly through a verified local loopback SOCKS5 or HTTP tunnel proxy (carrying configured tunnel auth credentials; direct OS dialing is forbidden so teardown races can never leak probes over the ISP NIC; sing-box `guardRules` pin `ValtisNext` probe traffic to `outbound: proxy` even under Split Tunneling). Manual probes bind to `ap.sessionCtx`, cancelled immediately on disconnect/profile switch.
+- **Escalation:** `WaveDetector` classifies `stall_16kb`, `tls_reset`, `syn_timeout`, or `throttle`. On confirmed wave, `Gearbox.ShiftNext()` advances along `GearOrder`, syncs fallback gear via `SetPendingGear`, updates `RawURI`/`Outbound`/`Address`/`Port` atomically with CAS rollback, and triggers fenced `reloadActiveProfileFenced()` with `BeginReload()` keeping WFP Kill Switch armed. In `mode == "pinned"`, consecutive degraded samples remain in `StateDegraded` and never trigger tunnel restarts.
 
 ---
 
