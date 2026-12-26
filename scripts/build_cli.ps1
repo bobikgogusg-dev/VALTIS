@@ -5,7 +5,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "1.3.0",
+    [string]$Version = "1.3.4",
     [string]$OutDir = "..\VALTIS_Builds\cli-headless"
 )
 
@@ -26,8 +26,11 @@ $targets = @(
     @{ os = "linux";   arch = "amd64"; label = "linux-x64";     ext = "" },
     @{ os = "linux";   arch = "arm64"; label = "linux-arm64";   ext = "" },
     @{ os = "linux";   arch = "386";   label = "linux-x86-32";  ext = "" },
-    @{ os = "linux";   arch = "arm";   label = "linux-armv7";   ext = ""; goarm = "7" },
-    @{ os = "freebsd"; arch = "amd64"; label = "freebsd-x64";   ext = "" },
+    @{ os = "linux";   arch = "arm";     label = "linux-armv7";   ext = ""; goarm = "7" },
+    @{ os = "linux";   arch = "riscv64"; label = "linux-riscv64"; ext = "" },
+    @{ os = "freebsd"; arch = "amd64";   label = "freebsd-x64";   ext = "" },
+    @{ os = "freebsd"; arch = "arm64";   label = "freebsd-arm64"; ext = "" },
+    @{ os = "openbsd"; arch = "amd64";   label = "openbsd-x64";   ext = "" },
     @{ os = "darwin";  arch = "arm64"; label = "macos-arm64";   ext = "" },
     @{ os = "darwin";  arch = "amd64"; label = "macos-intel";   ext = "" },
     @{ os = "windows"; arch = "amd64"; label = "windows-x64";   ext = ".exe" },

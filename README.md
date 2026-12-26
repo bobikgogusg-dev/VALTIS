@@ -4,7 +4,7 @@
 
 Open-source cross-platform desktop VPN client (**Windows 10/11, Linux incl. Astra Linux / ALT Linux / RED OS, macOS + Headless CLI**) built on **Wails v3 + Go + React/TypeScript** with an embedded **sing-box 1.14** core (including native **AnyTLS**), bundled **Xray-core** sidecar (XHTTP + ML-KEM-768 + shared batch prober), native **Wintun TUN** Windows service / Linux `CAP_NET_ADMIN` TUN / macOS `networksetup` & `utun`, WFP Kill Switch, deterministic smart routing (`.srs` rule-sets, Multi-Hop, split tunneling, anti-spyware blocking), **8-mode honest Ping & Availability engine** + 2-probe spike auto-recheck, realistic Natural Earth 3D/2D route map, strict proxy-only & per-location traffic counters (+ up to 3 custom counters), background subscription refresh while VPN is connected, and the unified wave-adaptive **`VALTIS-Aegis`** protocol (`valtis-aegis://`).
 
-> **Platform scope:** Windows 10/11 (`x64`, `ARM64`, `x86` 32-bit via `.msi` with in-place upgrade that preserves keys & settings + portable `.zip`), Linux (`x64`, `ARM64` via `.deb` for Ubuntu/Debian/Mint/Astra Linux, `.rpm` for Fedora/RHEL/RED OS/ALT Linux/openSUSE, `.AppImage`, `.tar.gz`), macOS (`Apple Silicon`, `Intel`, `Universal` via `.dmg`, `.pkg`), plus headless `valtis-cli` (`linux-386`, `linux-armv7`, `freebsd-amd64`, servers). **iOS is explicitly excluded.**
+> **Platform scope:** Windows 10/11 (`x64`, `ARM64`, `x86` 32-bit via `.msi` in-place upgrade + portable `.zip`), Linux (`x64`, `ARM64` via `.deb` for Ubuntu/Debian/Mint/Astra Linux/ChromeOS Crostini, `.rpm` for Fedora/RHEL/RED OS/ALT Linux/openSUSE, `.AppImage`, `.tar.gz`), macOS 12+ (`Apple Silicon`, `Intel`, `Universal` via `.dmg`, `.pkg`), plus headless `valtis-cli` (13 targets: `linux-x64/arm64/386/armv7/riscv64`, `freebsd-x64/arm64`, `openbsd-x64`, `macos`, `windows`). **iOS, Windows 7/8.1, ReactOS, Haiku, NetBSD, and Solaris/illumos are explicitly unsupported.**
 
 ## Smart Auto-Install (Auto-Detects OS, Distro & Arch + SHA-256 Verify)
 
@@ -12,10 +12,22 @@ Open-source cross-platform desktop VPN client (**Windows 10/11, Linux incl. Astr
   ```powershell
   irm https://raw.githubusercontent.com/bobikgogusg-dev/VALTIS/main/scripts/install-valtis.ps1 | iex
   ```
-- **Linux (Ubuntu, Debian, Mint, Astra Linux, ALT Linux, RED OS, Fedora, openSUSE, Arch) + macOS + FreeBSD:**
+- **Linux (Ubuntu, Debian, Mint, Astra Linux, ALT Linux, RED OS, Fedora, openSUSE, Arch, ChromeOS Crostini, RISC-V) + macOS + FreeBSD + OpenBSD** *(on OpenBSD run `doas pkg_add curl bash` first)*:
   ```bash
   curl -fsSL https://raw.githubusercontent.com/bobikgogusg-dev/VALTIS/main/scripts/install-valtis.sh | bash
   ```
+
+### Platform Support Matrix (Honest Capabilities)
+
+| Platform | Architectures | Installer | Proxy Mode | System TUN | Kill Switch | Notes |
+|---|---|---|---|---|---|---|
+| **Windows 10 / 11** | `x64`, `ARM64`, `x86` | `.msi`, portable `.zip` | Yes (WinINET) | Yes (`valtis-tun0` service) | Yes (WFP) | In-place MSI upgrade preserves all keys & settings |
+| **macOS 12+** | `Universal`, `ARM64`, `Intel` | `.dmg`, `.pkg` | Yes (`networksetup`) | Yes (`utun`) | Advisory | First launch without Apple Developer ID: Right-Click -> Open |
+| **Linux Desktop** | `x64`, `ARM64` | `.deb`, `.rpm`, `.AppImage`, `.tar.gz` | Yes (GNOME/KDE) | Yes (`CAP_NET_ADMIN`) | Advisory | Ubuntu, Debian, Mint, Astra Linux, ALT Linux, RED OS, Fedora, openSUSE, Arch |
+| **ChromeOS (Chromebook)** | `x64`, `ARM64` | Linux `.deb` (Crostini) | Yes (local proxy) | Container only | No | Crostini TUN does not route host ChromeOS traffic directly; full system VPN requires Android layer |
+| **Linux RISC-V / 32-bit / ARMv7** | `riscv64`, `386`, `armv7` | `valtis-cli` | Yes (SOCKS5/HTTP) | CLI TUN | No | Static zero-CGO CLI inside `cli-headless-all.tar.gz` |
+| **FreeBSD / OpenBSD** | FreeBSD `x64`/`ARM64`, OpenBSD `x64` | `valtis-cli` | Yes (SOCKS5/HTTP) | Experimental | No | Verified `CGO_ENABLED=0` CLI builds; BSD GUI is not planned |
+| **Excluded OSes** | Win 7/8.1, ReactOS, Haiku, NetBSD, illumos, iOS | Not built | No | No | No | Go 1.21+ requires Win 10+; Haiku/Amiga/Kolibri lack Go/VPN stack; NetBSD/illumos fail in `sing-box/wireguard`; iOS out of scope |
 
 ## Documentation Hub (Humans vs AI Agents)
 
@@ -142,7 +154,7 @@ Official Windows installers (`VALTIS-*-x64.msi`, `arm64.msi`, `x86.msi`) are nat
 
 ```powershell
 # Always verify SHA-256 against SHA256SUMS.txt
-Get-FileHash .\VALTIS-1.3.3-x64.msi -Algorithm SHA256
+Get-FileHash .\VALTIS-1.3.4-x64.msi -Algorithm SHA256
 
 # For SignPath-signed releases, verify Authenticode status is Valid
 Get-AuthenticodeSignature .\ValtisNext.exe

@@ -4,7 +4,7 @@
 
 Open-source кроссплатформенный VPN-клиент для ПК (**Windows 10/11, Linux вкл. Astra Linux / ALT Linux / РЕД ОС, macOS + консольный CLI**) на базе **Wails v3 + Go + React/TypeScript** со встроенным ядром **sing-box 1.14** (включая нативный **AnyTLS**), встроенным сайдкаром **Xray-core** (XHTTP + постквантовый ML-KEM-768 + единый пакетный пробер), нативной Windows-службой **Wintun TUN** / Linux TUN (`CAP_NET_ADMIN`) + GNOME/KDE прокси / macOS `networksetup` + `utun`, WFP Kill Switch, умной маршрутизацией (`.srs` рулсеты, Multi-Hop, split tunneling, анти-шпионский блок трекеров), **8-режимным честным движком пинга, проверкой доступности и автоперепроверкой скачков**, реалистичной 3D/2D-картой Natural Earth, точным учетом только VPN-трафика по локациям (+ до 3 своих счетчиков), фоновым обновлением подписок при включенном VPN и единым волно-адаптивным протоколом **`VALTIS-Aegis`** (`valtis-aegis://`).
 
-> **Платформы:** Windows 10/11 (`x64`, `ARM64`, `x86` 32-bit `.msi` с обновлением поверх и сохранением всех ключей + portable `.zip`), Linux (`x64`, `ARM64`: `.deb` для Ubuntu/Debian/Mint/Astra Linux, `.rpm` для Fedora/RHEL/РЕД ОС/ALT Linux/openSUSE, `.AppImage`, `.tar.gz`), macOS (`Apple Silicon`, `Intel`, `Universal`: `.dmg`, `.pkg`) + консольный `valtis-cli` (`linux-386`, `linux-armv7`, `freebsd-amd64`, серверы). **iOS полностью исключен.**
+> **Платформы:** Windows 10/11 (`x64`, `ARM64`, `x86` 32-bit `.msi` с обновлением поверх и сохранением всех ключей + portable `.zip`), Linux (`x64`, `ARM64`: `.deb` для Ubuntu/Debian/Mint/Astra Linux/ChromeOS Crostini, `.rpm` для Fedora/RHEL/РЕД ОС/ALT Linux/openSUSE, `.AppImage`, `.tar.gz`), macOS 12+ (`Apple Silicon`, `Intel`, `Universal`: `.dmg`, `.pkg`) + консольный `valtis-cli` (13 таргетов: `linux-x64/arm64/386/armv7/riscv64`, `freebsd-x64/arm64`, `openbsd-x64`, `macos`, `windows`). **iOS, Windows 7/8.1, ReactOS, Haiku, NetBSD и Solaris/illumos не поддерживаются.**
 
 ## Умная автоустановка (сама определяет ОС, дистрибутив и архитектуру + проверка SHA-256)
 
@@ -12,10 +12,22 @@ Open-source кроссплатформенный VPN-клиент для ПК (*
   ```powershell
   irm https://raw.githubusercontent.com/bobikgogusg-dev/VALTIS/main/scripts/install-valtis.ps1 | iex
   ```
-- **Linux (Ubuntu, Debian, Mint, Astra Linux, ALT Linux, РЕД ОС, Fedora, openSUSE, Arch) + macOS + FreeBSD:**
+- **Linux (Ubuntu, Debian, Mint, Astra Linux, ALT Linux, РЕД ОС, Fedora, openSUSE, Arch, ChromeOS Crostini, RISC-V) + macOS + FreeBSD + OpenBSD** *(на OpenBSD сначала выполните `doas pkg_add curl bash`)*:
   ```bash
   curl -fsSL https://raw.githubusercontent.com/bobikgogusg-dev/VALTIS/main/scripts/install-valtis.sh | bash
   ```
+
+### Честная таблица поддержки ОС и режимов
+
+| Платформа | Архитектуры | Установщик | Прокси | Системный TUN | Kill Switch | Комментарий |
+|---|---|---|---|---|---|---|
+| **Windows 10 / 11** | `x64`, `ARM64`, `x86` | `.msi`, portable `.zip` | Да (WinINET) | Да (служба `valtis-tun0`) | Да (WFP) | Обновление `.msi` поверх сохраняет все ключи и настройки |
+| **macOS 12+** | `Universal`, `ARM64`, `Intel` | `.dmg`, `.pkg` | Да (`networksetup`) | Да (`utun`) | Базовый | Первый запуск без Apple Developer ID: ПКМ -> Открыть |
+| **Linux Desktop** | `x64`, `ARM64` | `.deb`, `.rpm`, `.AppImage`, `.tar.gz` | Да (GNOME/KDE) | Да (`CAP_NET_ADMIN`) | Базовый | Ubuntu, Debian, Mint, Astra Linux, ALT Linux, РЕД ОС, Fedora, openSUSE, Arch |
+| **ChromeOS (Chromebook)** | `x64`, `ARM64` | Linux `.deb` (Crostini) | Да (локальный прокси) | Только контейнер | Нет | TUN в Crostini не заворачивает основной браузер ChromeOS; для полного VPN нужен Android-модуль |
+| **Linux RISC-V / 32-bit / ARMv7** | `riscv64`, `386`, `armv7` | `valtis-cli` | Да (SOCKS5/HTTP) | CLI TUN | Нет | Статический CLI в архиве `cli-headless-all.tar.gz` |
+| **FreeBSD / OpenBSD** | FreeBSD `x64`/`ARM64`, OpenBSD `x64` | `valtis-cli` | Да (SOCKS5/HTTP) | Экспериментально | Нет | Проверенные сборки CLI (`CGO_ENABLED=0`); BSD GUI не планируется |
+| **Исключённые ОС** | Win 7/8.1, ReactOS, Haiku, NetBSD, illumos, iOS | Нет | Нет | Нет | Нет | Go 1.21+ требует Win 10+; Haiku/Amiga/Kolibri не поддерживаются Go/ядром; NetBSD/illumos падают в `sing-box/wireguard`; iOS вне рамок |
 
 ## Документация: для людей и для ИИ-агентов
 
@@ -121,7 +133,7 @@ Open-source кроссплатформенный VPN-клиент для ПК (*
 powershell -ExecutionPolicy Bypass -File .\scripts\build_all.ps1 -Arch amd64
 
 # Проверка хеша перед запуском
-Get-FileHash .\VALTIS-1.3.3-x64.msi -Algorithm SHA256
+Get-FileHash .\VALTIS-1.3.4-x64.msi -Algorithm SHA256
 ```
 
 ## Лицензия

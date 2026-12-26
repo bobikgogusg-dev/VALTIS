@@ -2,7 +2,8 @@
 set -euo pipefail
 
 # VALTIS Universal Smart Installer for Linux (Ubuntu, Debian, Mint, Astra Linux, ALT Linux,
-# RED OS, Fedora, openSUSE, Arch, Manjaro), macOS (Apple Silicon & Intel), and FreeBSD.
+# RED OS, Fedora, openSUSE, Arch, Manjaro, ChromeOS Crostini), macOS (Apple Silicon & Intel),
+# FreeBSD (x64 & ARM64), and OpenBSD (x64).
 # Automatically detects OS, distro, CPU architecture, GUI availability, verifies SHA-256,
 # and upgrades in-place while preserving all user keys and settings.
 #
@@ -49,6 +50,7 @@ case "$ARCH_RAW" in
   aarch64|arm64)  ARCH="arm64" ;;
   i386|i686)      ARCH="386" ;;
   armv7l|armv7*)  ARCH="armv7" ;;
+  riscv64)        ARCH="riscv64" ;;
   *)              err "Unsupported CPU architecture: ${ARCH_RAW}" ;;
 esac
 
@@ -106,6 +108,8 @@ install_cli_binary() {
   local install_dir="/usr/local/bin"
   if [[ ! -w "$install_dir" ]] && need_cmd sudo; then
     sudo install -m 0755 "$bin_path" "${install_dir}/valtis-cli"
+  elif [[ ! -w "$install_dir" ]] && need_cmd doas; then
+    doas install -m 0755 "$bin_path" "${install_dir}/valtis-cli"
   elif [[ -w "$install_dir" ]]; then
     install -m 0755 "$bin_path" "${install_dir}/valtis-cli"
   else
@@ -135,14 +139,26 @@ if [[ "$OS_RAW" == "Darwin" ]]; then
   exit 0
 fi
 
-# --- FreeBSD ---
+# --- FreeBSD (amd64 & arm64) ---
 if [[ "$OS_RAW" == "FreeBSD" ]]; then
-  [[ "$ARCH" == "amd64" ]] || err "FreeBSD builds currently target amd64."
-  install_cli_binary "freebsd-x64"
+  if [[ "$ARCH" == "amd64" ]]; then
+    install_cli_binary "freebsd-x64"
+  elif [[ "$ARCH" == "arm64" ]]; then
+    install_cli_binary "freebsd-arm64"
+  else
+    err "FreeBSD builds currently target amd64 and arm64 (detected: ${ARCH})."
+  fi
   exit 0
 fi
 
-# --- Linux (Ubuntu, Debian, Mint, Astra Linux, ALT Linux, RED OS, Fedora, openSUSE, Arch, Servers) ---
+# --- OpenBSD (amd64) ---
+if [[ "$OS_RAW" == "OpenBSD" ]]; then
+  [[ "$ARCH" == "amd64" ]] || err "OpenBSD builds currently target amd64 (detected: ${ARCH})."
+  install_cli_binary "openbsd-x64"
+  exit 0
+fi
+
+# --- Linux (Ubuntu, Debian, Mint, Astra Linux, ALT Linux, RED OS, Fedora, openSUSE, Arch, ChromeOS Crostini, RISC-V, Servers) ---
 if [[ "$OS_RAW" == "Linux" ]]; then
   if [[ "$ARCH" == "386" ]]; then
     install_cli_binary "linux-x86-32"
@@ -151,6 +167,17 @@ if [[ "$OS_RAW" == "Linux" ]]; then
   if [[ "$ARCH" == "armv7" ]]; then
     install_cli_binary "linux-armv7"
     exit 0
+  fi
+  if [[ "$ARCH" == "riscv64" ]]; then
+    install_cli_binary "linux-riscv64"
+    exit 0
+  fi
+
+  IS_CHROMEOS=0
+  if [[ -e /dev/.cros_milestone ]] || ([[ -r /proc/version ]] && grep -qi "chromeos\|crostini" /proc/version); then
+    IS_CHROMEOS=1
+    log "ChromeOS Linux container (Crostini) detected."
+    warn "Note on ChromeOS: Linux apps inside Crostini work best in local proxy mode (SOCKS5/HTTP); container TUN does not automatically route host Chrome browser traffic."
   fi
 
   DISTRO_ID="linux"
