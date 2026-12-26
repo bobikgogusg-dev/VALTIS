@@ -60,7 +60,7 @@ import type {
   SubscriptionRefreshDiff,
 } from '../../wailsjs/valtis-next/backend/core/models'
 import type { ProbeResult } from '../../wailsjs/valtis-next/backend/probe/models'
-import { Health, QuickStatus } from '../../wailsjs/valtis-next/backend/probe/models'
+import { QuickStatus } from '../../wailsjs/valtis-next/backend/probe/models'
 import type { FullProbeProgress } from '../stores/useServersStore'
 import { useAppearanceStore } from '../stores/useAppearanceStore'
 import { copyWithToast } from '../utils/clipboard'
@@ -1683,7 +1683,7 @@ export const ServerList: React.FC<ServerListProps> = ({
 
       {/* Sticky Table Column Header */}
       {filtered.length > 0 && (
-        <div className="shrink-0 px-3 lg:px-4 py-1.5 border-b border-[#262626] bg-[#0A0A0A] grid grid-cols-[minmax(0,1fr)_auto_36px] sm:grid-cols-[minmax(0,1fr)_minmax(110px,160px)_minmax(160px,auto)_48px] xl:grid-cols-[minmax(0,1fr)_minmax(150px,200px)_minmax(180px,auto)_52px] items-center gap-3 text-[10px] font-mono uppercase tracking-wider text-[#5A5A5A]">
+        <div className="shrink-0 px-3 lg:px-4 py-1.5 border-b border-[#262626] bg-[#0A0A0A] grid grid-cols-[minmax(0,1fr)_auto_36px] sm:grid-cols-[minmax(0,1fr)_minmax(130px,185px)_minmax(160px,auto)_48px] xl:grid-cols-[minmax(0,1fr)_minmax(175px,230px)_minmax(180px,auto)_52px] items-center gap-3 text-[10px] font-mono uppercase tracking-wider text-[#5A5A5A]">
           <span className="pl-1 truncate">Сервер</span>
           <span className="hidden sm:inline truncate">Протокол</span>
           <span className="text-right pr-2 truncate">Задержка</span>
@@ -2433,8 +2433,21 @@ export const ServerList: React.FC<ServerListProps> = ({
                         const probe = probeResults[p.id]
                         const ov = overrides[p.id]
                         const displayName = ov?.customName || stripFlagEmojis(p.name)
-                        const isRed = Boolean(probe?.protocolTested && probe.health === Health.HealthRed)
-                        const isDead = Boolean(isRed || (autoDisableDead && probe?.autoDisabled))
+                        const rowReason = (probe?.healthReason || '').toLowerCase()
+                        const isHardDeadRow = Boolean(
+                          probe &&
+                            !probe.tcpFallbackOk &&
+                            probe.quickStatus !== QuickStatus.QuickStatusOK &&
+                            probe.quickStatus !== QuickStatus.QuickStatusDegraded &&
+                            probe.quickStatus !== QuickStatus.QuickStatusUnknown &&
+                            (rowReason.includes('refused') ||
+                              rowReason.includes('tls_handshake_fail') ||
+                              rowReason.includes('config_invalid') ||
+                              rowReason.includes('unsupported_transport') ||
+                              rowReason.includes('xray_missing')),
+                        )
+                        // NEVER dim ambiguous "Таймаут замера" rows as dead; only dim confirmed hard errors or explicit autoDisabled.
+                        const isDead = Boolean(isHardDeadRow || (autoDisableDead && probe?.autoDisabled))
                         const isDragTarget = dragOverId === p.id && dragId !== p.id
                         const isRenaming = renamingId === p.id
 
@@ -2485,7 +2498,7 @@ export const ServerList: React.FC<ServerListProps> = ({
                                     }
                                   : undefined
                               }
-                              className={`vt-server-row relative group px-3 lg:px-4 py-2 grid grid-cols-[minmax(0,1fr)_auto_36px] sm:grid-cols-[minmax(0,1fr)_minmax(110px,160px)_minmax(160px,auto)_48px] xl:grid-cols-[minmax(0,1fr)_minmax(150px,200px)_minmax(180px,auto)_52px] items-center gap-3 cursor-pointer transition-colors duration-150 ${
+                              className={`vt-server-row relative group px-3 lg:px-4 py-2 grid grid-cols-[minmax(0,1fr)_auto_36px] sm:grid-cols-[minmax(0,1fr)_minmax(130px,185px)_minmax(160px,auto)_48px] xl:grid-cols-[minmax(0,1fr)_minmax(175px,230px)_minmax(180px,auto)_52px] items-center gap-3 cursor-pointer transition-colors duration-150 ${
                                 isDead ? 'opacity-50' : ''
                               } ${
                                 active

@@ -189,7 +189,6 @@ export function formatProtocolLabel(p: Profile | null | undefined): string {
   const tr = uriType || obTr
   if (tr === 'xhttp' || tr === 'splithttp') {
     parts.push('XHTTP')
-    parts.push('Xray')
   } else if (tr === 'grpc') {
     parts.push('gRPC')
   } else if (tr === 'ws') {
@@ -201,9 +200,8 @@ export function formatProtocolLabel(p: Profile | null | undefined): string {
   } else if (uriFlow.includes('vision') || (typeof ob.flow === 'string' && ob.flow.includes('vision'))) {
     parts.push('Vision')
   }
-  if (protoKey === 'vless' && uriEnc && uriEnc !== 'none' && !parts.includes('Xray')) {
+  if (protoKey === 'vless' && uriEnc && uriEnc !== 'none') {
     parts.push('ML-KEM')
-    parts.push('Xray')
   }
 
   return parts.join(' · ')

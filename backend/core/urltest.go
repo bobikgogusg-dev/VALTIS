@@ -852,7 +852,7 @@ func RunRealProxyURLTestBatchWithOpts(
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			runXrayGroupsShared(ctx, xGroups, opts, tunActive, emitXGroup)
+			runXrayGroupsShared(ctx, xGroups, opts, tunActive, sem, emitXGroup)
 		}()
 	}
 
@@ -1366,8 +1366,12 @@ func runSingBoxURLTestGroup(
 	runCtx, cancelBox := context.WithCancel(BuildCoreContext(context.Background()))
 	defer cancelBox()
 
-	// Use sing-box's built-in default-route interface detection (`auto_detect_interface: true`),
-	// which inspects OS routing metrics and gateway health instead of picking an offline LAN adapter.
+	// When an external VPN TUN (e.g. Happ) is active (NOT VALTIS's own TUN, so zero self-loop risk):
+	// Pass 1 routes natively via OS/external-VPN (`auto_detect_interface: false`) so ISP-blocked foreign nodes
+	// succeed immediately in 150-400ms in strict top-down order instead of stalling 6s each on physical Wi-Fi!
+	// Pass 2 retries ONLY Pass-1 timeouts via physical NIC (`auto_detect_interface: true`) for RU-only bridges.
+	// When VALTIS's own TUN is active or no external TUN exists, Pass 1 keeps `auto_detect_interface: true` (zero self-loop).
+	externalTUNFallback := tunActive && !opts.OwnVPNActive
 	doc := map[string]any{
 		"log": map[string]any{
 			"level": "error",
@@ -1384,7 +1388,7 @@ func runSingBoxURLTestGroup(
 		"outbounds": validOutbounds,
 		"route": map[string]any{
 			"final":                   "direct",
-			"auto_detect_interface":   true,
+			"auto_detect_interface":   !externalTUNFallback,
 			"default_domain_resolver": "dns-local",
 		},
 	}
@@ -1451,10 +1455,8 @@ func runSingBoxURLTestGroup(
 	}
 	pacer := newHostPacer(paceDelay, heavyDelay, heavyHosts)
 
-	// When an external VPN TUN (e.g. Happ) is active (NOT VALTIS's own TUN, so zero self-loop risk),
-	// defer pass-1 timeouts for a single lightweight fallback pass with `auto_detect_interface: false`
-	// (routing cleanly via OS/active external VPN when the ISP blocks direct access to foreign node IPs).
-	externalTUNFallback := tunActive && !opts.OwnVPNActive
+	// External TUN pass-2 tracker: only nodes that timed out via OS/external-VPN route in Pass 1
+	// get retried over the physical NIC (`auto_detect_interface: true`) in Pass 2.
 	type deferredTimeout struct {
 		grp      *routeGroup
 		firstRes probe.QuickResult
@@ -1521,9 +1523,12 @@ func runSingBoxURLTestGroup(
 			} else {
 				pass1Opts := opts
 				if externalTUNFallback {
-					// On external-TUN pass 1, avoid wasting time retrying the blocked physical NIC:
-					// Pass 2 (OS/external-VPN route) immediately serves as the clean fallback attempt!
+					// Pass 1 routes through the active OS/external-VPN route with a brisk timeout;
+					// Pass 2 immediately retries any remaining timeouts over the physical NIC (e.g. RU-only bridges).
 					pass1Opts.Retries = 0
+					if pass1Opts.Timeout > 4000*time.Millisecond {
+						pass1Opts.Timeout = 4000 * time.Millisecond
+					}
 				}
 				res = runOneOutboundURLTest(ctx, inst, item.rep, item.tag, pass1Opts, tunActive, isSharedHost, isHeavyHost)
 				if isSharedHost {
@@ -1554,8 +1559,8 @@ func runSingBoxURLTestGroup(
 	case <-time.After(2 * time.Second):
 	}
 
-	// Pass 2 (External VPN TUN fallback only): re-verify external TUN is STILL active and VALTIS is NOT connected
-	// before retrying pass-1 timed-out groups using OS default route (`auto_detect_interface: false`).
+	// Pass 2 (External VPN TUN fallback only): retry pass-1 timed-out groups via physical NIC
+	// (`auto_detect_interface: true`) so RU-only bridges blocked by an external foreign VPN still succeed.
 	if len(deferredTimeouts) > 0 {
 		if ctx.Err() != nil {
 			for _, dt := range deferredTimeouts {
@@ -1569,7 +1574,7 @@ func runSingBoxURLTestGroup(
 			}
 			return
 		}
-		probe.LogDebug("[quick] external_tun_fallback retrying=%d mode=os_default_route", len(deferredTimeouts))
+		probe.LogDebug("[quick] external_tun_fallback retrying=%d mode=physical_nic", len(deferredTimeouts))
 		fbOutbounds := make([]map[string]any, 0, len(deferredTimeouts)+1)
 		fbEndpoints := make([]map[string]any, 0)
 		for _, dt := range deferredTimeouts {
@@ -1594,7 +1599,7 @@ func runSingBoxURLTestGroup(
 			"outbounds": fbOutbounds,
 			"route": map[string]any{
 				"final":                   "direct",
-				"auto_detect_interface":   false,
+				"auto_detect_interface":   true,
 				"default_domain_resolver": "dns-local",
 			},
 		}

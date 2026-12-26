@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -240,13 +241,17 @@ func BuildXrayConfigJSONWithOptions(p Profile, socksPort int, socksUser, socksPa
 		tlsCfg["allowInsecure"] = false
 		streamSettings["tlsSettings"] = tlsCfg
 	case "reality":
-		streamSettings["realitySettings"] = map[string]any{
+		realCfg := map[string]any{
 			"serverName":  sni,
 			"fingerprint": fp,
 			"publicKey":   strings.TrimSpace(firstNonEmpty(q.Get("pbk"), q.Get("publicKey"))),
 			"shortId":     strings.TrimSpace(firstNonEmpty(q.Get("sid"), q.Get("shortId"))),
 			"spiderX":     strings.TrimSpace(q.Get("spx")),
 		}
+		if pqv := strings.TrimSpace(firstNonEmpty(q.Get("pqv"), q.Get("mldsa65Verify"))); pqv != "" {
+			realCfg["mldsa65Verify"] = pqv
+		}
+		streamSettings["realitySettings"] = realCfg
 	}
 
 	switch network {
@@ -266,6 +271,8 @@ func BuildXrayConfigJSONWithOptions(p Profile, socksPort int, socksUser, socksPa
 		if extraRaw := strings.TrimSpace(q.Get("extra")); extraRaw != "" {
 			var extraObj any
 			if json.Unmarshal([]byte(extraRaw), &extraObj) == nil {
+				xhttpCfg["extra"] = extraObj
+			} else if unesc, uerr := url.QueryUnescape(extraRaw); uerr == nil && json.Unmarshal([]byte(unesc), &extraObj) == nil {
 				xhttpCfg["extra"] = extraObj
 			}
 		}

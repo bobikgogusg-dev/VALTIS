@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"golang.org/x/net/proxy"
+	"golang.org/x/sync/semaphore"
 
 	"valtis-next/backend/probe"
 )
@@ -656,7 +657,10 @@ func startSharedXrayBatch(ctx context.Context, profiles []Profile) (*sharedXrayB
 	outbounds = append(outbounds, map[string]any{"tag": "direct", "protocol": "freedom"})
 
 	batchDoc := map[string]any{
-		"log":       map[string]any{"loglevel": "error"},
+		"log": map[string]any{"loglevel": "error"},
+		"dns": map[string]any{
+			"servers": []any{"localhost", "1.1.1.1", "8.8.8.8"},
+		},
 		"inbounds":  inbounds,
 		"outbounds": outbounds,
 		"routing": map[string]any{
@@ -756,15 +760,17 @@ func (b *sharedXrayBatch) probeItem(ctx context.Context, idx int, mode probe.Qui
 
 // runXrayGroupsShared probes unique Xray profiles using shared multi-inbound xray.exe chunks
 // for single-outbound profiles, and dedicated hardened sidecar probes for full multi-outbound Xray JSON balancers
-// (such as AUTO / LTE-AUTO configs), preserving strict worker order and bounded concurrency.
+// (such as AUTO / LTE-AUTO configs), sharing the global semaphore and per-host pacing so active VPN TUNs are never flooded.
 func runXrayGroupsShared(
 	ctx context.Context,
 	groups []*xrayRouteGroup,
 	opts URLTestOptions,
 	tunActive bool,
+	sem *semaphore.Weighted,
 	emit func(*xrayRouteGroup, probe.QuickResult),
 ) {
 	mode := probe.NormalizeQuickPingMode(string(opts.QuickMode))
+	vpnRunning := tunActive || opts.OwnVPNActive
 	var batchGroups []*xrayRouteGroup
 	var fullJSONGroups []*xrayRouteGroup
 	for _, g := range groups {
@@ -777,7 +783,12 @@ func runXrayGroupsShared(
 
 	// Probe full Xray JSON multi-outbound / balancer profiles (e.g. AUTO / LTE-AUTO) via their complete balancer config
 	if len(fullJSONGroups) > 0 {
-		maxConc := 4
+		maxConc := 3
+		if vpnRunning {
+			// Full-JSON balancers run internal burstObservatory pings to multiple sub-outbounds;
+			// cap to 2 under active VPN TUN so we never flood the tunnel.
+			maxConc = 2
+		}
 		if opts.Concurrency > 0 && opts.Concurrency < maxConc {
 			maxConc = opts.Concurrency
 		}
@@ -796,7 +807,17 @@ func runXrayGroupsShared(
 						emit(g, makeURLTestCancelledResult(g.rep, modeMethodLabel(mode, g.rep.Protocol, opts.ProviderEndpoint)))
 						continue
 					}
-					emit(g, runXrayQuickPing(ctx, g.rep, opts, tunActive))
+					if sem != nil {
+						if err := sem.Acquire(ctx, 1); err != nil {
+							emit(g, makeURLTestCancelledResult(g.rep, modeMethodLabel(mode, g.rep.Protocol, opts.ProviderEndpoint)))
+							continue
+						}
+					}
+					res := runXrayQuickPing(ctx, g.rep, opts, tunActive)
+					if sem != nil {
+						sem.Release(1)
+					}
+					emit(g, res)
 				}
 			}()
 		}
@@ -804,6 +825,26 @@ func runXrayGroupsShared(
 	}
 
 	groups = batchGroups
+	if len(groups) == 0 {
+		return
+	}
+	hostCounts := make(map[string]int, len(groups))
+	heavyHosts := make(map[string]bool)
+	for _, g := range groups {
+		hk := strings.ToLower(fmt.Sprintf("%s:%d", strings.TrimSpace(g.rep.Address), g.rep.Port))
+		hostCounts[hk]++
+		if hostCounts[hk] >= 4 {
+			heavyHosts[hk] = true
+		}
+	}
+	paceDelay := 80 * time.Millisecond
+	heavyDelay := 180 * time.Millisecond
+	if opts.DisableHostPace {
+		paceDelay = 0
+		heavyDelay = 0
+	}
+	pacer := newHostPacer(paceDelay, heavyDelay, heavyHosts)
+
 	for start := 0; start < len(groups); start += xrayBatchChunkSize {
 		if ctx.Err() != nil {
 			for i := start; i < len(groups); i++ {
@@ -823,6 +864,7 @@ func runXrayGroupsShared(
 
 		batch, berr := startSharedXrayBatch(ctx, reps)
 		if berr != nil {
+			probe.LogDebug("[quick-xray-batch] shared batch start failed (%v); falling back to per-profile sidecar", berr)
 			// Safe fallback: if a malformed URI prevented batch startup, probe items individually so valid ones still succeed.
 			for _, g := range chunk {
 				if ctx.Err() != nil {
@@ -835,10 +877,10 @@ func runXrayGroupsShared(
 		}
 
 		conc := opts.Concurrency
-		vpnRunning := tunActive || opts.OwnVPNActive
-		maxConc := 10
+		maxConc := 6
 		if vpnRunning {
-			maxConc = 5
+			// Cap XHTTP probes to 3 when a VPN TUN is active so nested XHTTP+REALITY handshakes never starve each other.
+			maxConc = 3
 		}
 		if conc <= 0 || conc > maxConc {
 			conc = maxConc
@@ -864,35 +906,66 @@ func runXrayGroupsShared(
 					}
 					if badCode, isBad := batch.badItems[idx]; isBad {
 						res := makeURLTestErrorResult(g.rep, label, badCode)
-						res.TUNActive = tunActive || opts.OwnVPNActive
+						res.TUNActive = vpnRunning
 						res.QuickMode = string(effMode)
 						res.EndpointKey = quickCacheEndpointKey(effMode, effCustom, effProv)
 						emit(g, res)
 						continue
 					}
-					var out httpProbeOutcome
-					var err error
-					out, err = batch.probeItem(ctx, idx, effMode, effCustom, effProv, opts.Timeout)
-					// Single clean retry on transient timeout (prevents false VPN-ON XHTTP/gRPC burst timeouts)
+					if sem != nil {
+						if err := sem.Acquire(ctx, 1); err != nil {
+							emit(g, makeURLTestCancelledResult(g.rep, label))
+							continue
+						}
+					}
+					hk := strings.ToLower(fmt.Sprintf("%s:%d", strings.TrimSpace(g.rep.Address), g.rep.Port))
+					var releaseHost func()
+					if hostCounts[hk] > 1 && !opts.DisableHostPace {
+						if rel, perr := pacer.acquire(ctx, hk); perr == nil {
+							releaseHost = rel
+						} else {
+							if sem != nil {
+								sem.Release(1)
+							}
+							emit(g, makeURLTestCancelledResult(g.rep, label))
+							continue
+						}
+					}
+
+					probeTimeout := opts.Timeout
+					if vpnRunning && effMode != probe.QuickModeAvailability && probeTimeout < ActiveVPNURLTestTimeout {
+						probeTimeout = ActiveVPNURLTestTimeout
+					}
+					out, err := batch.probeItem(ctx, idx, effMode, effCustom, effProv, probeTimeout)
+					// Single clean retry on transient timeout with FULL timeout budget (never shrink below opts.Timeout!)
 					if err != nil && ctx.Err() == nil && opts.Retries > 0 && effMode != probe.QuickModeAvailability && classifyURLTestError(err) == "timeout" {
-						retryTimer := time.NewTimer(150 * time.Millisecond)
+						retryTimer := time.NewTimer(180 * time.Millisecond)
 						select {
 						case <-ctx.Done():
 							retryTimer.Stop()
+							if releaseHost != nil {
+								releaseHost()
+							}
+							if sem != nil {
+								sem.Release(1)
+							}
 							emit(g, makeURLTestCancelledResult(g.rep, label))
 							continue
 						case <-retryTimer.C:
 						}
-						retryBudget := opts.Timeout
-						if retryBudget > 3500*time.Millisecond {
-							retryBudget = 3500 * time.Millisecond
-						}
-						if out2, err2 := batch.probeItem(ctx, idx, effMode, effCustom, effProv, retryBudget); err2 == nil && out2.LatencyMs > 0 {
+						if out2, err2 := batch.probeItem(ctx, idx, effMode, effCustom, effProv, probeTimeout); err2 == nil && out2.LatencyMs > 0 {
 							out, err = out2, nil
 						} else if err2 != nil {
 							err = err2
 						}
 					}
+					if releaseHost != nil {
+						releaseHost()
+					}
+					if sem != nil {
+						sem.Release(1)
+					}
+
 					epKey := quickCacheEndpointKey(effMode, effCustom, effProv)
 					if err == nil && out.LatencyMs > 0 {
 						st := probe.QuickStatusOK
@@ -913,7 +986,7 @@ func runXrayGroupsShared(
 							CloudflareColo:   out.CloudflareColo,
 							ExitIP:           out.ExitIP,
 							OutboundUsed:     "xray-batch",
-							TUNActive:        tunActive || opts.OwnVPNActive,
+							TUNActive:        vpnRunning,
 							Slow:             effMode != probe.QuickModeAvailability && out.LatencyMs >= probe.SlowLatencyThresholdMs,
 							LatencyMs:        out.LatencyMs,
 							RawProbes:        []int{out.LatencyMs},
@@ -923,7 +996,7 @@ func runXrayGroupsShared(
 							Timestamp:        time.Now(),
 						}
 						res = applySpikePolicy(ctx, res, opts.PrevLatencies[g.rep.ID], opts, func(rctx context.Context) (int, bool) {
-							rout, rerr := batch.probeItem(rctx, idx, effMode, effCustom, effProv, opts.Timeout)
+							rout, rerr := batch.probeItem(rctx, idx, effMode, effCustom, effProv, probeTimeout)
 							if rerr == nil && rout.LatencyMs > 0 {
 								return rout.LatencyMs, true
 							}
@@ -937,11 +1010,35 @@ func runXrayGroupsShared(
 						continue
 					}
 					errCode := classifyURLTestError(err)
+					probe.LogDebug("[quick-xray-batch] loc=%s mode=%s status=%s err=%v", g.rep.Name, effMode, errCode, err)
+					// If shared-batch XHTTP timed out, verify once via an isolated clean xray.exe sidecar
+					// (under the shared semaphore) before concluding timeout to eliminate shared-process xmux/HTTP2 stalls.
+					if errCode == "timeout" && ctx.Err() == nil && effMode != probe.QuickModeAvailability {
+						acquiredIso := true
+						if sem != nil {
+							if aerr := sem.Acquire(ctx, 1); aerr != nil {
+								acquiredIso = false
+							}
+						}
+						if acquiredIso {
+							isoOpts := opts
+							isoOpts.Retries = 0
+							isoOpts.Timeout = probeTimeout
+							isoRes := runXrayQuickPing(ctx, g.rep, isoOpts, tunActive)
+							if sem != nil {
+								sem.Release(1)
+							}
+							if isoRes.LatencyMs > 0 && (isoRes.Status == probe.QuickStatusOK || isoRes.Status == probe.QuickStatusDegraded) {
+								emit(g, isoRes)
+								continue
+							}
+						}
+					}
 					res := makeURLTestErrorResult(g.rep, label, errCode)
 					if errCode == "timeout" {
 						res.Status = probe.QuickStatusTimeout
 					}
-					res.TUNActive = tunActive || opts.OwnVPNActive
+					res.TUNActive = vpnRunning
 					res.QuickMode = string(effMode)
 					res.EndpointKey = epKey
 					res.AvailabilityOnly = effMode == probe.QuickModeAvailability
