@@ -778,9 +778,8 @@ func (s *CoreService) runAegisAutopilotCycle(ctx context.Context, profID, expect
 			ap.autoShifts++
 		}
 	}
-	ap.mu.Unlock()
-	s.mu.Unlock()
-
+	// Atomically record event under the same ap.mu lock as autoShifts++ so status readers
+	// never observe an incremented AutoShiftCount before its matching RecentEvents entry!
 	ev := AegisAutopilotEvent{
 		Timestamp: time.Now().UTC().Format(time.RFC3339),
 		Wave:      string(dec.Wave),
@@ -793,7 +792,12 @@ func (s *CoreService) runAegisAutopilotCycle(ctx context.Context, profID, expect
 	if reloadErr != nil {
 		ev.Reason = fmt.Sprintf("переход %s -> %s не удался: %v", dec.FromGear, targetGear, reloadErr)
 	}
-	s.appendAutopilotEvent(ev)
+	ap.events = append([]AegisAutopilotEvent{ev}, ap.events...)
+	if len(ap.events) > 20 {
+		ap.events = ap.events[:20]
+	}
+	ap.mu.Unlock()
+	s.mu.Unlock()
 
 	if reloadErr == nil && targetGear != dec.FromGear {
 		msg := fmt.Sprintf("Авто-обход волны (%s): %s -> %s (SNI: %s)", dec.Wave, dec.FromGear, targetGear, dec.SNIDonor)
