@@ -95,13 +95,27 @@ rm -f "$DMG_OUT"
 # (UDZO compresses unused image blocks to near-zero overhead).
 STAGE_MB="$(du -sm "$DMG_STAGE" | awk '{print $1}')"
 DMG_SIZE_MB="$((STAGE_MB + 128))"
-hdiutil create \
-  -volname "VALTIS ${VERSION}" \
-  -srcfolder "$DMG_STAGE" \
-  -size "${DMG_SIZE_MB}m" \
-  -fs HFS+ \
-  -ov -format UDZO \
-  "$DMG_OUT"
+# Retry up to 4 times because macOS Spotlight/mds occasionally holds the mounted DMG ("Resource busy") on CI runners.
+DMG_OK=0
+for attempt in 1 2 3 4; do
+  rm -f "$DMG_OUT"
+  if hdiutil create \
+    -volname "VALTIS ${VERSION}" \
+    -srcfolder "$DMG_STAGE" \
+    -size "${DMG_SIZE_MB}m" \
+    -fs HFS+ \
+    -ov -format UDZO \
+    "$DMG_OUT"; then
+    DMG_OK=1
+    break
+  fi
+  echo "[WARN] hdiutil attempt ${attempt} failed (likely macOS Spotlight Resource busy); retrying in 6s..."
+  sleep 6
+done
+if [ "$DMG_OK" -ne 1 ]; then
+  echo "[ERR] hdiutil create failed after 4 attempts" >&2
+  exit 1
+fi
 echo "[OK] Built DMG: $DMG_OUT"
 
 # 4. Create native .pkg installer (installs to /Applications/VALTIS.app)
