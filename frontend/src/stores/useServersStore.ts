@@ -622,7 +622,7 @@ export const useServersStore = create<ServersStore>((set, get) => ({
         notice: `Загружено локаций: ${list.length}`,
       })
       if (list.length > 0) {
-        void get().startQuickPingAll(false)
+        void get().startQuickPingAll(true)
       }
       return true
     } catch (e: unknown) {
@@ -648,7 +648,7 @@ export const useServersStore = create<ServersStore>((set, get) => ({
         notice: `Подписки обновлены (${list.length} локаций)`,
       })
       if (list.length > 0) {
-        void get().startQuickPingAll(false)
+        void get().startQuickPingAll(true)
       }
     } catch (e: unknown) {
       set({ busyImport: false, error: e instanceof Error ? e.message : String(e) })
@@ -672,7 +672,7 @@ export const useServersStore = create<ServersStore>((set, get) => ({
         notice: `Подписка обновлена (${list.length} локаций всего)`,
       })
       if (list.length > 0) {
-        void get().startQuickPingAll(false)
+        void get().startQuickPingAll(true)
       }
     } catch (e: unknown) {
       set({ busySubId: '', error: e instanceof Error ? e.message : String(e) })

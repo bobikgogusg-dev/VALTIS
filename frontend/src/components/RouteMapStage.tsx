@@ -1,5 +1,8 @@
 import React, { useMemo, useState } from 'react'
-import { Box, ChevronDown, ChevronUp, Layers, Map } from 'lucide-react'
+import { Box, ChevronDown, ChevronUp, Globe2, Layers, Map as MapIcon } from 'lucide-react'
+import { feature, mesh } from 'topojson-client'
+import type { Topology, GeometryCollection } from 'topojson-specification'
+import worldAtlasRaw from 'world-atlas/countries-110m.json'
 import { Tooltip } from './ui/Tooltip'
 
 interface RouteMapStageProps {
@@ -11,184 +14,257 @@ interface RouteMapStageProps {
 
 const STORAGE_COLLAPSED_KEY = 'valtis_map_collapsed'
 
-// Exact Equirectangular Geographic Projection: x = lon + 180, y = 90 - lat
-// Viewport viewBox="10 10 342 146" covers lat 80N..66S, lon -170..+172 cleanly.
-const COUNTRY_COORDS: Record<string, { x: number; y: number; label: string; region: string }> = {
-  RU: { x: 217.6, y: 34.2, label: 'Россия', region: 'RU' },
-  FI: { x: 204.9, y: 29.8, label: 'Финляндия', region: 'FI' },
-  SE: { x: 198.1, y: 30.7, label: 'Швеция', region: 'SE' },
-  NO: { x: 190.7, y: 30.1, label: 'Норвегия', region: 'NO' },
-  EE: { x: 204.7, y: 30.6, label: 'Эстония', region: 'BALTIC' },
-  LV: { x: 204.1, y: 33.0, label: 'Латвия', region: 'BALTIC' },
-  LT: { x: 205.3, y: 35.3, label: 'Литва', region: 'BALTIC' },
-  PL: { x: 201.0, y: 37.8, label: 'Польша', region: 'PL' },
-  DE: { x: 193.4, y: 37.5, label: 'Германия', region: 'DE' },
-  NL: { x: 184.9, y: 37.6, label: 'Нидерланды', region: 'BENELUX' },
-  BE: { x: 184.4, y: 39.2, label: 'Бельгия', region: 'BENELUX' },
-  GB: { x: 179.9, y: 38.5, label: 'Великобритания', region: 'GB' },
-  IE: { x: 173.7, y: 36.7, label: 'Ирландия', region: 'IE' },
-  FR: { x: 182.3, y: 41.1, label: 'Франция', region: 'FR' },
-  CH: { x: 187.4, y: 43.1, label: 'Швейцария', region: 'ALPS' },
-  AT: { x: 196.4, y: 41.8, label: 'Австрия', region: 'ALPS' },
-  CZ: { x: 194.4, y: 39.9, label: 'Чехия', region: 'CZ' },
-  IT: { x: 192.5, y: 48.1, label: 'Италия', region: 'IT' },
-  ES: { x: 176.3, y: 49.6, label: 'Испания', region: 'ES' },
-  PT: { x: 170.9, y: 51.3, label: 'Португалия', region: 'ES' },
-  UA: { x: 210.5, y: 39.6, label: 'Украина', region: 'UA' },
-  RO: { x: 206.1, y: 45.6, label: 'Румыния', region: 'BALKANS' },
-  BG: { x: 203.3, y: 47.3, label: 'Болгария', region: 'BALKANS' },
-  TR: { x: 209.0, y: 49.0, label: 'Турция', region: 'TR' },
-  KZ: { x: 251.4, y: 38.8, label: 'Казахстан', region: 'KZ' },
-  AE: { x: 235.3, y: 64.7, label: 'ОАЭ', region: 'ME' },
-  IL: { x: 214.8, y: 57.9, label: 'Израиль', region: 'ME' },
-  US: { x: 106.0, y: 49.3, label: 'США', region: 'US' },
-  CA: { x: 100.6, y: 46.3, label: 'Канада', region: 'CA' },
-  BR: { x: 133.4, y: 113.5, label: 'Бразилия', region: 'BR' },
-  JP: { x: 319.7, y: 54.3, label: 'Япония', region: 'JP' },
-  KR: { x: 307.0, y: 52.4, label: 'Корея', region: 'KR' },
-  HK: { x: 294.2, y: 67.7, label: 'Гонконг', region: 'CN' },
-  SG: { x: 283.8, y: 88.6, label: 'Сингапур', region: 'SEA' },
-  IN: { x: 257.2, y: 61.4, label: 'Индия', region: 'IN' },
-  AU: { x: 331.2, y: 123.9, label: 'Австралия', region: 'AU' },
-  EU: { x: 193.4, y: 39.5, label: 'Европа', region: 'DE' },
-  GL: { x: 193.4, y: 39.5, label: 'Узел', region: 'DE' },
+interface CountryMeta {
+  lat: number
+  lon: number
+  label: string
+  isoNum: string // ISO-3166-1 numeric code (3-digit string matching world-atlas)
 }
 
-// Moscow geographic origin (55.75N, 37.6E)
-const ORIGIN = { x: 217.6, y: 34.2 }
+const COUNTRY_META: Record<string, CountryMeta> = {
+  RU: { lat: 55.75, lon: 37.62, label: 'Россия', isoNum: '643' },
+  FI: { lat: 60.17, lon: 24.94, label: 'Финляндия', isoNum: '246' },
+  SE: { lat: 59.33, lon: 18.07, label: 'Швеция', isoNum: '752' },
+  NO: { lat: 59.91, lon: 10.75, label: 'Норвегия', isoNum: '578' },
+  EE: { lat: 59.44, lon: 24.75, label: 'Эстония', isoNum: '233' },
+  LV: { lat: 56.95, lon: 24.11, label: 'Латвия', isoNum: '428' },
+  LT: { lat: 54.69, lon: 25.28, label: 'Литва', isoNum: '440' },
+  PL: { lat: 52.23, lon: 21.01, label: 'Польша', isoNum: '616' },
+  DE: { lat: 50.11, lon: 8.68, label: 'Германия', isoNum: '276' },
+  NL: { lat: 52.37, lon: 4.9, label: 'Нидерланды', isoNum: '528' },
+  BE: { lat: 50.85, lon: 4.35, label: 'Бельгия', isoNum: '056' },
+  GB: { lat: 51.51, lon: -0.13, label: 'Великобритания', isoNum: '826' },
+  IE: { lat: 53.35, lon: -6.26, label: 'Ирландия', isoNum: '372' },
+  FR: { lat: 48.86, lon: 2.35, label: 'Франция', isoNum: '250' },
+  CH: { lat: 47.37, lon: 8.54, label: 'Швейцария', isoNum: '756' },
+  AT: { lat: 48.21, lon: 16.37, label: 'Австрия', isoNum: '040' },
+  CZ: { lat: 50.08, lon: 14.44, label: 'Чехия', isoNum: '203' },
+  IT: { lat: 45.46, lon: 9.19, label: 'Италия', isoNum: '380' },
+  ES: { lat: 40.42, lon: -3.7, label: 'Испания', isoNum: '724' },
+  PT: { lat: 38.72, lon: -9.14, label: 'Португалия', isoNum: '620' },
+  UA: { lat: 50.45, lon: 30.52, label: 'Украина', isoNum: '804' },
+  RO: { lat: 44.43, lon: 26.1, label: 'Румыния', isoNum: '642' },
+  BG: { lat: 42.7, lon: 23.32, label: 'Болгария', isoNum: '100' },
+  TR: { lat: 41.01, lon: 28.98, label: 'Турция', isoNum: '792' },
+  KZ: { lat: 51.17, lon: 71.43, label: 'Казахстан', isoNum: '398' },
+  AE: { lat: 25.2, lon: 55.27, label: 'ОАЭ', isoNum: '784' },
+  IL: { lat: 32.09, lon: 34.78, label: 'Израиль', isoNum: '376' },
+  US: { lat: 40.71, lon: -74.01, label: 'США', isoNum: '840' },
+  CA: { lat: 43.65, lon: -79.38, label: 'Канада', isoNum: '124' },
+  BR: { lat: -23.55, lon: -46.63, label: 'Бразилия', isoNum: '076' },
+  JP: { lat: 35.68, lon: 139.69, label: 'Япония', isoNum: '392' },
+  KR: { lat: 37.57, lon: 126.98, label: 'Корея', isoNum: '410' },
+  HK: { lat: 22.32, lon: 114.17, label: 'Гонконг', isoNum: '156' },
+  SG: { lat: 1.35, lon: 103.82, label: 'Сингапур', isoNum: '458' },
+  IN: { lat: 19.08, lon: 72.88, label: 'Индия', isoNum: '356' },
+  AU: { lat: -33.87, lon: 151.21, label: 'Австралия', isoNum: '036' },
+  EU: { lat: 50.11, lon: 10.5, label: 'Европа', isoNum: '276' },
+  GL: { lat: 50.11, lon: 10.5, label: 'Узел', isoNum: '276' },
+}
 
-// Real Geographic Equirectangular Country & Continent Polygons (x = lon + 180, y = 90 - lat)
-const GEO_POLYGONS: { id: string; region: string; d: string }[] = [
-  // Alaska & Canada
-  {
-    id: 'ca',
-    region: 'CA',
-    d: 'M14,26 L24,20 L38,19 L49,21 L62,21 L78,19 L94,20 L108,24 L117,31 L126,38 L120,44 L113,46 L104,45 L97,42 L85,41 L57,41 L49,40 L40,32 L28,31 L18,34 Z',
-  },
-  // Greenland
-  {
-    id: 'greenland',
-    region: 'GL',
-    d: 'M122,13 L145,10 L162,15 L156,23 L142,29 L133,30 L125,22 Z',
-  },
-  // United States (contiguous)
-  {
-    id: 'us',
-    region: 'US',
-    d: 'M56,41 L85,41 L97,42 L104,45 L113,46 L110,50 L105,54 L99,61 L96,65 L93,61 L85,60 L79,63 L72,58 L63,58 L57,54 L55,47 Z',
-  },
-  // Mexico & Central America
-  {
-    id: 'mx',
-    region: 'US',
-    d: 'M63,58 L72,58 L79,63 L83,70 L90,71 L93,75 L99,81 L96,83 L88,78 L80,75 L73,71 L67,65 Z',
-  },
-  // South America (Brazil + Andes + Southern Cone)
-  {
-    id: 'sa-n',
-    region: 'BR',
-    d: 'M102,80 L114,79 L126,85 L134,89 L145,95 L144,104 L137,114 L129,122 L123,119 L120,111 L111,105 L102,96 L99,87 Z',
-  },
-  {
-    id: 'sa-s',
-    region: 'BR',
-    d: 'M108,105 L120,111 L129,122 L122,132 L114,144 L109,146 L107,136 L108,120 Z',
-  },
-  // Iceland
-  { id: 'is', region: 'EU', d: 'M156,24 L165,24 L166,27 L157,27 Z' },
-  // Ireland & United Kingdom
-  { id: 'ie', region: 'IE', d: 'M170,35 L174,35 L174,39 L170,39 Z' },
-  { id: 'gb', region: 'GB', d: 'M175,31 L180,31 L182,36 L181,40 L175,40 L175,36 Z' },
-  // Norway
-  { id: 'no', region: 'NO', d: 'M185,29 L191,23 L201,19 L208,19 L205,22 L195,27 L192,31 L186,32 Z' },
-  // Sweden
-  { id: 'se', region: 'SE', d: 'M192,31 L195,25 L201,21 L204,23 L200,30 L198,35 L193,35 Z' },
-  // Finland
-  { id: 'fi', region: 'FI', d: 'M201,21 L208,20 L211,26 L209,30 L202,30 L201,25 Z' },
-  // Baltics (EE, LV, LT)
-  { id: 'baltic', region: 'BALTIC', d: 'M202,30 L208,30 L208,36 L201,36 L201,32 Z' },
-  // Iberian Peninsula (Spain + Portugal)
-  { id: 'es', region: 'ES', d: 'M170,47 L180,47 L183,50 L178,54 L171,54 L170,50 Z' },
-  // France
-  { id: 'fr', region: 'FR', d: 'M176,41 L184,40 L188,43 L187,47 L180,48 L178,45 Z' },
-  // Benelux (NL + BE)
-  { id: 'benelux', region: 'BENELUX', d: 'M183,37 L187,37 L187,41 L183,41 Z' },
-  // Germany
-  { id: 'de', region: 'DE', d: 'M187,35 L194,35 L195,41 L188,42 L187,39 Z' },
-  // Switzerland & Austria
-  { id: 'alps', region: 'ALPS', d: 'M186,42 L197,41 L197,44 L186,44 Z' },
-  // Czechia
-  { id: 'cz', region: 'CZ', d: 'M192,39 L199,39 L198,42 L192,41 Z' },
-  // Poland
-  { id: 'pl', region: 'PL', d: 'M194,35 L203,35 L204,40 L195,40 Z' },
-  // Italy (real boot silhouette)
-  { id: 'it', region: 'IT', d: 'M187,44 L194,44 L196,48 L199,51 L197,53 L194,50 L190,48 L187,46 Z' },
-  // Ukraine
-  { id: 'ua', region: 'UA', d: 'M203,38 L218,38 L220,44 L212,45 L204,43 Z' },
-  // Balkans & Greece
-  { id: 'balkans', region: 'BALKANS', d: 'M195,44 L208,43 L209,48 L204,53 L200,52 L196,47 Z' },
-  // Russia (true wide Eurasian coastline from Kaliningrad/Kola to Chukotka)
-  {
-    id: 'ru',
-    region: 'RU',
-    d: 'M208,21 L222,22 L240,18 L266,16 L296,17 L324,20 L348,24 L344,30 L330,36 L316,40 L306,44 L298,40 L282,40 L264,37 L246,35 L228,37 L220,44 L218,38 L208,36 L208,29 Z',
-  },
-  // Kazakhstan & Central Asia
-  {
-    id: 'kz',
-    region: 'KZ',
-    d: 'M228,37 L246,35 L264,37 L268,45 L254,49 L235,49 L227,44 Z',
-  },
-  // Turkey
-  { id: 'tr', region: 'TR', d: 'M206,48 L224,48 L225,53 L207,53 Z' },
-  // Middle East (Iran, Arabia, UAE, Israel)
-  {
-    id: 'me',
-    region: 'ME',
-    d: 'M214,53 L225,53 L242,54 L244,64 L236,74 L224,77 L216,66 L214,58 Z',
-  },
-  // Africa (Maghreb, Sahara, West, Horn, Southern Africa)
-  {
-    id: 'af',
-    region: 'AF',
-    d: 'M168,55 L191,54 L205,58 L214,59 L222,74 L231,79 L224,92 L220,106 L211,118 L201,125 L194,122 L191,105 L188,92 L174,85 L163,76 L163,66 Z',
-  },
-  // Madagascar
-  { id: 'mg', region: 'AF', d: 'M224,104 L229,103 L227,115 L223,114 Z' },
-  // India & South Asia
-  {
-    id: 'in',
-    region: 'IN',
-    d: 'M243,56 L258,56 L269,62 L267,69 L259,82 L255,82 L249,69 L243,64 Z',
-  },
-  // China & Mongolia
-  {
-    id: 'cn',
-    region: 'CN',
-    d: 'M264,37 L282,40 L298,40 L314,41 L312,50 L303,58 L299,67 L288,70 L276,66 L267,60 L258,54 L264,46 Z',
-  },
-  // Korea
-  { id: 'kr', region: 'KR', d: 'M305,49 L310,49 L310,56 L306,55 Z' },
-  // Japan (Honshu + Hokkaido + Kyushu)
-  { id: 'jp-n', region: 'JP', d: 'M320,45 L326,46 L325,50 L320,49 Z' },
-  { id: 'jp-m', region: 'JP', d: 'M312,55 L319,51 L322,52 L319,57 L313,59 Z' },
-  // Southeast Asia + Malay Peninsula + Singapore
-  {
-    id: 'sea',
-    region: 'SEA',
-    d: 'M272,66 L287,68 L289,78 L283,84 L284,89 L280,87 L277,78 L272,72 Z',
-  },
-  // Indonesia & Philippines
-  { id: 'id-1', region: 'SEA', d: 'M276,88 L286,95 L299,98 L314,96 L313,99 L294,101 L274,92 Z' },
-  { id: 'ph', region: 'SEA', d: 'M300,72 L305,74 L306,82 L301,81 Z' },
-  // Australia & New Zealand
-  {
-    id: 'au',
-    region: 'AU',
-    d: 'M294,108 L314,103 L325,103 L334,116 L331,127 L321,130 L311,124 L295,123 L292,115 Z',
-  },
-  { id: 'nz', region: 'AU', d: 'M345,127 L349,129 L345,137 L342,135 Z' },
-]
+const ORIGIN_GEO = { lat: 55.75, lon: 37.62 } // Moscow
+
+type Ring = number[][]
+
+interface PreparsedCountry {
+  id: string
+  name: string
+  rings: Ring[]
+  path2D: string
+}
+
+// Equirectangular projection into viewBox 0 0 360 156 (lat 84N..-62S, excluding Antarctica clutter)
+function project2D(lon: number, lat: number): [number, number] {
+  const x = lon + 180
+  const y = 86 - lat
+  return [x, y]
+}
+
+function ringToPath2D(ring: Ring): string {
+  if (ring.length < 3) return ''
+  let d = ''
+  let prevLon = ring[0][0]
+  for (let i = 0; i < ring.length; i++) {
+    const [lon, lat] = ring[i]
+    const [x, y] = project2D(lon, lat)
+    // Break stroke cleanly across the antimeridian (±180° longitude)
+    const jump = i > 0 && Math.abs(lon - prevLon) > 170
+    d += (i === 0 || jump ? 'M' : 'L') + x.toFixed(1) + ',' + y.toFixed(1)
+    prevLon = lon
+  }
+  return d + 'Z'
+}
+
+function multiLineToPath2D(lines: number[][][]): string {
+  let out = ''
+  for (const line of lines) {
+    if (line.length < 2) continue
+    let prevLon = line[0][0]
+    for (let i = 0; i < line.length; i++) {
+      const [lon, lat] = line[i]
+      if (lat < -60) continue
+      const [x, y] = project2D(lon, lat)
+      const jump = i > 0 && Math.abs(lon - prevLon) > 170
+      out += (i === 0 || jump ? 'M' : 'L') + x.toFixed(1) + ',' + y.toFixed(1)
+      prevLon = lon
+    }
+  }
+  return out
+}
+
+// Precompute Natural Earth 110m countries & internal political borders ONCE at module load (<2ms)
+const WORLD_DATA = (() => {
+  const topo = worldAtlasRaw as unknown as Topology<{ countries: GeometryCollection<{ name?: string }> }>
+  const fc = feature(topo, topo.objects.countries)
+  const countries: PreparsedCountry[] = []
+
+  for (const f of fc.features) {
+    const idStr = String(f.id ?? '').padStart(3, '0')
+    // Exclude Antarctica (010) to maximize usable land area for Europe/Russia/World routes
+    if (idStr === '010') continue
+    const geom = f.geometry
+    if (!geom) continue
+    const rings: Ring[] = []
+    if (geom.type === 'Polygon') {
+      for (const r of geom.coordinates) rings.push(r)
+    } else if (geom.type === 'MultiPolygon') {
+      for (const poly of geom.coordinates) {
+        for (const r of poly) rings.push(r)
+      }
+    }
+    const path2D = rings.map(ringToPath2D).join(' ')
+    countries.push({
+      id: idStr,
+      name: (f.properties as { name?: string } | undefined)?.name || idStr,
+      rings,
+      path2D,
+    })
+  }
+
+  const borderMesh = mesh(topo, topo.objects.countries, (a, b) => a !== b)
+  const borderLines: number[][][] =
+    borderMesh.type === 'MultiLineString' ? borderMesh.coordinates : []
+  const bordersPath2D = multiLineToPath2D(borderLines)
+
+  return { countries, borderLines, bordersPath2D }
+})()
+
+// True Spherical Orthographic 3D Globe Projection centered on (centerLon, centerLat)
+const DEG = Math.PI / 180
+
+function projectOrtho(
+  lon: number,
+  lat: number,
+  centerLon: number,
+  centerLat: number,
+  cx: number,
+  cy: number,
+  radius: number,
+): { x: number; y: number; visible: boolean } {
+  const phi = lat * DEG
+  const lam = lon * DEG
+  const phi0 = centerLat * DEG
+  const lam0 = centerLon * DEG
+  const dLam = lam - lam0
+
+  const sinPhi = Math.sin(phi)
+  const cosPhi = Math.cos(phi)
+  const sinPhi0 = Math.sin(phi0)
+  const cosPhi0 = Math.cos(phi0)
+  const cosDLam = Math.cos(dLam)
+
+  const cosC = sinPhi0 * sinPhi + cosPhi0 * cosPhi * cosDLam
+  const x = cx + radius * cosPhi * Math.sin(dLam)
+  const y = cy - radius * (cosPhi0 * sinPhi - sinPhi0 * cosPhi * cosDLam)
+  return { x, y, visible: cosC >= -0.02 }
+}
+
+function projectLinesOrtho(
+  lines: number[][][],
+  centerLon: number,
+  centerLat: number,
+  cx: number,
+  cy: number,
+  radius: number,
+  closeRings: boolean,
+): string {
+  let out = ''
+  for (const line of lines) {
+    let seg = ''
+    let drawing = false
+    let ptsInSeg = 0
+    for (let i = 0; i < line.length; i++) {
+      const [lon, lat] = line[i]
+      const pt = projectOrtho(lon, lat, centerLon, centerLat, cx, cy, radius)
+      if (pt.visible) {
+        seg += (drawing ? 'L' : 'M') + pt.x.toFixed(1) + ',' + pt.y.toFixed(1)
+        drawing = true
+        ptsInSeg++
+      } else {
+        if (drawing && closeRings && ptsInSeg >= 3) {
+          seg += 'Z'
+        }
+        drawing = false
+        ptsInSeg = 0
+      }
+    }
+    if (drawing && closeRings && ptsInSeg >= 3) {
+      seg += 'Z'
+    }
+    if (seg) out += seg + ' '
+  }
+  return out
+}
+
+// Compute great-circle arc points between origin and destination
+function buildGreatCircleArc3D(
+  oLat: number,
+  oLon: number,
+  dLat: number,
+  dLon: number,
+  centerLon: number,
+  centerLat: number,
+  cx: number,
+  cy: number,
+  radius: number,
+): string {
+  const steps = 28
+  const toVec = (lat: number, lon: number): [number, number, number] => {
+    const p = lat * DEG
+    const l = lon * DEG
+    return [Math.cos(p) * Math.cos(l), Math.cos(p) * Math.sin(l), Math.sin(p)]
+  }
+  const a = toVec(oLat, oLon)
+  const b = toVec(dLat, dLon)
+  const dot = Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2]))
+  const omega = Math.acos(dot)
+  const sinO = Math.sin(omega)
+
+  let path = ''
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps
+    let vx: number, vy: number, vz: number
+    if (sinO < 1e-4) {
+      vx = a[0] * (1 - t) + b[0] * t
+      vy = a[1] * (1 - t) + b[1] * t
+      vz = a[2] * (1 - t) + b[2] * t
+    } else {
+      const wa = Math.sin((1 - t) * omega) / sinO
+      const wb = Math.sin(t * omega) / sinO
+      vx = wa * a[0] + wb * b[0]
+      vy = wa * a[1] + wb * b[1]
+      vz = wa * a[2] + wb * b[2]
+    }
+    const len = Math.hypot(vx, vy, vz) || 1
+    const lat = Math.asin(vz / len) / DEG
+    const lon = Math.atan2(vy, vx) / DEG
+    // Elevate arc subtly above globe surface in the middle
+    const liftR = radius * (1 + Math.sin(Math.PI * t) * Math.min(0.14, 0.04 + omega * 0.08))
+    const pt = projectOrtho(lon, lat, centerLon, centerLat, cx, cy, liftR)
+    path += (i === 0 ? 'M' : 'L') + pt.x.toFixed(1) + ',' + pt.y.toFixed(1)
+  }
+  return path
+}
 
 export const RouteMapStage: React.FC<RouteMapStageProps> = ({
   countryCode,
@@ -197,6 +273,7 @@ export const RouteMapStage: React.FC<RouteMapStageProps> = ({
   state,
 }) => {
   const [is3D, setIs3D] = useState(true)
+  const [hoverCountry, setHoverCountry] = useState<string>('')
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem(STORAGE_COLLAPSED_KEY) === '1'
@@ -209,7 +286,8 @@ export const RouteMapStage: React.FC<RouteMapStageProps> = ({
   const isConnecting = state === 'CONNECTING' || state === 'RECONNECTING'
 
   const code = (countryCode || 'EU').toUpperCase()
-  const dest = COUNTRY_COORDS[code] || COUNTRY_COORDS.EU
+  const dest = COUNTRY_META[code] || COUNTRY_META.EU
+  const strokeColor = isConnected ? '#10B981' : isConnecting ? '#06E5E5' : '#38BDF8'
 
   const toggleCollapsed = () => {
     setCollapsed((prev) => {
@@ -221,43 +299,98 @@ export const RouteMapStage: React.FC<RouteMapStageProps> = ({
     })
   }
 
-  const { arcPath, groundShadowPath } = useMemo(() => {
-    const midX = (ORIGIN.x + dest.x) / 2
-    const dist = Math.hypot(dest.x - ORIGIN.x, dest.y - ORIGIN.y)
-    const lift = Math.min(34, Math.max(12, dist * 0.34))
-    const midY = Math.min(ORIGIN.y, dest.y) - lift
-    const groundMidY = (ORIGIN.y + dest.y) / 2 + Math.min(6, dist * 0.04)
+  // 2D Equirectangular Route Arc
+  const map2D = useMemo(() => {
+    const [ox, oy] = project2D(ORIGIN_GEO.lon, ORIGIN_GEO.lat)
+    const [dx, dy] = project2D(dest.lon, dest.lat)
+    const midX = (ox + dx) / 2
+    const dist = Math.hypot(dx - ox, dy - oy)
+    const lift = Math.min(34, Math.max(10, dist * 0.34))
+    const midY = Math.min(oy, dy) - lift
     return {
-      arcPath: `M ${ORIGIN.x.toFixed(1)} ${ORIGIN.y.toFixed(1)} Q ${midX.toFixed(1)} ${midY.toFixed(1)} ${dest.x.toFixed(1)} ${dest.y.toFixed(1)}`,
-      groundShadowPath: `M ${ORIGIN.x.toFixed(1)} ${ORIGIN.y.toFixed(1)} Q ${midX.toFixed(1)} ${groundMidY.toFixed(1)} ${dest.x.toFixed(1)} ${dest.y.toFixed(1)}`,
+      ox,
+      oy,
+      dx,
+      dy,
+      arcPath: `M ${ox.toFixed(1)} ${oy.toFixed(1)} Q ${midX.toFixed(1)} ${midY.toFixed(1)} ${dx.toFixed(1)} ${dy.toFixed(1)}`,
     }
-  }, [dest.x, dest.y])
+  }, [dest.lat, dest.lon])
 
-  const strokeColor = isConnected ? '#10B981' : isConnecting ? '#06E5E5' : '#38BDF8'
+  // 3D True Spherical Orthographic Globe centered smoothly between RU and active destination
+  const globe3D = useMemo(() => {
+    const cx = 170
+    const cy = 66
+    const r = 60
+    const cLon = Math.max(-95, Math.min(130, (ORIGIN_GEO.lon + dest.lon) / 2))
+    const cLat = Math.max(-20, Math.min(62, (ORIGIN_GEO.lat + dest.lat) / 2))
 
-  const planeTransform = is3D
-    ? 'perspective(460px) rotateX(24deg) rotateZ(-0.5deg) scale(1.01)'
-    : 'perspective(460px) rotateX(0deg) rotateZ(0deg) scale(1)'
+    const countries = WORLD_DATA.countries
+      .map((c) => ({
+        id: c.id,
+        name: c.name,
+        d: projectLinesOrtho(c.rings, cLon, cLat, cx, cy, r, true),
+      }))
+      .filter((c) => c.d.length > 0)
+
+    const borders = projectLinesOrtho(WORLD_DATA.borderLines, cLon, cLat, cx, cy, r, false)
+
+    // Lat/lon graticule meridians and parallels on sphere
+    const gratLines: number[][][] = []
+    for (let lat = -60; lat <= 60; lat += 30) {
+      const row: number[][] = []
+      for (let lon = -180; lon <= 180; lon += 10) row.push([lon, lat])
+      gratLines.push(row)
+    }
+    for (let lon = -150; lon <= 180; lon += 30) {
+      const col: number[][] = []
+      for (let lat = -75; lat <= 75; lat += 10) col.push([lon, lat])
+      gratLines.push(col)
+    }
+    const graticule = projectLinesOrtho(gratLines, cLon, cLat, cx, cy, r, false)
+
+    const originPt = projectOrtho(ORIGIN_GEO.lon, ORIGIN_GEO.lat, cLon, cLat, cx, cy, r)
+    const destPt = projectOrtho(dest.lon, dest.lat, cLon, cLat, cx, cy, r)
+    const arcPath = buildGreatCircleArc3D(
+      ORIGIN_GEO.lat,
+      ORIGIN_GEO.lon,
+      dest.lat,
+      dest.lon,
+      cLon,
+      cLat,
+      cx,
+      cy,
+      r,
+    )
+
+    return { cx, cy, r, countries, borders, graticule, originPt, destPt, arcPath }
+  }, [dest.lat, dest.lon])
 
   return (
     <div className="relative w-full shrink-0 rounded-xl vt-panel-inset overflow-hidden select-none">
-      {/* Compact Header Bar: Route label + 3D/2D + Collapse toggle */}
+      {/* Compact Header Bar */}
       <div className="relative z-10 px-2.5 py-2 flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 min-w-0">
-          <Map className="w-3 h-3 text-[#64748B] shrink-0" strokeWidth={1.6} />
+          {is3D ? (
+            <Globe2 className="w-3 h-3 text-[#64748B] shrink-0" strokeWidth={1.6} />
+          ) : (
+            <MapIcon className="w-3 h-3 text-[#64748B] shrink-0" strokeWidth={1.6} />
+          )}
           <span
             className={`w-1.5 h-1.5 rounded-full shrink-0 ${
               isConnected ? 'bg-[#10B981]' : isConnecting ? 'bg-valtis-cyan' : 'bg-[#64748B]'
             }`}
           />
           <span className="text-[10px] font-mono text-[#94A3B8] truncate">
-            {serverName ? `RU -> ${dest.label} (${code})` : 'Карта мира'}
+            {hoverCountry || (serverName ? `RU -> ${dest.label} (${code})` : 'Карта мира')}
           </span>
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
           {!collapsed && (
-            <Tooltip content={is3D ? 'Переключить в плоский 2D атлас' : 'Переключить в объемный 3D вид'} side="bottom">
+            <Tooltip
+              content={is3D ? 'Переключить в плоскую 2D карту мира с границами' : 'Переключить в 3D глобус'}
+              side="bottom"
+            >
               <button
                 type="button"
                 aria-label={is3D ? 'Переключить карту в 2D' : 'Переключить карту в 3D'}
@@ -292,122 +425,230 @@ export const RouteMapStage: React.FC<RouteMapStageProps> = ({
         </div>
       </div>
 
-      {/* Real Equirectangular 3D / 2D World Map */}
+      {/* Real Natural Earth 110m Vector Map (3D Orthographic Globe OR 2D World Map with Political Borders) */}
       {!collapsed && (
         <>
-          <div className="vt-map-stage relative h-[112px] w-full flex items-center justify-center px-1.5 pb-1 bg-gradient-to-b from-[#070A0F] to-[#0B1018]">
-            <div className="vt-map-plane w-full h-full transition-transform duration-300" style={{ transform: planeTransform }}>
+          <div
+            onMouseLeave={() => setHoverCountry('')}
+            className="relative h-[132px] w-full flex items-center justify-center px-1 pb-1 bg-gradient-to-b from-[#06090E] via-[#090F18] to-[#0B121D]"
+          >
+            {is3D ? (
               <svg
-                viewBox="10 10 342 142"
-                className="w-full h-full overflow-visible"
+                viewBox="0 0 340 132"
+                className="w-full h-full"
                 role="img"
-                aria-label={`Карта маршрута до ${dest.label}`}
+                aria-label={`3D глобус маршрута до ${dest.label}`}
               >
                 <defs>
-                  <linearGradient id="vtMapArcGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-                    <stop offset="0%" stopColor="#06E5E5" stopOpacity="0.9" />
-                    <stop offset="100%" stopColor={isConnected ? '#10B981' : '#38BDF8'} stopOpacity="1" />
-                  </linearGradient>
-                  <radialGradient id="vtNodeHalo" cx="50%" cy="50%" r="50%">
-                    <stop offset="0%" stopColor={strokeColor} stopOpacity="0.55" />
-                    <stop offset="100%" stopColor={strokeColor} stopOpacity="0" />
+                  <radialGradient id="vtGlobeOcean" cx="38%" cy="32%" r="68%">
+                    <stop offset="0%" stopColor="#122236" />
+                    <stop offset="65%" stopColor="#0A1320" />
+                    <stop offset="100%" stopColor="#05080F" />
                   </radialGradient>
+                  <radialGradient id="vtGlobeAtmo" cx="50%" cy="50%" r="50%">
+                    <stop offset="82%" stopColor="#00FFFF" stopOpacity="0" />
+                    <stop offset="96%" stopColor="#00FFFF" stopOpacity="0.14" />
+                    <stop offset="100%" stopColor="#00FFFF" stopOpacity="0" />
+                  </radialGradient>
+                  <linearGradient id="vtArc3D" x1="0%" y1="0%" x2="100%" y2="0%">
+                    <stop offset="0%" stopColor="#38BDF8" />
+                    <stop offset="100%" stopColor={isConnected ? '#10B981' : '#00FFFF'} />
+                  </linearGradient>
+                  <clipPath id="vtGlobeClip">
+                    <circle cx={globe3D.cx} cy={globe3D.cy} r={globe3D.r} />
+                  </clipPath>
                 </defs>
 
-                {/* Geographic latitude & longitude graticule (equator + 30 deg grid) */}
-                <g stroke="rgba(148,163,184,0.07)" strokeWidth="0.5">
-                  <line x1="12" y1="30" x2="350" y2="30" />
-                  <line x1="12" y1="60" x2="350" y2="60" />
-                  <line x1="12" y1="90" x2="350" y2="90" strokeDasharray="3 3" stroke="rgba(148,163,184,0.12)" />
-                  <line x1="12" y1="120" x2="350" y2="120" />
-                  <line x1="60" y1="12" x2="60" y2="148" />
-                  <line x1="120" y1="12" x2="120" y2="148" />
-                  <line x1="180" y1="12" x2="180" y2="148" />
-                  <line x1="240" y1="12" x2="240" y2="148" />
-                  <line x1="300" y1="12" x2="300" y2="148" />
-                </g>
+                {/* Subtle outer atmosphere glow */}
+                <circle cx={globe3D.cx} cy={globe3D.cy} r={globe3D.r + 4.5} fill="url(#vtGlobeAtmo)" />
 
-                {/* 3D Extrusion Base Depth Shadow */}
-                {is3D && (
-                  <g transform="translate(0, 3.6)" opacity="0.65">
-                    {GEO_POLYGONS.map((r) => (
-                      <path key={`sh-${r.id}`} d={r.d} fill="#030508" />
-                    ))}
-                  </g>
-                )}
+                {/* Ocean sphere */}
+                <circle
+                  cx={globe3D.cx}
+                  cy={globe3D.cy}
+                  r={globe3D.r}
+                  fill="url(#vtGlobeOcean)"
+                  stroke="rgba(56,189,248,0.28)"
+                  strokeWidth="0.7"
+                />
 
-                {/* Real Country & Continent Polygons with Crisp Borders */}
-                <g>
-                  {GEO_POLYGONS.map((r) => {
-                    const isDest = Boolean(serverName && r.region === dest.region)
-                    const isOrigin = Boolean(serverName && r.region === 'RU' && dest.region !== 'RU')
+                <g clipPath="url(#vtGlobeClip)">
+                  {/* Graticule grid */}
+                  <path d={globe3D.graticule} fill="none" stroke="rgba(148,163,184,0.10)" strokeWidth="0.4" />
+
+                  {/* Real Natural Earth 110m countries */}
+                  {globe3D.countries.map((c) => {
+                    const isDest = Boolean(serverName && c.id === dest.isoNum)
+                    const isOrigin = Boolean(serverName && c.id === '643' && dest.isoNum !== '643')
                     return (
                       <path
-                        key={r.id}
-                        d={r.d}
+                        key={c.id}
+                        d={c.d}
+                        onMouseEnter={() => setHoverCountry(c.name)}
                         fill={
                           isDest
                             ? isConnected
-                              ? 'rgba(16,185,129,0.28)'
-                              : 'rgba(6,229,229,0.22)'
+                              ? 'rgba(16,185,129,0.42)'
+                              : 'rgba(6,229,229,0.34)'
                             : isOrigin
-                              ? 'rgba(56,189,248,0.13)'
-                              : '#151D29'
+                              ? 'rgba(56,189,248,0.18)'
+                              : '#182433'
                         }
                         stroke={
                           isDest
                             ? isConnected
-                              ? 'rgba(52,211,153,0.85)'
-                              : 'rgba(6,229,229,0.75)'
-                            : 'rgba(148,163,184,0.34)'
+                              ? 'rgba(52,211,153,0.9)'
+                              : 'rgba(6,229,229,0.85)'
+                            : 'rgba(148,163,184,0.28)'
                         }
-                        strokeWidth={isDest ? '0.95' : '0.55'}
+                        strokeWidth={isDest ? '0.65' : '0.35'}
+                        strokeLinejoin="round"
+                      />
+                    )
+                  })}
+
+                  {/* Crisp internal country borders */}
+                  <path
+                    d={globe3D.borders}
+                    fill="none"
+                    stroke="rgba(203,213,225,0.26)"
+                    strokeWidth="0.35"
+                    strokeLinejoin="round"
+                  />
+                </g>
+
+                {/* Great-circle elevated route arc */}
+                {serverName && (
+                  <>
+                    <path
+                      d={globe3D.arcPath}
+                      fill="none"
+                      stroke="url(#vtArc3D)"
+                      strokeWidth={isConnected ? 1.9 : 1.4}
+                      strokeLinecap="round"
+                      strokeDasharray={isConnected ? 'none' : '3.5 2.5'}
+                      className={isConnecting ? 'vt-arc-flow' : ''}
+                    />
+                    {globe3D.originPt.visible && (
+                      <circle
+                        cx={globe3D.originPt.x}
+                        cy={globe3D.originPt.y}
+                        r="2.2"
+                        fill="#0F172A"
+                        stroke="#38BDF8"
+                        strokeWidth="1.1"
+                      />
+                    )}
+                    {globe3D.destPt.visible && (
+                      <>
+                        <circle
+                          cx={globe3D.destPt.x}
+                          cy={globe3D.destPt.y}
+                          r="6.5"
+                          fill={strokeColor}
+                          fillOpacity="0.22"
+                        />
+                        <circle
+                          cx={globe3D.destPt.x}
+                          cy={globe3D.destPt.y}
+                          r="2.8"
+                          fill={strokeColor}
+                          stroke="#090B0E"
+                          strokeWidth="1"
+                        />
+                      </>
+                    )}
+                  </>
+                )}
+              </svg>
+            ) : (
+              <svg
+                viewBox="4 6 352 142"
+                className="w-full h-full"
+                role="img"
+                aria-label={`2D карта мира с границами до ${dest.label}`}
+              >
+                <defs>
+                  <linearGradient id="vtArc2D" x1="0%" y1="0%" x2="100%" y2="0%">
+                    <stop offset="0%" stopColor="#38BDF8" />
+                    <stop offset="100%" stopColor={isConnected ? '#10B981' : '#00FFFF'} />
+                  </linearGradient>
+                </defs>
+
+                {/* Lat/Lon graticule */}
+                <g stroke="rgba(148,163,184,0.08)" strokeWidth="0.45">
+                  <line x1="6" y1="26" x2="354" y2="26" />
+                  <line x1="6" y1="56" x2="354" y2="56" />
+                  <line x1="6" y1="86" x2="354" y2="86" strokeDasharray="3 3" stroke="rgba(148,163,184,0.14)" />
+                  <line x1="6" y1="116" x2="354" y2="116" />
+                  <line x1="60" y1="8" x2="60" y2="144" />
+                  <line x1="120" y1="8" x2="120" y2="144" />
+                  <line x1="180" y1="8" x2="180" y2="144" />
+                  <line x1="240" y1="8" x2="240" y2="144" />
+                  <line x1="300" y1="8" x2="300" y2="144" />
+                </g>
+
+                {/* All 177 real Natural Earth 110m countries */}
+                <g>
+                  {WORLD_DATA.countries.map((c) => {
+                    const isDest = Boolean(serverName && c.id === dest.isoNum)
+                    const isOrigin = Boolean(serverName && c.id === '643' && dest.isoNum !== '643')
+                    return (
+                      <path
+                        key={c.id}
+                        d={c.path2D}
+                        onMouseEnter={() => setHoverCountry(c.name)}
+                        fill={
+                          isDest
+                            ? isConnected
+                              ? 'rgba(16,185,129,0.40)'
+                              : 'rgba(6,229,229,0.32)'
+                            : isOrigin
+                              ? 'rgba(56,189,248,0.16)'
+                              : '#172231'
+                        }
+                        stroke={
+                          isDest
+                            ? isConnected
+                              ? 'rgba(52,211,153,0.9)'
+                              : 'rgba(6,229,229,0.85)'
+                            : 'rgba(148,163,184,0.32)'
+                        }
+                        strokeWidth={isDest ? '0.8' : '0.35'}
                         strokeLinejoin="round"
                       />
                     )
                   })}
                 </g>
 
-                {/* Route Arc + Ground Shadow: Origin -> Destination */}
+                {/* Crisp country border mesh */}
+                <path
+                  d={WORLD_DATA.bordersPath2D}
+                  fill="none"
+                  stroke="rgba(226,232,240,0.28)"
+                  strokeWidth="0.38"
+                  strokeLinejoin="round"
+                />
+
+                {/* Route Arc */}
                 {serverName && (
                   <>
-                    {is3D && (
-                      <path
-                        d={groundShadowPath}
-                        fill="none"
-                        stroke="rgba(0,0,0,0.65)"
-                        strokeWidth="1.6"
-                        strokeLinecap="round"
-                      />
-                    )}
                     <path
-                      d={arcPath}
+                      d={map2D.arcPath}
                       fill="none"
-                      stroke={isConnected ? 'url(#vtMapArcGrad)' : strokeColor}
-                      strokeWidth={isConnected ? 2.0 : 1.4}
+                      stroke="url(#vtArc2D)"
+                      strokeWidth={isConnected ? 1.9 : 1.4}
                       strokeLinecap="round"
                       strokeDasharray={isConnected ? 'none' : '4 3'}
                       className={isConnecting ? 'vt-arc-flow' : ''}
-                      opacity={isConnected || isConnecting ? 0.98 : 0.72}
                     />
-
-                    {/* Origin Node */}
-                    <circle cx={ORIGIN.x} cy={ORIGIN.y} r="2.4" fill="#0F172A" stroke="#38BDF8" strokeWidth="1.2" />
-
-                    {/* Destination Node */}
-                    <circle cx={dest.x} cy={dest.y} r="9.5" fill="url(#vtNodeHalo)" />
-                    <circle
-                      cx={dest.x}
-                      cy={dest.y}
-                      r="3.2"
-                      fill={strokeColor}
-                      stroke="#090B0E"
-                      strokeWidth="1.2"
-                    />
+                    <circle cx={map2D.ox} cy={map2D.oy} r="2.3" fill="#0F172A" stroke="#38BDF8" strokeWidth="1.1" />
+                    <circle cx={map2D.dx} cy={map2D.dy} r="7.5" fill={strokeColor} fillOpacity="0.24" />
+                    <circle cx={map2D.dx} cy={map2D.dy} r="2.9" fill={strokeColor} stroke="#090B0E" strokeWidth="1.1" />
                   </>
                 )}
               </svg>
-            </div>
+            )}
           </div>
 
           <div className="px-2.5 py-1 border-t border-white/[0.06] bg-[#0E1218] flex items-center justify-between text-[10px] font-mono">

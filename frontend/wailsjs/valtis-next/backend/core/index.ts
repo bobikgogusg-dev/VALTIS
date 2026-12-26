@@ -25,6 +25,7 @@ export {
     LANShareInfo,
     LocationCustomizationSnapshot,
     LocationHealthRow,
+    LocationTrafficStat,
     MaxPrivacySummary,
     Metrics,
     NotificationSettings,

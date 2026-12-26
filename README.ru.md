@@ -1,10 +1,21 @@
-# VALTIS 1.1
+# VALTIS
 
 [English](README.md) | **Русский** | [Руководство от А до Я](docs/guide/README.ru.md) | [Для ИИ-агентов (`llms.txt`)](llms.txt)
 
-Open-source кроссплатформенный VPN-клиент для ПК (**Windows, Linux, macOS + консольный CLI**) на базе **Wails v3 + Go + React/TypeScript** со встроенным ядром **sing-box 1.14** (включая нативный **AnyTLS**), встроенным сайдкаром **Xray-core** (XHTTP + постквантовый ML-KEM-768 + единый пакетный пробер), нативной Windows-службой **Wintun TUN** / Linux TUN (`CAP_NET_ADMIN`) + GNOME/KDE прокси / macOS `networksetup` + `utun`, WFP Kill Switch, умной маршрутизацией (`.srs` рулсеты, Multi-Hop, split tunneling, анти-шпионский блок трекеров), **8-режимным честным движком пинга, проверкой доступности и автоперепроверкой скачков**, счетчиками трафика (+ до 3 своих), фоновым обновлением подписок при включенном VPN и единым волно-адаптивным протоколом **`VALTIS-Aegis`** (`valtis-aegis://`).
+Open-source кроссплатформенный VPN-клиент для ПК (**Windows 10/11, Linux вкл. Astra Linux / ALT Linux / РЕД ОС, macOS + консольный CLI**) на базе **Wails v3 + Go + React/TypeScript** со встроенным ядром **sing-box 1.14** (включая нативный **AnyTLS**), встроенным сайдкаром **Xray-core** (XHTTP + постквантовый ML-KEM-768 + единый пакетный пробер), нативной Windows-службой **Wintun TUN** / Linux TUN (`CAP_NET_ADMIN`) + GNOME/KDE прокси / macOS `networksetup` + `utun`, WFP Kill Switch, умной маршрутизацией (`.srs` рулсеты, Multi-Hop, split tunneling, анти-шпионский блок трекеров), **8-режимным честным движком пинга, проверкой доступности и автоперепроверкой скачков**, реалистичной 3D/2D-картой Natural Earth, точным учетом только VPN-трафика по локациям (+ до 3 своих счетчиков), фоновым обновлением подписок при включенном VPN и единым волно-адаптивным протоколом **`VALTIS-Aegis`** (`valtis-aegis://`).
 
-> **Платформы:** Windows (`x64`, `ARM64`, `x86` 32-bit `.msi`), Linux (`x64`, `ARM64`: `.deb`, `.rpm`, `.AppImage`, `.tar.gz`), macOS (`Apple Silicon`, `Intel`, `Universal`: `.dmg`, `.pkg`) + консольный `valtis-cli` (`linux-386`, `linux-armv7`, `freebsd-amd64`, серверы). **iOS полностью исключен.**
+> **Платформы:** Windows 10/11 (`x64`, `ARM64`, `x86` 32-bit `.msi` с обновлением поверх и сохранением всех ключей + portable `.zip`), Linux (`x64`, `ARM64`: `.deb` для Ubuntu/Debian/Mint/Astra Linux, `.rpm` для Fedora/RHEL/РЕД ОС/ALT Linux/openSUSE, `.AppImage`, `.tar.gz`), macOS (`Apple Silicon`, `Intel`, `Universal`: `.dmg`, `.pkg`) + консольный `valtis-cli` (`linux-386`, `linux-armv7`, `freebsd-amd64`, серверы). **iOS полностью исключен.**
+
+## Умная автоустановка (сама определяет ОС, дистрибутив и архитектуру + проверка SHA-256)
+
+- **Windows 10/11 (PowerShell, x64 / ARM64 / x86):**
+  ```powershell
+  irm https://raw.githubusercontent.com/bobikgogusg-dev/VALTIS/main/scripts/install-valtis.ps1 | iex
+  ```
+- **Linux (Ubuntu, Debian, Mint, Astra Linux, ALT Linux, РЕД ОС, Fedora, openSUSE, Arch) + macOS + FreeBSD:**
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/bobikgogusg-dev/VALTIS/main/scripts/install-valtis.sh | bash
+  ```
 
 ## Документация: для людей и для ИИ-агентов
 

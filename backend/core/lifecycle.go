@@ -8,7 +8,6 @@ import (
 	"time"
 
 	box "github.com/sagernet/sing-box"
-	"github.com/sagernet/sing-box/common/trafficcontrol"
 	sblog "github.com/sagernet/sing-box/log"
 
 	"valtis-next/backend/state"
@@ -53,7 +52,7 @@ type SingBoxEngine struct {
 	stateSvc     *state.StateService
 	inst         *box.Box
 	cancel       context.CancelFunc
-	trafficMgr   *trafficcontrol.Manager
+	trafficMgr   *ProxyTrafficBundle
 	lastUpBytes  int64
 	lastDnBytes  int64
 	lastSampleAt time.Time
@@ -315,6 +314,12 @@ func (e *SingBoxEngine) Start(cfg RuntimeConfig) error {
 		return err
 	}
 
+	// Attach traffic trackers BEFORE inst.Start() so even first-millisecond connections are tracked.
+	tm := NewProxyTrafficBundle()
+	if r := inst.Router(); r != nil {
+		tm.AttachToRouter(r)
+	}
+
 	if err := inst.Start(); err != nil {
 		_ = inst.Close()
 		cancel()
@@ -324,6 +329,10 @@ func (e *SingBoxEngine) Start(cfg RuntimeConfig) error {
 			e.appendLogLocked("WARN", "cache-file restricted by host security policy ("+err.Error()+"); retrying core in memory-only mode")
 			memInst, memCancel, memErr := NewSingBoxInstanceWithLogger(context.Background(), cfg, nil)
 			if memErr == nil {
+				tm = NewProxyTrafficBundle()
+				if r := memInst.Router(); r != nil {
+					tm.AttachToRouter(r)
+				}
 				if startErr := memInst.Start(); startErr == nil {
 					inst = memInst
 					cancel = memCancel
@@ -372,10 +381,6 @@ func (e *SingBoxEngine) Start(cfg RuntimeConfig) error {
 		scRef.WatchExit(func(errText string) {
 			e.handleXrayUnexpectedExit(scRef, errText)
 		})
-	}
-	tm := trafficcontrol.NewManager()
-	if r := inst.Router(); r != nil {
-		r.AppendTracker(tm)
 	}
 	e.trafficMgr = tm
 	e.lastUpBytes = 0
@@ -448,6 +453,8 @@ func (e *SingBoxEngine) stopLocked() {
 	e.metrics.UpBps = 0
 	e.metrics.TotalDown = 0
 	e.metrics.TotalUp = 0
+	e.metrics.DirectDown = 0
+	e.metrics.DirectUp = 0
 	e.metrics.ActiveConns = 0
 	e.lastUpBytes = 0
 	e.lastDnBytes = 0
@@ -483,16 +490,30 @@ func (e *SingBoxEngine) TrafficSnapshot() TrafficSnapshot {
 		return TrafficSnapshot{Connections: []ActiveConnection{}}
 	}
 
-	var totalUp, totalDown int64
+	var totalUp, totalDown, directUp, directDown int64
 	var conns []ActiveConnection
 	if e.remoteActive && e.remoteTUN != nil {
-		if snap, err := e.remoteTUN.TUNMetrics(); err == nil {
-			totalUp = snap.TotalUpBytes
-			totalDown = snap.TotalDownBytes
-			conns = snap.Connections
+		snap, err := e.remoteTUN.TUNMetrics()
+		if err != nil {
+			// Preserve last valid sample on transient IPC error instead of zeroing cumulative totals!
+			return TrafficSnapshot{
+				UpBps:           e.metrics.UpBps,
+				DownBps:         e.metrics.DownBps,
+				TotalUpBytes:    e.metrics.TotalUp,
+				TotalDownBytes:  e.metrics.TotalDown,
+				DirectUpBytes:   e.metrics.DirectUp,
+				DirectDownBytes: e.metrics.DirectDown,
+				ActiveCount:     e.metrics.ActiveConns,
+				Connections:     []ActiveConnection{},
+			}
 		}
+		totalUp = snap.TotalUpBytes
+		totalDown = snap.TotalDownBytes
+		directUp = snap.DirectUpBytes
+		directDown = snap.DirectDownBytes
+		conns = snap.Connections
 	} else if e.trafficMgr != nil {
-		totalUp, totalDown, conns = SnapshotTrafficManager(e.trafficMgr)
+		totalUp, totalDown, directUp, directDown, conns = e.trafficMgr.Snapshot()
 	}
 	if conns == nil {
 		conns = []ActiveConnection{}
@@ -521,15 +542,19 @@ func (e *SingBoxEngine) TrafficSnapshot() TrafficSnapshot {
 	}
 	e.metrics.TotalUp = totalUp
 	e.metrics.TotalDown = totalDown
+	e.metrics.DirectUp = directUp
+	e.metrics.DirectDown = directDown
 	e.metrics.ActiveConns = len(conns)
 
 	return TrafficSnapshot{
-		UpBps:          upBps,
-		DownBps:        dnBps,
-		TotalUpBytes:   totalUp,
-		TotalDownBytes: totalDown,
-		ActiveCount:    len(conns),
-		Connections:    conns,
+		UpBps:           upBps,
+		DownBps:         dnBps,
+		TotalUpBytes:    totalUp,
+		TotalDownBytes:  totalDown,
+		DirectUpBytes:   directUp,
+		DirectDownBytes: directDown,
+		ActiveCount:     len(conns),
+		Connections:     conns,
 	}
 }
 
@@ -540,7 +565,10 @@ func (e *SingBoxEngine) CloseConnection(id string) bool {
 	if e.remoteActive && e.remoteTUN != nil {
 		return e.remoteTUN.CloseTUNConnection(id) == nil
 	}
-	return CloseTrafficConnection(e.trafficMgr, id)
+	if e.trafficMgr == nil {
+		return false
+	}
+	return e.trafficMgr.CloseConnection(id)
 }
 
 // CloseAllConnections terminates all active connections.
@@ -551,7 +579,9 @@ func (e *SingBoxEngine) CloseAllConnections() {
 		_ = e.remoteTUN.CloseTUNConnection("*")
 		return
 	}
-	CloseAllTrafficConnections(e.trafficMgr)
+	if e.trafficMgr != nil {
+		e.trafficMgr.CloseAllConnections()
+	}
 }
 
 // Metrics returns a thread-safe snapshot of runtime telemetry with live traffic speed updates.

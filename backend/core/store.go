@@ -141,6 +141,9 @@ func (s *CoreService) loadFromDisk() error {
 		if len(tc.Custom) > MaxCustomTrafficCounters {
 			tc.Custom = tc.Custom[:MaxCustomTrafficCounters]
 		}
+		if tc.PerLocation == nil {
+			tc.PerLocation = map[string]LocationTrafficStat{}
+		}
 		s.trafficStore = tc
 		s.trafficStoreInit = true
 	}
@@ -267,6 +270,14 @@ func (s *CoreService) saveToDiskLocked() {
 	s.ensureTrafficStoreLocked()
 	tcCopy := s.trafficStore
 	tcCopy.Custom = append([]CustomTrafficCounter(nil), s.trafficStore.Custom...)
+	if len(s.trafficStore.PerLocation) > 0 {
+		tcCopy.PerLocation = make(map[string]LocationTrafficStat, len(s.trafficStore.PerLocation))
+		for k, v := range s.trafficStore.PerLocation {
+			tcCopy.PerLocation[k] = v
+		}
+	} else {
+		tcCopy.PerLocation = nil
+	}
 
 	var probePtr *probe.Settings
 	if s.probeOrch != nil {

@@ -1,7 +1,7 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
 
-  <Package Name="VALTIS 1.1"
+  <Package Name="VALTIS"
            Manufacturer="VALTIS Open Source Project"
            Version="$(var.AppVersion).0"
            UpgradeCode="8C9B742E-5A3D-4F18-9A14-4F7C51B20E91"
@@ -14,9 +14,19 @@
     <SummaryInformation Description="VALTIS VPN Client Windows Installer (sing-box + Xray-core + Wintun TUN)"
                         Manufacturer="VALTIS Open Source Project" />
 
-    <MajorUpgrade Schedule="afterInstallInitialize"
+    <!-- In-place upgrade: preserves existing INSTALLFOLDER and all user keys/settings in %LOCALAPPDATA%\VALTIS_NEXT -->
+    <MajorUpgrade Schedule="afterInstallExecute"
                   DowngradeErrorMessage="Более новая версия VALTIS уже установлена на этом компьютере."
                   AllowSameVersionUpgrades="yes" />
+
+    <!-- Remember previously selected installation directory when upgrading an existing VALTIS install -->
+    <Property Id="INSTALLFOLDER">
+      <RegistrySearch Id="FindExistingInstallPath"
+                      Root="HKLM"
+                      Key="Software\VALTIS"
+                      Name="InstalledPath"
+                      Type="raw" />
+    </Property>
 
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
@@ -46,8 +56,8 @@
     <StandardDirectory Id="DesktopFolder" />
 
     <Feature Id="MainApplication"
-             Title="VALTIS 1.1 VPN Client"
-             Description="Основное приложение VALTIS, Wintun TUN драйвер, ядро Xray-core (XHTTP/ML-KEM-768) и системная служба ValtisNext TUN."
+             Title="VALTIS VPN Client"
+             Description="Основное приложение VALTIS, Wintun TUN драйвер, ядро Xray-core (XHTTP/ML-KEM-768) и системная служба ValtisNext TUN. Все ключи и настройки сохраняются при обновлении."
              Level="1">
       <ComponentRef Id="ValtisMainExecutable" />
       <ComponentRef Id="ValtisWintunDll" />
@@ -100,7 +110,7 @@
         <Shortcut Id="DesktopShortcut"
                   Directory="DesktopFolder"
                   Name="VALTIS"
-                  Description="VALTIS 1.1 VPN Client"
+                  Description="VALTIS VPN Client"
                   Target="[INSTALLFOLDER]ValtisNext.exe"
                   WorkingDirectory="INSTALLFOLDER"
                   Icon="ValtisAppIcon.ico" />
@@ -108,7 +118,7 @@
         <Shortcut Id="StartMenuShortcut"
                   Directory="AppProgramMenuFolder"
                   Name="VALTIS"
-                  Description="VALTIS 1.1 VPN Client"
+                  Description="VALTIS VPN Client"
                   Target="[INSTALLFOLDER]ValtisNext.exe"
                   WorkingDirectory="INSTALLFOLDER"
                   Icon="ValtisAppIcon.ico" />

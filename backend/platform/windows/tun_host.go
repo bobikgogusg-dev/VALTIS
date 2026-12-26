@@ -12,7 +12,6 @@ import (
 	"time"
 
 	box "github.com/sagernet/sing-box"
-	"github.com/sagernet/sing-box/common/trafficcontrol"
 	"github.com/sagernet/sing-box/option"
 	sjson "github.com/sagernet/sing/common/json"
 
@@ -34,7 +33,7 @@ type SingBoxTUNHost struct {
 	mu          sync.Mutex
 	inst        *box.Box
 	cancel      context.CancelFunc
-	trafficMgr  *trafficcontrol.Manager
+	trafficMgr  *core.ProxyTrafficBundle
 	iface       string
 	closingDone chan struct{}
 }
@@ -132,16 +131,16 @@ func (h *SingBoxTUNHost) StartTUN(rawJSON []byte) (string, error) {
 		cancel()
 		return "", fmt.Errorf("tun-host box.New: %w", err)
 	}
+	tm := core.NewProxyTrafficBundle()
+	if r := inst.Router(); r != nil {
+		tm.AttachToRouter(r)
+	}
 	if err := inst.Start(); err != nil {
 		_ = inst.Close()
 		cancel()
 		return "", fmt.Errorf("tun-host box.Start: %w", err)
 	}
 
-	tm := trafficcontrol.NewManager()
-	if r := inst.Router(); r != nil {
-		r.AppendTracker(tm)
-	}
 	h.inst = inst
 	h.cancel = cancel
 	h.trafficMgr = tm
@@ -209,7 +208,7 @@ func (h *SingBoxTUNHost) TUNStatus() (bool, string) {
 	return true, h.iface
 }
 
-// TUNMetrics returns live session byte totals and active connections from the privileged TUN instance.
+// TUNMetrics returns live VPN-only session byte totals, direct bypass totals, and active connections from the privileged TUN instance.
 func (h *SingBoxTUNHost) TUNMetrics() core.TrafficSnapshot {
 	h.mu.Lock()
 	tm := h.trafficMgr
@@ -217,12 +216,14 @@ func (h *SingBoxTUNHost) TUNMetrics() core.TrafficSnapshot {
 	if tm == nil {
 		return core.TrafficSnapshot{Connections: []core.ActiveConnection{}}
 	}
-	up, dn, conns := core.SnapshotTrafficManager(tm)
+	up, dn, directUp, directDn, conns := tm.Snapshot()
 	return core.TrafficSnapshot{
-		TotalUpBytes:   up,
-		TotalDownBytes: dn,
-		ActiveCount:    len(conns),
-		Connections:    conns,
+		TotalUpBytes:    up,
+		TotalDownBytes:  dn,
+		DirectUpBytes:   directUp,
+		DirectDownBytes: directDn,
+		ActiveCount:     len(conns),
+		Connections:     conns,
 	}
 }
 
@@ -235,8 +236,8 @@ func (h *SingBoxTUNHost) CloseTUNConnection(id string) bool {
 		return false
 	}
 	if id == "*" {
-		core.CloseAllTrafficConnections(tm)
+		tm.CloseAllConnections()
 		return true
 	}
-	return core.CloseTrafficConnection(tm, id)
+	return tm.CloseConnection(id)
 }

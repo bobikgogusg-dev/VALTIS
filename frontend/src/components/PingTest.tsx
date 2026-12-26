@@ -6,7 +6,7 @@ import type { FullProbeProgress } from '../stores/useServersStore'
 import { InfoButton } from './ui/InfoButton'
 import { Tooltip } from './ui/Tooltip'
 
-const STALE_AFTER_MS = 300_000
+const STALE_AFTER_MS = 30 * 60_000
 
 interface PingTestProps {
   result?: ProbeResult
@@ -154,7 +154,7 @@ function buildProbeTooltip(
     lines.push(`Статус: ${result.health}${result.successRatePct > 0 ? ` · успешность ${Math.round(result.successRatePct)}%` : ''}`)
   }
   if (isStale) {
-    lines.push('Данные устарели (>5 мин). Нажмите обновить для свежего замера.')
+    lines.push('Последний замер был более 30 мин назад. Нажмите обновить для свежего замера.')
   }
   if (protoFallbackWarn) {
     lines.push(`Внимание: ${code} не отвечает, доступен только TCP.`)
@@ -276,35 +276,32 @@ export const PingTest: React.FC<PingTestProps> = ({
       'Настроить реакцию на скачки и пороги (+мс / множитель) можно в Настройки -> Пинг и пробы.'
     : ''
 
-  const latencyColor = isStale
-    ? 'text-[#5A5A5A]'
-    : isOK
-      ? isAvailOnly
-        ? 'text-[#22C55E]'
-        : liveResult!.latencyMs > 300
-          ? 'text-[#EF4444]'
-          : liveResult!.latencyMs < 100
-            ? 'text-[#22C55E]'
-            : 'text-[#F59E0B]'
-      : isTCPDegraded
-        ? 'text-[#F59E0B]'
-        : isTimeout
-          ? 'text-[#EF4444]'
-          : 'text-[#5A5A5A]'
+  // NEVER turn working green/yellow servers grey just because time passed; keep real latency health colors always clear.
+  const latencyColor = isOK
+    ? isAvailOnly
+      ? 'text-[#22C55E]'
+      : liveResult!.latencyMs > 300
+        ? 'text-[#EF4444]'
+        : liveResult!.latencyMs < 100
+          ? 'text-[#22C55E]'
+          : 'text-[#F59E0B]'
+    : isTCPDegraded
+      ? 'text-[#F59E0B]'
+      : isTimeout
+        ? 'text-[#EF4444]'
+        : 'text-[#5A5A5A]'
 
   const healthDotColor = !liveResult
     ? 'bg-[#262626]'
-    : isStale
-      ? 'bg-[#5A5A5A]'
-      : isTCPDegraded
-        ? 'bg-[#F59E0B]'
-        : liveResult.health === Health.HealthGreen || (isOK && liveResult.latencyMs < 100)
-          ? 'bg-[#22C55E]'
-          : liveResult.health === Health.HealthYellow || (isOK && liveResult.latencyMs <= 300)
-            ? 'bg-[#F59E0B]'
-            : isTimeout || liveResult.health === Health.HealthRed
-              ? 'bg-[#EF4444]'
-              : 'bg-[#5A5A5A]'
+    : isTCPDegraded
+      ? 'bg-[#F59E0B]'
+      : liveResult.health === Health.HealthGreen || (isOK && liveResult.latencyMs < 100)
+        ? 'bg-[#22C55E]'
+        : liveResult.health === Health.HealthYellow || (isOK && liveResult.latencyMs <= 300)
+          ? 'bg-[#F59E0B]'
+          : isTimeout || liveResult.health === Health.HealthRed
+            ? 'bg-[#EF4444]'
+            : 'bg-[#5A5A5A]'
 
   const tooltip = buildProbeTooltip(liveResult, methodLabel, isStale, isLoopback, isSuspicious, protoFallbackWarn, code)
 
@@ -326,9 +323,7 @@ export const PingTest: React.FC<PingTestProps> = ({
             e.stopPropagation()
             onClick()
           }}
-          className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-transparent hover:bg-[#1E1E1E] border border-transparent hover:border-[#262626] transition-all duration-200 text-[11px] font-mono tabular-nums ${
-            isStale ? 'opacity-75' : ''
-          }`}
+          className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-transparent hover:bg-[#1E1E1E] border border-transparent hover:border-[#262626] transition-all duration-200 text-[11px] font-mono tabular-nums"
         >
           <span className={`font-medium transition-opacity duration-200 ${latencyColor}`}>
             {isOK ? (
@@ -372,8 +367,6 @@ export const PingTest: React.FC<PingTestProps> = ({
               <span>перепров.</span>
             </span>
           )}
-
-          {isStale && <span className="text-[10px] text-[#5A5A5A]">(старо)</span>}
 
           {isLoopback && (
             <span className="text-[9px] px-1 py-0.5 rounded bg-[#1E1E1E] border border-[#262626] text-[#F59E0B]">

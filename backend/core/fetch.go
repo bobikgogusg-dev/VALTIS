@@ -271,7 +271,7 @@ func FetchSubscriptionContext(ctx context.Context, subURL string, opts FetchOpti
 	}
 	uaList := []string{
 		"Happ/4.7.2/Windows",
-		"Valtis/1.3.2 (sing-box; v2rayN; HiddifyNext)",
+		"Valtis/1.3.3 (sing-box; v2rayN; HiddifyNext)",
 		"v2rayN/7.10",
 		"HiddifyNext/2.5.7 (Windows)",
 	}
@@ -1034,6 +1034,38 @@ func parseSubUserInfo(header string, sub *Subscription) {
 
 func parseVMessURI(raw string) (Profile, error) {
 	b64 := strings.TrimSpace(strings.TrimPrefix(raw, "vmess://"))
+	// Support both standard base64-JSON vmess:// and URI-style vmess://uuid@host:port?...#Name
+	if strings.Contains(b64, "@") {
+		if u, rawFrag, _, err := parseTolerantProxyURI(raw); err == nil && u.Hostname() != "" && u.User != nil && u.User.Username() != "" {
+			host := strings.TrimSpace(u.Hostname())
+			uid := strings.TrimSpace(u.User.Username())
+			port := parsePortOr(u.Port(), 443)
+			q := u.Query()
+			name := decodeFrag(rawFrag, "VMess "+host)
+			ob := map[string]any{
+				"type":        "vmess",
+				"server":      host,
+				"server_port": port,
+				"uuid":        uid,
+				"security":    firstNonEmpty(q.Get("encryption"), "auto"),
+				"alter_id":    0,
+			}
+			if strings.EqualFold(q.Get("security"), "tls") || strings.EqualFold(q.Get("tls"), "1") {
+				ob["tls"] = map[string]any{"enabled": true, "server_name": firstNonEmpty(q.Get("sni"), host)}
+			}
+			if strings.EqualFold(q.Get("type"), "ws") {
+				ob["transport"] = map[string]any{"type": "ws", "path": firstNonEmpty(q.Get("path"), "/")}
+			}
+			return Profile{
+				ID: shortID(raw), Name: name, Protocol: "vmess",
+				Address: host, Port: port, Country: DetectCountry(name),
+				RawURI: raw, Outbound: ob,
+			}, nil
+		}
+	}
+	if hashIdx := strings.Index(b64, "#"); hashIdx >= 0 {
+		b64 = b64[:hashIdx]
+	}
 	dec, ok := tryDecodeBase64Any(b64)
 	if !ok {
 		return Profile{}, errors.New("vmess: invalid base64 payload")
@@ -1047,7 +1079,16 @@ func parseVMessURI(raw string) (Profile, error) {
 	if host == "" || host == "<nil>" || uuid == "" || uuid == "<nil>" {
 		return Profile{}, errors.New("vmess: missing add or id")
 	}
-	port := parsePortOr(fmt.Sprint(m["port"]), 443)
+	portStr := ""
+	switch pv := m["port"].(type) {
+	case float64:
+		portStr = strconv.Itoa(int(pv))
+	case string:
+		portStr = pv
+	default:
+		portStr = fmt.Sprint(pv)
+	}
+	port := parsePortOr(portStr, 443)
 	name := firstNonEmpty(fmt.Sprint(m["ps"]), "VMess "+host)
 	if name == "<nil>" {
 		name = "VMess " + host
@@ -1085,7 +1126,7 @@ func parseVMessURI(raw string) (Profile, error) {
 }
 
 func parseTrojanURI(raw string) (Profile, error) {
-	u, err := url.Parse(raw)
+	u, rawFrag, _, err := parseTolerantProxyURI(raw)
 	if err != nil {
 		return Profile{}, fmt.Errorf("trojan: invalid uri: %w", err)
 	}
@@ -1096,7 +1137,7 @@ func parseTrojanURI(raw string) (Profile, error) {
 	}
 	port := parsePortOr(u.Port(), 443)
 	q := u.Query()
-	name := decodeFrag(u.Fragment, "Trojan "+host)
+	name := decodeFrag(rawFrag, "Trojan "+host)
 	ob := map[string]any{
 		"type":        "trojan",
 		"server":      host,
@@ -1108,11 +1149,28 @@ func parseTrojanURI(raw string) (Profile, error) {
 			"insecure":    q.Get("allowInsecure") == "1" || q.Get("insecure") == "1",
 		},
 	}
-	if strings.EqualFold(q.Get("type"), "ws") {
-		ob["transport"] = map[string]any{
-			"type": "ws",
-			"path": firstNonEmpty(q.Get("path"), "/"),
+	switch strings.ToLower(strings.TrimSpace(q.Get("type"))) {
+	case "ws":
+		tr := map[string]any{"type": "ws", "path": firstNonEmpty(q.Get("path"), "/")}
+		if h := strings.TrimSpace(q.Get("host")); h != "" {
+			tr["headers"] = map[string]any{"Host": h}
 		}
+		ob["transport"] = tr
+	case "grpc":
+		tr := map[string]any{"type": "grpc"}
+		if sn := strings.TrimSpace(q.Get("serviceName")); sn != "" {
+			tr["service_name"] = sn
+		}
+		ob["transport"] = tr
+	case "httpupgrade":
+		tr := map[string]any{"type": "httpupgrade"}
+		if path := strings.TrimSpace(q.Get("path")); path != "" {
+			tr["path"] = path
+		}
+		if h := strings.TrimSpace(q.Get("host")); h != "" {
+			tr["host"] = h
+		}
+		ob["transport"] = tr
 	}
 	return Profile{
 		ID:       shortID(raw),
@@ -1127,7 +1185,7 @@ func parseTrojanURI(raw string) (Profile, error) {
 }
 
 func parseTUICURI(raw string) (Profile, error) {
-	u, err := url.Parse(raw)
+	u, rawFrag, _, err := parseTolerantProxyURI(raw)
 	if err != nil {
 		return Profile{}, fmt.Errorf("tuic: invalid uri: %w", err)
 	}
@@ -1139,7 +1197,7 @@ func parseTUICURI(raw string) (Profile, error) {
 	}
 	port := parsePortOr(u.Port(), 443)
 	q := u.Query()
-	name := decodeFrag(u.Fragment, "TUIC "+host)
+	name := decodeFrag(rawFrag, "TUIC "+host)
 	return Profile{
 		ID:       shortID(raw),
 		Name:     name,
@@ -1165,12 +1223,12 @@ func parseTUICURI(raw string) (Profile, error) {
 }
 
 func parseSOCKSURI(raw string) (Profile, error) {
-	u, err := url.Parse(raw)
+	u, rawFrag, _, err := parseTolerantProxyURI(raw)
 	if err != nil || u.Hostname() == "" {
 		return Profile{}, errors.New("socks: invalid uri")
 	}
 	port := parsePortOr(u.Port(), 1080)
-	name := decodeFrag(u.Fragment, "SOCKS "+u.Hostname())
+	name := decodeFrag(rawFrag, "SOCKS "+u.Hostname())
 	ob := map[string]any{
 		"type":        "socks",
 		"server":      u.Hostname(),
@@ -1187,6 +1245,51 @@ func parseSOCKSURI(raw string) (Profile, error) {
 		ID:       shortID(raw),
 		Name:     name,
 		Protocol: "socks",
+		Address:  u.Hostname(),
+		Port:     port,
+		Country:  DetectCountry(name),
+		RawURI:   raw,
+		Outbound: ob,
+	}, nil
+}
+
+func parseHTTPProxyURI(raw string) (Profile, error) {
+	u, rawFrag, _, err := parseTolerantProxyURI(raw)
+	if err != nil || u.Hostname() == "" {
+		return Profile{}, errors.New("http-proxy: invalid uri")
+	}
+	// Only treat http(s):// as a proxy node when it specifies explicit credentials or a non-standard port or fragment
+	isHTTPS := strings.EqualFold(u.Scheme, "https")
+	defaultPort := 8080
+	if isHTTPS {
+		defaultPort = 443
+	}
+	port := parsePortOr(u.Port(), defaultPort)
+	if u.User == nil && u.Port() == "" {
+		return Profile{}, errors.New("http-proxy: plain webpage url is not a proxy node")
+	}
+	name := decodeFrag(rawFrag, "HTTP "+u.Hostname())
+	ob := map[string]any{
+		"type":        "http",
+		"server":      u.Hostname(),
+		"server_port": port,
+	}
+	if u.User != nil {
+		ob["username"] = u.User.Username()
+		if p, ok := u.User.Password(); ok {
+			ob["password"] = p
+		}
+	}
+	if isHTTPS {
+		ob["tls"] = map[string]any{
+			"enabled":     true,
+			"server_name": u.Hostname(),
+		}
+	}
+	return Profile{
+		ID:       shortID(raw),
+		Name:     name,
+		Protocol: "http",
 		Address:  u.Hostname(),
 		Port:     port,
 		Country:  DetectCountry(name),

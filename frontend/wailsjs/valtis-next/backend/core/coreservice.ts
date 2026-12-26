@@ -578,11 +578,20 @@ export function GetLocationLastWorked(locationID: string): $CancellablePromise<s
 }
 
 /**
+ * GetLocationTraffic returns cumulative VPN-only download and upload bytes recorded for a specific profile ID.
+ */
+export function GetLocationTraffic(profileID: string): $CancellablePromise<$models.LocationTrafficStat> {
+    return $Call.ByID(4216908337, profileID).then(($result: any) => {
+        return $$createType39($result);
+    });
+}
+
+/**
  * GetLogs returns buffered core logs for the Advanced view.
  */
 export function GetLogs(): $CancellablePromise<string[]> {
     return $Call.ByID(512274964).then(($result: any) => {
-        return $$createType39($result);
+        return $$createType40($result);
     });
 }
 
@@ -591,7 +600,7 @@ export function GetLogs(): $CancellablePromise<string[]> {
  */
 export function GetMetrics(): $CancellablePromise<$models.Metrics> {
     return $Call.ByID(287086000).then(($result: any) => {
-        return $$createType40($result);
+        return $$createType41($result);
     });
 }
 
@@ -600,7 +609,7 @@ export function GetMetrics(): $CancellablePromise<$models.Metrics> {
  */
 export function GetNotificationSettings(): $CancellablePromise<$models.NotificationSettings> {
     return $Call.ByID(2815737485).then(($result: any) => {
-        return $$createType41($result);
+        return $$createType42($result);
     });
 }
 
@@ -609,7 +618,7 @@ export function GetNotificationSettings(): $CancellablePromise<$models.Notificat
  */
 export function GetPacketTuning(): $CancellablePromise<$models.PacketTuningSnapshot> {
     return $Call.ByID(900270974).then(($result: any) => {
-        return $$createType42($result);
+        return $$createType43($result);
     });
 }
 
@@ -618,7 +627,7 @@ export function GetPacketTuning(): $CancellablePromise<$models.PacketTuningSnaps
  */
 export function GetPingConfig(): $CancellablePromise<ping$0.Config> {
     return $Call.ByID(3538994177).then(($result: any) => {
-        return $$createType43($result);
+        return $$createType44($result);
     });
 }
 
@@ -627,7 +636,7 @@ export function GetPingConfig(): $CancellablePromise<ping$0.Config> {
  */
 export function GetPingModeCatalog(): $CancellablePromise<probe$0.PingModeInfo[]> {
     return $Call.ByID(3675039219).then(($result: any) => {
-        return $$createType45($result);
+        return $$createType46($result);
     });
 }
 
@@ -636,7 +645,7 @@ export function GetPingModeCatalog(): $CancellablePromise<probe$0.PingModeInfo[]
  */
 export function GetPingOrderCatalog(): $CancellablePromise<probe$0.PingOrderInfo[]> {
     return $Call.ByID(3679788504).then(($result: any) => {
-        return $$createType47($result);
+        return $$createType48($result);
     });
 }
 
@@ -645,7 +654,7 @@ export function GetPingOrderCatalog(): $CancellablePromise<probe$0.PingOrderInfo
  */
 export function GetPingStats(): $CancellablePromise<ping$0.Stats> {
     return $Call.ByID(1210166078).then(($result: any) => {
-        return $$createType48($result);
+        return $$createType49($result);
     });
 }
 
@@ -654,7 +663,7 @@ export function GetPingStats(): $CancellablePromise<ping$0.Stats> {
  */
 export function GetProbeDebugLogs(): $CancellablePromise<string[]> {
     return $Call.ByID(1431713553).then(($result: any) => {
-        return $$createType39($result);
+        return $$createType40($result);
     });
 }
 
@@ -663,7 +672,7 @@ export function GetProbeDebugLogs(): $CancellablePromise<string[]> {
  */
 export function GetProbeEvents(): $CancellablePromise<probe$0.HealthTransitionEvent[]> {
     return $Call.ByID(3511852302).then(($result: any) => {
-        return $$createType50($result);
+        return $$createType51($result);
     });
 }
 
@@ -672,7 +681,7 @@ export function GetProbeEvents(): $CancellablePromise<probe$0.HealthTransitionEv
  */
 export function GetProbeProgress(): $CancellablePromise<$models.ProbeProgress> {
     return $Call.ByID(1630830180).then(($result: any) => {
-        return $$createType51($result);
+        return $$createType52($result);
     });
 }
 
@@ -681,7 +690,7 @@ export function GetProbeProgress(): $CancellablePromise<$models.ProbeProgress> {
  */
 export function GetProbeSettings(): $CancellablePromise<probe$0.Settings> {
     return $Call.ByID(2850093734).then(($result: any) => {
-        return $$createType52($result);
+        return $$createType53($result);
     });
 }
 
@@ -716,7 +725,7 @@ export function GetProviderState(): $CancellablePromise<provider$0.ActiveState> 
  */
 export function GetRoutingState(): $CancellablePromise<$models.RoutingSnapshot> {
     return $Call.ByID(1233432984).then(($result: any) => {
-        return $$createType53($result);
+        return $$createType54($result);
     });
 }
 
@@ -725,7 +734,7 @@ export function GetRoutingState(): $CancellablePromise<$models.RoutingSnapshot> 
  */
 export function GetRuleSetSnapshot(): $CancellablePromise<$models.SRSSyncSnapshot> {
     return $Call.ByID(52112031).then(($result: any) => {
-        return $$createType54($result);
+        return $$createType55($result);
     });
 }
 
@@ -734,7 +743,7 @@ export function GetRuleSetSnapshot(): $CancellablePromise<$models.SRSSyncSnapsho
  */
 export function GetServerPool(): $CancellablePromise<pool$0.Node[]> {
     return $Call.ByID(675381546).then(($result: any) => {
-        return $$createType56($result);
+        return $$createType57($result);
     });
 }
 
@@ -743,7 +752,7 @@ export function GetServerPool(): $CancellablePromise<pool$0.Node[]> {
  */
 export function GetSettings(): $CancellablePromise<$models.ClientSettings> {
     return $Call.ByID(938370226).then(($result: any) => {
-        return $$createType57($result);
+        return $$createType58($result);
     });
 }
 
@@ -752,7 +761,7 @@ export function GetSettings(): $CancellablePromise<$models.ClientSettings> {
  */
 export function GetShieldSummary(): $CancellablePromise<$models.ShieldSummary> {
     return $Call.ByID(3408861242).then(($result: any) => {
-        return $$createType58($result);
+        return $$createType59($result);
     });
 }
 
@@ -761,7 +770,7 @@ export function GetShieldSummary(): $CancellablePromise<$models.ShieldSummary> {
  */
 export function GetSpeedTestHistory(): $CancellablePromise<speedtest$0.Result[]> {
     return $Call.ByID(2333010474).then(($result: any) => {
-        return $$createType60($result);
+        return $$createType61($result);
     });
 }
 
@@ -770,7 +779,7 @@ export function GetSpeedTestHistory(): $CancellablePromise<speedtest$0.Result[]>
  */
 export function GetSpikeActionCatalog(): $CancellablePromise<probe$0.SpikeActionInfo[]> {
     return $Call.ByID(4235926340).then(($result: any) => {
-        return $$createType62($result);
+        return $$createType63($result);
     });
 }
 
@@ -779,7 +788,7 @@ export function GetSpikeActionCatalog(): $CancellablePromise<probe$0.SpikeAction
  */
 export function GetSplitTunnel(): $CancellablePromise<$models.SplitTunnelState> {
     return $Call.ByID(3855648895).then(($result: any) => {
-        return $$createType63($result);
+        return $$createType64($result);
     });
 }
 
@@ -788,7 +797,7 @@ export function GetSplitTunnel(): $CancellablePromise<$models.SplitTunnelState> 
  */
 export function GetState(): $CancellablePromise<state$0.Status> {
     return $Call.ByID(64148336).then(($result: any) => {
-        return $$createType64($result);
+        return $$createType65($result);
     });
 }
 
@@ -797,7 +806,7 @@ export function GetState(): $CancellablePromise<state$0.Status> {
  */
 export function GetSubscriptionHealth(): $CancellablePromise<subscription$0.Status> {
     return $Call.ByID(3395452104).then(($result: any) => {
-        return $$createType65($result);
+        return $$createType66($result);
     });
 }
 
@@ -806,7 +815,7 @@ export function GetSubscriptionHealth(): $CancellablePromise<subscription$0.Stat
  */
 export function GetSubscriptions(): $CancellablePromise<$models.Subscription[]> {
     return $Call.ByID(3126101091).then(($result: any) => {
-        return $$createType67($result);
+        return $$createType68($result);
     });
 }
 
@@ -824,7 +833,7 @@ export function GetSwitchCount(): $CancellablePromise<number> {
  */
 export function GetTSPUGovernance(subID: string): $CancellablePromise<$models.TSPUGovernanceView> {
     return $Call.ByID(2404641289, subID).then(($result: any) => {
-        return $$createType68($result);
+        return $$createType69($result);
     });
 }
 
@@ -833,7 +842,7 @@ export function GetTSPUGovernance(subID: string): $CancellablePromise<$models.TS
  */
 export function GetTUNServiceStatus(): $CancellablePromise<$models.TUNServiceInfo> {
     return $Call.ByID(1188186119).then(($result: any) => {
-        return $$createType69($result);
+        return $$createType70($result);
     });
 }
 
@@ -862,7 +871,7 @@ export function GetTrafficCounters(): $CancellablePromise<$models.TrafficCounter
  */
 export function GetTrafficSnapshot(): $CancellablePromise<$models.TrafficSnapshot> {
     return $Call.ByID(3696116376).then(($result: any) => {
-        return $$createType70($result);
+        return $$createType71($result);
     });
 }
 
@@ -881,7 +890,7 @@ export function GetTunnelStatus(): $CancellablePromise<tunnel$0.TunnelStatus> {
  */
 export function ImportBackupJSON(raw: string): $CancellablePromise<$models.BackupImportSummary> {
     return $Call.ByID(1411613500, raw).then(($result: any) => {
-        return $$createType71($result);
+        return $$createType72($result);
     });
 }
 
@@ -911,7 +920,7 @@ export function ImportProfiles(raw: string): $CancellablePromise<$models.Profile
  */
 export function InstallTUNService(): $CancellablePromise<$models.TUNServiceInfo> {
     return $Call.ByID(3378015786).then(($result: any) => {
-        return $$createType69($result);
+        return $$createType70($result);
     });
 }
 
@@ -949,7 +958,7 @@ export function IsProtocolAllowedByProvider(protocol: string): $CancellablePromi
  */
 export function ListRunningProcesses(): $CancellablePromise<$models.RunningProcess[]> {
     return $Call.ByID(1969252945).then(($result: any) => {
-        return $$createType73($result);
+        return $$createType74($result);
     });
 }
 
@@ -982,7 +991,7 @@ export function NotifyUser(kind: string, title: string, message: string): $Cance
  */
 export function ObserveAegisWave(sample: aegis$0.TelemetrySample): $CancellablePromise<aegis$0.ShiftDecision> {
     return $Call.ByID(1897732587, sample).then(($result: any) => {
-        return $$createType74($result);
+        return $$createType75($result);
     });
 }
 
@@ -1030,7 +1039,7 @@ export function PreviewProfileFullSingBoxJSON(profileID: string): $CancellablePr
  */
 export function ProbeAllLocations(bypassCache: boolean): $CancellablePromise<probe$0.ProbeResult[]> {
     return $Call.ByID(212874700, bypassCache).then(($result: any) => {
-        return $$createType75($result);
+        return $$createType76($result);
     });
 }
 
@@ -1056,7 +1065,7 @@ export function QuickAddRoutingRule(ruleType: string, match: string, outbound: s
  */
 export function RefreshServerPoolHealth(): $CancellablePromise<pool$0.Node[]> {
     return $Call.ByID(389774415).then(($result: any) => {
-        return $$createType56($result);
+        return $$createType57($result);
     });
 }
 
@@ -1118,7 +1127,7 @@ export function ResetProviderConfig(): $CancellablePromise<provider$0.ActiveStat
  */
 export function ResetSubscriptionTSPU(subID: string): $CancellablePromise<$models.TSPUGovernanceView> {
     return $Call.ByID(2077747947, subID).then(($result: any) => {
-        return $$createType68($result);
+        return $$createType69($result);
     });
 }
 
@@ -1143,7 +1152,7 @@ export function ResetTrafficCounter(id: string): $CancellablePromise<$models.Tra
  */
 export function ResetWindowSize(): $CancellablePromise<$models.ClientSettings> {
     return $Call.ByID(2748765997).then(($result: any) => {
-        return $$createType57($result);
+        return $$createType58($result);
     });
 }
 
@@ -1170,7 +1179,7 @@ export function RestoreDeletedLocations(ids: string[]): $CancellablePromise<$mod
  */
 export function RunConnectionDiagnostics(): $CancellablePromise<diagnostics$0.DiagReport> {
     return $Call.ByID(933545518).then(($result: any) => {
-        return $$createType76($result);
+        return $$createType77($result);
     });
 }
 
@@ -1179,7 +1188,7 @@ export function RunConnectionDiagnostics(): $CancellablePromise<diagnostics$0.Di
  */
 export function RunFullSpeedTest(): $CancellablePromise<speedtest$0.Result> {
     return $Call.ByID(3816188494).then(($result: any) => {
-        return $$createType59($result);
+        return $$createType60($result);
     });
 }
 
@@ -1188,7 +1197,7 @@ export function RunFullSpeedTest(): $CancellablePromise<speedtest$0.Result> {
  */
 export function RunLeakCheck(): $CancellablePromise<leaks$0.Report> {
     return $Call.ByID(1868356351).then(($result: any) => {
-        return $$createType77($result);
+        return $$createType78($result);
     });
 }
 
@@ -1197,7 +1206,7 @@ export function RunLeakCheck(): $CancellablePromise<leaks$0.Report> {
  */
 export function RunPingProbe(probeType: string, target: string, sni: string): $CancellablePromise<ping$0.Sample> {
     return $Call.ByID(3147305732, probeType, target, sni).then(($result: any) => {
-        return $$createType78($result);
+        return $$createType79($result);
     });
 }
 
@@ -1207,7 +1216,7 @@ export function RunPingProbe(probeType: string, target: string, sni: string): $C
  */
 export function RunSpeedTest(profileID: string): $CancellablePromise<probe$0.LayerResult> {
     return $Call.ByID(275823221, profileID).then(($result: any) => {
-        return $$createType79($result);
+        return $$createType80($result);
     });
 }
 
@@ -1216,7 +1225,7 @@ export function RunSpeedTest(profileID: string): $CancellablePromise<probe$0.Lay
  */
 export function RunVPN9StepDiagnostics(): $CancellablePromise<$models.VPN9StepReport> {
     return $Call.ByID(949320901).then(($result: any) => {
-        return $$createType80($result);
+        return $$createType81($result);
     });
 }
 
@@ -1235,7 +1244,7 @@ export function SaveProfileOutboundJSON(profileID: string, rawJSON: string): $Ca
  */
 export function SaveUserRoutingRules(rules: routing$0.Rule[]): $CancellablePromise<$models.RoutingSnapshot> {
     return $Call.ByID(3526266674, rules).then(($result: any) => {
-        return $$createType53($result);
+        return $$createType54($result);
     });
 }
 
@@ -1245,7 +1254,7 @@ export function SaveUserRoutingRules(rules: routing$0.Rule[]): $CancellablePromi
  */
 export function SaveWindowSize(width: number, height: number): $CancellablePromise<$models.ClientSettings> {
     return $Call.ByID(511150037, width, height).then(($result: any) => {
-        return $$createType57($result);
+        return $$createType58($result);
     });
 }
 
@@ -1254,7 +1263,7 @@ export function SaveWindowSize(width: number, height: number): $CancellablePromi
  */
 export function ScanQRFromBase64Image(dataURL: string): $CancellablePromise<$models.QRScanResult> {
     return $Call.ByID(1677012277, dataURL).then(($result: any) => {
-        return $$createType81($result);
+        return $$createType82($result);
     });
 }
 
@@ -1263,7 +1272,7 @@ export function ScanQRFromBase64Image(dataURL: string): $CancellablePromise<$mod
  */
 export function ScanQRFromScreen(): $CancellablePromise<$models.QRScanResult> {
     return $Call.ByID(175171011).then(($result: any) => {
-        return $$createType81($result);
+        return $$createType82($result);
     });
 }
 
@@ -1288,7 +1297,7 @@ export function SelectProfile(id: string): $CancellablePromise<void> {
  */
 export function SelfHealRefreshSubscriptions(force: boolean): $CancellablePromise<subscription$0.Status> {
     return $Call.ByID(3535687986, force).then(($result: any) => {
-        return $$createType65($result);
+        return $$createType66($result);
     });
 }
 
@@ -1313,7 +1322,7 @@ export function SetAegisAutopilotEnabled(enabled: boolean): $CancellablePromise<
  */
 export function SetAllSubscriptionsCollapsed(collapsed: boolean): $CancellablePromise<$models.Subscription[]> {
     return $Call.ByID(3923065385, collapsed).then(($result: any) => {
-        return $$createType67($result);
+        return $$createType68($result);
     });
 }
 
@@ -1332,7 +1341,7 @@ export function SetAllowLANSharing(enabled: boolean): $CancellablePromise<$model
  */
 export function SetAnimationsEnabled(enabled: boolean): $CancellablePromise<$models.ClientSettings> {
     return $Call.ByID(2644170529, enabled).then(($result: any) => {
-        return $$createType57($result);
+        return $$createType58($result);
     });
 }
 
@@ -1342,7 +1351,7 @@ export function SetAnimationsEnabled(enabled: boolean): $CancellablePromise<$mod
  */
 export function SetAntiTSPUShield(handshakeShield: boolean, anti16KB: boolean, fragmentMode: string): $CancellablePromise<$models.ShieldSummary> {
     return $Call.ByID(1415755232, handshakeShield, anti16KB, fragmentMode).then(($result: any) => {
-        return $$createType58($result);
+        return $$createType59($result);
     });
 }
 
@@ -1360,7 +1369,7 @@ export function SetAutoProtocolPolicy(policy: string): $CancellablePromise<netse
  */
 export function SetClientIdentity(mode: string, customName: string): $CancellablePromise<$models.ClientSettings> {
     return $Call.ByID(39773958, mode, customName).then(($result: any) => {
-        return $$createType57($result);
+        return $$createType58($result);
     });
 }
 
@@ -1369,7 +1378,7 @@ export function SetClientIdentity(mode: string, customName: string): $Cancellabl
  */
 export function SetCloseToTray(enabled: boolean): $CancellablePromise<$models.ClientSettings> {
     return $Call.ByID(3663502856, enabled).then(($result: any) => {
-        return $$createType57($result);
+        return $$createType58($result);
     });
 }
 
@@ -1396,7 +1405,7 @@ export function SetCustomizationMode(mode: string): $CancellablePromise<custom$0
  */
 export function SetDefaultChainEntry(entryProfileID: string): $CancellablePromise<$models.ClientSettings> {
     return $Call.ByID(839990195, entryProfileID).then(($result: any) => {
-        return $$createType57($result);
+        return $$createType58($result);
     });
 }
 
@@ -1406,7 +1415,7 @@ export function SetDefaultChainEntry(entryProfileID: string): $CancellablePromis
  */
 export function SetHideServerIPs(hidden: boolean): $CancellablePromise<$models.ClientSettings> {
     return $Call.ByID(4228350638, hidden).then(($result: any) => {
-        return $$createType57($result);
+        return $$createType58($result);
     });
 }
 
@@ -1483,7 +1492,7 @@ export function SetProfileTunnelMode(profileID: string, mode: string): $Cancella
  */
 export function SetProxyGuardEnabled(enabled: boolean): $CancellablePromise<$models.ClientSettings> {
     return $Call.ByID(2263948683, enabled).then(($result: any) => {
-        return $$createType57($result);
+        return $$createType58($result);
     });
 }
 
@@ -1493,7 +1502,7 @@ export function SetProxyGuardEnabled(enabled: boolean): $CancellablePromise<$mod
  */
 export function SetRoutingProfile(profileID: string): $CancellablePromise<$models.RoutingSnapshot> {
     return $Call.ByID(404747676, profileID).then(($result: any) => {
-        return $$createType53($result);
+        return $$createType54($result);
     });
 }
 
@@ -1502,7 +1511,7 @@ export function SetRoutingProfile(profileID: string): $CancellablePromise<$model
  */
 export function SetServiceRoutingToggles(toggles: routing$0.ServiceRoutingToggles): $CancellablePromise<$models.SRSSyncSnapshot> {
     return $Call.ByID(2524032093, toggles).then(($result: any) => {
-        return $$createType54($result);
+        return $$createType55($result);
     });
 }
 
@@ -1511,7 +1520,7 @@ export function SetServiceRoutingToggles(toggles: routing$0.ServiceRoutingToggle
  */
 export function SetSubscriptionOrder(orderedSubIDs: string[]): $CancellablePromise<$models.Subscription[]> {
     return $Call.ByID(3208866726, orderedSubIDs).then(($result: any) => {
-        return $$createType67($result);
+        return $$createType68($result);
     });
 }
 
@@ -1521,7 +1530,7 @@ export function SetSubscriptionOrder(orderedSubIDs: string[]): $CancellablePromi
  */
 export function SetSubscriptionRoutingProfile(subID: string, routingProfile: string): $CancellablePromise<$models.Subscription[]> {
     return $Call.ByID(3052269973, subID, routingProfile).then(($result: any) => {
-        return $$createType67($result);
+        return $$createType68($result);
     });
 }
 
@@ -1530,7 +1539,7 @@ export function SetSubscriptionRoutingProfile(subID: string, routingProfile: str
  */
 export function SetSubscriptionTags(subID: string, tags: string[]): $CancellablePromise<$models.Subscription[]> {
     return $Call.ByID(826117127, subID, tags).then(($result: any) => {
-        return $$createType67($result);
+        return $$createType68($result);
     });
 }
 
@@ -1573,7 +1582,7 @@ export function StartHealthMonitor(): $CancellablePromise<void> {
  */
 export function StartProfile(uriOrID: string): $CancellablePromise<$models.Metrics> {
     return $Call.ByID(1628940664, uriOrID).then(($result: any) => {
-        return $$createType40($result);
+        return $$createType41($result);
     });
 }
 
@@ -1583,7 +1592,7 @@ export function StartProfile(uriOrID: string): $CancellablePromise<$models.Metri
  */
 export function StartQuickPingAll(force: boolean): $CancellablePromise<$models.ProbeProgress> {
     return $Call.ByID(433974057, force).then(($result: any) => {
-        return $$createType51($result);
+        return $$createType52($result);
     });
 }
 
@@ -1593,7 +1602,7 @@ export function StartQuickPingAll(force: boolean): $CancellablePromise<$models.P
  */
 export function StartQuickPingWithMode(modeRaw: string, force: boolean, runToken: string): $CancellablePromise<$models.ProbeProgress> {
     return $Call.ByID(1652240549, modeRaw, force, runToken).then(($result: any) => {
-        return $$createType51($result);
+        return $$createType52($result);
     });
 }
 
@@ -1624,7 +1633,7 @@ export function StopHealthMonitor(): $CancellablePromise<void> {
  */
 export function SyncGeoDatabases(): $CancellablePromise<$models.RoutingSnapshot> {
     return $Call.ByID(2026475039).then(($result: any) => {
-        return $$createType53($result);
+        return $$createType54($result);
     });
 }
 
@@ -1633,7 +1642,7 @@ export function SyncGeoDatabases(): $CancellablePromise<$models.RoutingSnapshot>
  */
 export function SyncSingBoxRuleSets(): $CancellablePromise<$models.SRSSyncSnapshot> {
     return $Call.ByID(2573928637).then(($result: any) => {
-        return $$createType54($result);
+        return $$createType55($result);
     });
 }
 
@@ -1660,7 +1669,7 @@ export function ToggleCustomTrafficCounterPause(id: string): $CancellablePromise
  */
 export function ToggleSubscriptionCollapse(subID: string): $CancellablePromise<$models.Subscription[]> {
     return $Call.ByID(2069909699, subID).then(($result: any) => {
-        return $$createType67($result);
+        return $$createType68($result);
     });
 }
 
@@ -1669,7 +1678,7 @@ export function ToggleSubscriptionCollapse(subID: string): $CancellablePromise<$
  */
 export function ToggleSubscriptionPin(subID: string): $CancellablePromise<$models.Subscription[]> {
     return $Call.ByID(1857145323, subID).then(($result: any) => {
-        return $$createType67($result);
+        return $$createType68($result);
     });
 }
 
@@ -1679,7 +1688,7 @@ export function ToggleSubscriptionPin(subID: string): $CancellablePromise<$model
  */
 export function TriggerAegisAutopilotProbeNow(): $CancellablePromise<aegis$0.ShiftDecision> {
     return $Call.ByID(4158903091).then(($result: any) => {
-        return $$createType74($result);
+        return $$createType75($result);
     });
 }
 
@@ -1742,7 +1751,7 @@ export function UpdateLeakPolicy(p: leaks$0.Policy): $CancellablePromise<leaks$0
  */
 export function UpdateNotificationSettings(cfg: $models.NotificationSettings): $CancellablePromise<$models.NotificationSettings> {
     return $Call.ByID(2009523198, cfg).then(($result: any) => {
-        return $$createType41($result);
+        return $$createType42($result);
     });
 }
 
@@ -1752,7 +1761,7 @@ export function UpdateNotificationSettings(cfg: $models.NotificationSettings): $
  */
 export function UpdatePacketTuning(userCfg: packet$0.TuningConfig): $CancellablePromise<$models.PacketTuningSnapshot> {
     return $Call.ByID(1708672997, userCfg).then(($result: any) => {
-        return $$createType42($result);
+        return $$createType43($result);
     });
 }
 
@@ -1761,7 +1770,7 @@ export function UpdatePacketTuning(userCfg: packet$0.TuningConfig): $Cancellable
  */
 export function UpdatePingConfig(cfg: ping$0.Config): $CancellablePromise<ping$0.Config> {
     return $Call.ByID(3885515266, cfg).then(($result: any) => {
-        return $$createType43($result);
+        return $$createType44($result);
     });
 }
 
@@ -1771,7 +1780,7 @@ export function UpdatePingConfig(cfg: ping$0.Config): $CancellablePromise<ping$0
  */
 export function UpdateProbeSettings(cfg: probe$0.Settings): $CancellablePromise<probe$0.Settings> {
     return $Call.ByID(4034661819, cfg).then(($result: any) => {
-        return $$createType52($result);
+        return $$createType53($result);
     });
 }
 
@@ -1780,7 +1789,7 @@ export function UpdateProbeSettings(cfg: probe$0.Settings): $CancellablePromise<
  */
 export function UpdateSettings(next: $models.ClientSettings): $CancellablePromise<$models.ClientSettings> {
     return $Call.ByID(3096756561, next).then(($result: any) => {
-        return $$createType57($result);
+        return $$createType58($result);
     });
 }
 
@@ -1789,7 +1798,7 @@ export function UpdateSettings(next: $models.ClientSettings): $CancellablePromis
  */
 export function UpdateSplitTunnel(next: $models.SplitTunnelState): $CancellablePromise<$models.SplitTunnelState> {
     return $Call.ByID(3653751006, next).then(($result: any) => {
-        return $$createType63($result);
+        return $$createType64($result);
     });
 }
 
@@ -1799,7 +1808,7 @@ export function UpdateSplitTunnel(next: $models.SplitTunnelState): $CancellableP
  */
 export function UpdateSubscriptionTSPU(subID: string, cfg: $models.SubscriptionTSPUConfig): $CancellablePromise<$models.TSPUGovernanceView> {
     return $Call.ByID(1870568351, subID, cfg).then(($result: any) => {
-        return $$createType68($result);
+        return $$createType69($result);
     });
 }
 
@@ -1826,7 +1835,7 @@ export function UpsertAegisFeature(feat: aegis$0.CustomFeature): $CancellablePro
  */
 export function ValidateURIInput(raw: string): $CancellablePromise<adapt$0.URIValidationResult> {
     return $Call.ByID(1968477641, raw).then(($result: any) => {
-        return $$createType82($result);
+        return $$createType83($result);
     });
 }
 
@@ -1835,7 +1844,7 @@ export function ValidateURIInput(raw: string): $CancellablePromise<adapt$0.URIVa
  */
 export function WebDAVSyncPull(cfg: $models.WebDAVConfig): $CancellablePromise<$models.BackupImportSummary> {
     return $Call.ByID(1133564896, cfg).then(($result: any) => {
-        return $$createType71($result);
+        return $$createType72($result);
     });
 }
 
@@ -1886,47 +1895,48 @@ const $$createType35 = $models.KillSwitchServiceStatus.createFrom;
 const $$createType36 = $models.LANShareInfo.createFrom;
 const $$createType37 = leaks$0.Policy.createFrom;
 const $$createType38 = $models.LocationCustomizationSnapshot.createFrom;
-const $$createType39 = $Create.Array($Create.Any);
-const $$createType40 = $models.Metrics.createFrom;
-const $$createType41 = $models.NotificationSettings.createFrom;
-const $$createType42 = $models.PacketTuningSnapshot.createFrom;
-const $$createType43 = ping$0.Config.createFrom;
-const $$createType44 = probe$0.PingModeInfo.createFrom;
-const $$createType45 = $Create.Array($$createType44);
-const $$createType46 = probe$0.PingOrderInfo.createFrom;
-const $$createType47 = $Create.Array($$createType46);
-const $$createType48 = ping$0.Stats.createFrom;
-const $$createType49 = probe$0.HealthTransitionEvent.createFrom;
-const $$createType50 = $Create.Array($$createType49);
-const $$createType51 = $models.ProbeProgress.createFrom;
-const $$createType52 = probe$0.Settings.createFrom;
-const $$createType53 = $models.RoutingSnapshot.createFrom;
-const $$createType54 = $models.SRSSyncSnapshot.createFrom;
-const $$createType55 = pool$0.Node.createFrom;
-const $$createType56 = $Create.Array($$createType55);
-const $$createType57 = $models.ClientSettings.createFrom;
-const $$createType58 = $models.ShieldSummary.createFrom;
-const $$createType59 = speedtest$0.Result.createFrom;
-const $$createType60 = $Create.Array($$createType59);
-const $$createType61 = probe$0.SpikeActionInfo.createFrom;
-const $$createType62 = $Create.Array($$createType61);
-const $$createType63 = $models.SplitTunnelState.createFrom;
-const $$createType64 = state$0.Status.createFrom;
-const $$createType65 = subscription$0.Status.createFrom;
-const $$createType66 = $models.Subscription.createFrom;
-const $$createType67 = $Create.Array($$createType66);
-const $$createType68 = $models.TSPUGovernanceView.createFrom;
-const $$createType69 = $models.TUNServiceInfo.createFrom;
-const $$createType70 = $models.TrafficSnapshot.createFrom;
-const $$createType71 = $models.BackupImportSummary.createFrom;
-const $$createType72 = $models.RunningProcess.createFrom;
-const $$createType73 = $Create.Array($$createType72);
-const $$createType74 = aegis$0.ShiftDecision.createFrom;
-const $$createType75 = $Create.Array($$createType17);
-const $$createType76 = diagnostics$0.DiagReport.createFrom;
-const $$createType77 = leaks$0.Report.createFrom;
-const $$createType78 = ping$0.Sample.createFrom;
-const $$createType79 = probe$0.LayerResult.createFrom;
-const $$createType80 = $models.VPN9StepReport.createFrom;
-const $$createType81 = $models.QRScanResult.createFrom;
-const $$createType82 = adapt$0.URIValidationResult.createFrom;
+const $$createType39 = $models.LocationTrafficStat.createFrom;
+const $$createType40 = $Create.Array($Create.Any);
+const $$createType41 = $models.Metrics.createFrom;
+const $$createType42 = $models.NotificationSettings.createFrom;
+const $$createType43 = $models.PacketTuningSnapshot.createFrom;
+const $$createType44 = ping$0.Config.createFrom;
+const $$createType45 = probe$0.PingModeInfo.createFrom;
+const $$createType46 = $Create.Array($$createType45);
+const $$createType47 = probe$0.PingOrderInfo.createFrom;
+const $$createType48 = $Create.Array($$createType47);
+const $$createType49 = ping$0.Stats.createFrom;
+const $$createType50 = probe$0.HealthTransitionEvent.createFrom;
+const $$createType51 = $Create.Array($$createType50);
+const $$createType52 = $models.ProbeProgress.createFrom;
+const $$createType53 = probe$0.Settings.createFrom;
+const $$createType54 = $models.RoutingSnapshot.createFrom;
+const $$createType55 = $models.SRSSyncSnapshot.createFrom;
+const $$createType56 = pool$0.Node.createFrom;
+const $$createType57 = $Create.Array($$createType56);
+const $$createType58 = $models.ClientSettings.createFrom;
+const $$createType59 = $models.ShieldSummary.createFrom;
+const $$createType60 = speedtest$0.Result.createFrom;
+const $$createType61 = $Create.Array($$createType60);
+const $$createType62 = probe$0.SpikeActionInfo.createFrom;
+const $$createType63 = $Create.Array($$createType62);
+const $$createType64 = $models.SplitTunnelState.createFrom;
+const $$createType65 = state$0.Status.createFrom;
+const $$createType66 = subscription$0.Status.createFrom;
+const $$createType67 = $models.Subscription.createFrom;
+const $$createType68 = $Create.Array($$createType67);
+const $$createType69 = $models.TSPUGovernanceView.createFrom;
+const $$createType70 = $models.TUNServiceInfo.createFrom;
+const $$createType71 = $models.TrafficSnapshot.createFrom;
+const $$createType72 = $models.BackupImportSummary.createFrom;
+const $$createType73 = $models.RunningProcess.createFrom;
+const $$createType74 = $Create.Array($$createType73);
+const $$createType75 = aegis$0.ShiftDecision.createFrom;
+const $$createType76 = $Create.Array($$createType17);
+const $$createType77 = diagnostics$0.DiagReport.createFrom;
+const $$createType78 = leaks$0.Report.createFrom;
+const $$createType79 = ping$0.Sample.createFrom;
+const $$createType80 = probe$0.LayerResult.createFrom;
+const $$createType81 = $models.VPN9StepReport.createFrom;
+const $$createType82 = $models.QRScanResult.createFrom;
+const $$createType83 = adapt$0.URIValidationResult.createFrom;

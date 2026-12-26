@@ -1,10 +1,21 @@
-# VALTIS 1.1
+# VALTIS
 
 **English** | [Русский](README.ru.md) | [User Guide A-Z](docs/guide/README.md) | [For AI Agents (`llms.txt`)](llms.txt)
 
-Open-source cross-platform desktop VPN client (**Windows, Linux, macOS + Headless CLI**) built on **Wails v3 + Go + React/TypeScript** with an embedded **sing-box 1.14** core (including native **AnyTLS**), bundled **Xray-core** sidecar (XHTTP + ML-KEM-768 + shared batch prober), native **Wintun TUN** Windows service / Linux `CAP_NET_ADMIN` TUN / macOS `networksetup` & `utun`, WFP Kill Switch, deterministic smart routing (`.srs` rule-sets, Multi-Hop, split tunneling, anti-spyware blocking), **8-mode honest Ping & Availability engine** + ping spike auto-recheck, live traffic counters (+ up to 3 custom counters), background subscription refresh while VPN is connected, and the unified wave-adaptive **`VALTIS-Aegis`** protocol (`valtis-aegis://`).
+Open-source cross-platform desktop VPN client (**Windows 10/11, Linux incl. Astra Linux / ALT Linux / RED OS, macOS + Headless CLI**) built on **Wails v3 + Go + React/TypeScript** with an embedded **sing-box 1.14** core (including native **AnyTLS**), bundled **Xray-core** sidecar (XHTTP + ML-KEM-768 + shared batch prober), native **Wintun TUN** Windows service / Linux `CAP_NET_ADMIN` TUN / macOS `networksetup` & `utun`, WFP Kill Switch, deterministic smart routing (`.srs` rule-sets, Multi-Hop, split tunneling, anti-spyware blocking), **8-mode honest Ping & Availability engine** + 2-probe spike auto-recheck, realistic Natural Earth 3D/2D route map, strict proxy-only & per-location traffic counters (+ up to 3 custom counters), background subscription refresh while VPN is connected, and the unified wave-adaptive **`VALTIS-Aegis`** protocol (`valtis-aegis://`).
 
-> **Platform scope:** Windows (`x64`, `ARM64`, `x86` 32-bit), Linux (`x64`, `ARM64` via `.deb`, `.rpm`, `.AppImage`, `.tar.gz`), macOS (`Apple Silicon`, `Intel`, `Universal` via `.dmg`, `.pkg`), plus headless `valtis-cli` (`linux-386`, `linux-armv7`, `freebsd-amd64`, servers). **iOS is explicitly excluded.**
+> **Platform scope:** Windows 10/11 (`x64`, `ARM64`, `x86` 32-bit via `.msi` with in-place upgrade that preserves keys & settings + portable `.zip`), Linux (`x64`, `ARM64` via `.deb` for Ubuntu/Debian/Mint/Astra Linux, `.rpm` for Fedora/RHEL/RED OS/ALT Linux/openSUSE, `.AppImage`, `.tar.gz`), macOS (`Apple Silicon`, `Intel`, `Universal` via `.dmg`, `.pkg`), plus headless `valtis-cli` (`linux-386`, `linux-armv7`, `freebsd-amd64`, servers). **iOS is explicitly excluded.**
+
+## Smart Auto-Install (Auto-Detects OS, Distro & Arch + SHA-256 Verify)
+
+- **Windows 10/11 (PowerShell, x64 / ARM64 / x86):**
+  ```powershell
+  irm https://raw.githubusercontent.com/bobikgogusg-dev/VALTIS/main/scripts/install-valtis.ps1 | iex
+  ```
+- **Linux (Ubuntu, Debian, Mint, Astra Linux, ALT Linux, RED OS, Fedora, openSUSE, Arch) + macOS + FreeBSD:**
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/bobikgogusg-dev/VALTIS/main/scripts/install-valtis.sh | bash
+  ```
 
 ## Documentation Hub (Humans vs AI Agents)
 

@@ -1050,6 +1050,46 @@ export class LocationHealthRow {
 }
 
 /**
+ * LocationTrafficStat stores cumulative VPN-only tunnel bytes for one server location.
+ */
+export class LocationTrafficStat {
+    "profileId": string;
+    "name": string;
+    "downloadBytes": number;
+    "uploadBytes": number;
+    "updatedAt": number;
+
+    /** Creates a new LocationTrafficStat instance. */
+    constructor($$source: Partial<LocationTrafficStat> = {}) {
+        if (!("profileId" in $$source)) {
+            this["profileId"] = "";
+        }
+        if (!("name" in $$source)) {
+            this["name"] = "";
+        }
+        if (!("downloadBytes" in $$source)) {
+            this["downloadBytes"] = 0;
+        }
+        if (!("uploadBytes" in $$source)) {
+            this["uploadBytes"] = 0;
+        }
+        if (!("updatedAt" in $$source)) {
+            this["updatedAt"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new LocationTrafficStat instance from a string or object.
+     */
+    static createFrom($$source: any = {}): LocationTrafficStat {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new LocationTrafficStat($$parsedSource as Partial<LocationTrafficStat>);
+    }
+}
+
+/**
  * MaxPrivacySummary reports the exact state applied by the 1-click Maximum Anonymity & Protection preset.
  */
 export class MaxPrivacySummary {
@@ -1121,6 +1161,8 @@ export class Metrics {
     "upBps": number;
     "totalDown": number;
     "totalUp": number;
+    "directDown"?: number;
+    "directUp"?: number;
     "activeConns": number;
     "uptimeSec": number;
     "lastError": string;
@@ -2250,6 +2292,11 @@ export class TrafficCountersState {
     "downBps": number;
     "sessionDownBytes": number;
     "sessionUpBytes": number;
+    "directDownBytes"?: number;
+    "directUpBytes"?: number;
+    "activeProfileId"?: string;
+    "activeLocationDownBytes"?: number;
+    "activeLocationUpBytes"?: number;
     "totalDownloadBytes": number;
     "totalUploadBytes": number;
     "totalResetAt": number;
@@ -2301,31 +2348,34 @@ export class TrafficCountersState {
      * Creates a new TrafficCountersState instance from a string or object.
      */
     static createFrom($$source: any = {}): TrafficCountersState {
-        const $$createField8_0 = $$createType35;
-        const $$createField9_0 = $$createType36;
-        const $$createField10_0 = $$createType36;
+        const $$createField13_0 = $$createType35;
+        const $$createField14_0 = $$createType36;
+        const $$createField15_0 = $$createType36;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("custom" in $$parsedSource) {
-            $$parsedSource["custom"] = $$createField8_0($$parsedSource["custom"]);
+            $$parsedSource["custom"] = $$createField13_0($$parsedSource["custom"]);
         }
         if ("downHistoryBps" in $$parsedSource) {
-            $$parsedSource["downHistoryBps"] = $$createField9_0($$parsedSource["downHistoryBps"]);
+            $$parsedSource["downHistoryBps"] = $$createField14_0($$parsedSource["downHistoryBps"]);
         }
         if ("upHistoryBps" in $$parsedSource) {
-            $$parsedSource["upHistoryBps"] = $$createField10_0($$parsedSource["upHistoryBps"]);
+            $$parsedSource["upHistoryBps"] = $$createField15_0($$parsedSource["upHistoryBps"]);
         }
         return new TrafficCountersState($$parsedSource as Partial<TrafficCountersState>);
     }
 }
 
 /**
- * TrafficSnapshot carries live throughput, cumulative session bytes, and active connections for UI.
+ * TrafficSnapshot carries live VPN throughput, cumulative session bytes (proxy-only + direct bypass),
+ * and active connections for UI.
  */
 export class TrafficSnapshot {
     "upBps": number;
     "downBps": number;
     "totalUpBytes": number;
     "totalDownBytes": number;
+    "directUpBytes"?: number;
+    "directDownBytes"?: number;
     "activeCount": number;
     "connections": ActiveConnection[];
 
@@ -2357,10 +2407,10 @@ export class TrafficSnapshot {
      * Creates a new TrafficSnapshot instance from a string or object.
      */
     static createFrom($$source: any = {}): TrafficSnapshot {
-        const $$createField5_0 = $$createType38;
+        const $$createField7_0 = $$createType38;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("connections" in $$parsedSource) {
-            $$parsedSource["connections"] = $$createField5_0($$parsedSource["connections"]);
+            $$parsedSource["connections"] = $$createField7_0($$parsedSource["connections"]);
         }
         return new TrafficSnapshot($$parsedSource as Partial<TrafficSnapshot>);
     }

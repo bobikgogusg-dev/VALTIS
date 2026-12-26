@@ -28,7 +28,7 @@ const (
 	DefaultURLTestFallback    = "http://www.gstatic.com/generate_204"
 	DefaultURLTestTrace       = "http://1.1.1.1/cdn-cgi/trace"
 	DefaultURLTestIpify       = "http://api.ipify.org"
-	DefaultURLTestTimeout     = 3000 * time.Millisecond
+	DefaultURLTestTimeout     = 4500 * time.Millisecond
 	DefaultURLTestConcurrency = 8
 	DefaultURLTestProbes      = 3
 	DefaultURLTestRetries     = 2 // Initial attempt + 2 retries = 3 attempts before timeout
@@ -98,14 +98,45 @@ func applySpikePolicy(
 
 	if cfg.SpikeAction == probe.SpikeActionRecheck && recheckFn != nil && ctx.Err() == nil {
 		recheckTimeout := opts.Timeout
-		if recheckTimeout <= 0 || recheckTimeout > 2500*time.Millisecond {
-			recheckTimeout = 2500 * time.Millisecond
+		if recheckTimeout <= 0 || recheckTimeout > 3500*time.Millisecond {
+			recheckTimeout = 3500 * time.Millisecond
 		}
-		rctx, cancel := context.WithTimeout(ctx, recheckTimeout)
-		recheckMs, ok := recheckFn(rctx)
-		cancel()
-		if ctx.Err() != nil {
-			return res
+		// Run up to 2 fast confirmation probes (taking the lower healthy latency) so a single noisy recheck
+		// cannot misclassify a spike or inject a worse outlier.
+		var recheckSamples []int
+		for attempt := 0; attempt < 2 && ctx.Err() == nil; attempt++ {
+			if attempt > 0 {
+				t := time.NewTimer(120 * time.Millisecond)
+				select {
+				case <-t.C:
+				case <-ctx.Done():
+					t.Stop()
+					return res
+				}
+			}
+			rctx, cancel := context.WithTimeout(ctx, recheckTimeout)
+			ms, ok := recheckFn(rctx)
+			cancel()
+			if ctx.Err() != nil {
+				return res
+			}
+			if ok && ms > 0 {
+				recheckSamples = append(recheckSamples, ms)
+				// If first confirmation probe already dropped clearly back to baseline, skip 2nd probe for speed.
+				if det.BaselineMs > 0 && ms < res.LatencyMs && (ms-det.BaselineMs) < cfg.SpikeDeltaMs {
+					break
+				}
+			}
+		}
+		recheckMs := -1
+		ok := len(recheckSamples) > 0
+		if ok {
+			recheckMs = recheckSamples[0]
+			for _, s := range recheckSamples[1:] {
+				if s < recheckMs {
+					recheckMs = s
+				}
+			}
 		}
 		out := probe.EvaluateSpikeRecheck(det, res.LatencyMs, recheckMs, ok, cfg)
 		res.SpikeRechecked = true
@@ -121,8 +152,8 @@ func applySpikePolicy(
 			} else {
 				res.Status = probe.QuickStatusOK
 			}
-			if ok && recheckMs > 0 {
-				res.RawProbes = append(append([]int(nil), res.RawProbes...), recheckMs)
+			if ok && len(recheckSamples) > 0 {
+				res.RawProbes = append(append([]int(nil), res.RawProbes...), recheckSamples...)
 				res.JitterMs = probe.StdevInt(res.RawProbes)
 			}
 		}
@@ -369,24 +400,13 @@ func newHostPacer(minInterval, heavyDelay time.Duration, heavyHosts map[string]b
 }
 
 func (hp *hostPacer) isDeadHost(key string) bool {
-	hp.mu.Lock()
-	defer hp.mu.Unlock()
-	return hp.deadHosts[key]
+	// Never short-circuit sibling routes on shared RU->EU bridge IPs: 2 dead exit UUIDs/SNIs
+	// on a multi-tenant bridge MUST NOT falsely fail the remaining healthy locations on that IP!
+	return false
 }
 
 func (hp *hostPacer) recordOutcome(key string, res probe.QuickResult) {
-	hp.mu.Lock()
-	defer hp.mu.Unlock()
-	if res.Status == probe.QuickStatusOK || res.Status == probe.QuickStatusDegraded || res.TCPFallbackOK {
-		hp.deadFailCnt[key] = 0
-		return
-	}
-	if res.ErrorCode == "timeout" || res.ErrorCode == "refused" {
-		hp.deadFailCnt[key]++
-		if hp.deadFailCnt[key] >= 2 {
-			hp.deadHosts[key] = true
-		}
-	}
+	// Intentionally kept as pacing hook only (no shared-IP circuit breaker false timeouts).
 }
 
 func (hp *hostPacer) acquire(ctx context.Context, key string) (func(), error) {
@@ -1292,8 +1312,8 @@ func runSingBoxURLTestGroup(
 			heavyHosts[hk] = true
 		}
 	}
-	paceDelay := 180 * time.Millisecond
-	heavyDelay := 1250 * time.Millisecond
+	paceDelay := 120 * time.Millisecond
+	heavyDelay := 450 * time.Millisecond
 	if opts.DisableHostPace {
 		paceDelay = 0
 		heavyDelay = 0
@@ -1436,7 +1456,25 @@ func runOneOutboundURLTest(
 			return ob.DialContext(c, network, M.ParseSocksaddr(addr))
 		}
 		epKey := quickCacheEndpointKey(mode, opts.CustomPingURL, providerEP)
-		out, err := runHTTPProbeOverDialer(ctx, dialFn, mode, opts.CustomPingURL, providerEP, opts.Timeout)
+		maxTries := 2
+		if mode == probe.QuickModeAvailability {
+			maxTries = 1
+		}
+		var out httpProbeOutcome
+		var err error
+		for try := 0; try < maxTries; try++ {
+			if ctx.Err() != nil {
+				return makeURLTestCancelledResult(p, label)
+			}
+			out, err = runHTTPProbeOverDialer(ctx, dialFn, mode, opts.CustomPingURL, providerEP, opts.Timeout)
+			if err == nil && out.LatencyMs > 0 {
+				break
+			}
+			c := classifyURLTestError(err)
+			if c == "refused" || c == "tls_handshake_fail" || c == "unsupported_transport" {
+				break
+			}
+		}
 		if err == nil && out.LatencyMs > 0 {
 			st := probe.QuickStatusOK
 			if mode != probe.QuickModeAvailability && out.LatencyMs > probe.DegradedLatencyMs {

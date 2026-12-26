@@ -1,14 +1,19 @@
 package core
 
 import (
+	"context"
 	"fmt"
+	"net"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/gofrs/uuid/v5"
+	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/common/trafficcontrol"
+	N "github.com/sagernet/sing/common/network"
+	"github.com/sagernet/sing-tun"
 
 	"valtis-next/backend/routing"
 )
@@ -29,14 +34,143 @@ type ActiveConnection struct {
 	DurationSec   int64  `json:"durationSec"`
 }
 
-// TrafficSnapshot carries live throughput, cumulative session bytes, and active connections for UI.
+// TrafficSnapshot carries live VPN throughput, cumulative session bytes (proxy-only + direct bypass),
+// and active connections for UI.
 type TrafficSnapshot struct {
-	UpBps          int64              `json:"upBps"`
-	DownBps        int64              `json:"downBps"`
-	TotalUpBytes   int64              `json:"totalUpBytes"`
-	TotalDownBytes int64              `json:"totalDownBytes"`
-	ActiveCount    int                `json:"activeCount"`
-	Connections    []ActiveConnection `json:"connections"`
+	UpBps           int64              `json:"upBps"`
+	DownBps         int64              `json:"downBps"`
+	TotalUpBytes    int64              `json:"totalUpBytes"`
+	TotalDownBytes  int64              `json:"totalDownBytes"`
+	DirectUpBytes   int64              `json:"directUpBytes,omitempty"`
+	DirectDownBytes int64              `json:"directDownBytes,omitempty"`
+	ActiveCount     int                `json:"activeCount"`
+	Connections     []ActiveConnection `json:"connections"`
+}
+
+// isProxyOutbound distinguishes real VPN tunnel outbounds from local bypass/sink outbounds
+// (direct, block, dns-out, reject) so RU-bank/LAN direct flows never inflate VPN traffic counters.
+func isProxyOutbound(out adapter.Outbound) bool {
+	if out == nil {
+		return false
+	}
+	typ := strings.ToLower(strings.TrimSpace(out.Type()))
+	if typ == "block" || typ == "dns" || typ == "reject" {
+		return false
+	}
+	tag := strings.ToLower(strings.TrimSpace(out.Tag()))
+	if tag == "direct" || tag == "block" || tag == "dns-out" || tag == "reject" {
+		return false
+	}
+	if tag == "proxy" {
+		return true
+	}
+	return typ != "direct"
+}
+
+// isDirectOutbound identifies explicit bypass ("direct") flows for independent monotonic direct counters.
+func isDirectOutbound(out adapter.Outbound) bool {
+	if out == nil {
+		return false
+	}
+	tag := strings.ToLower(strings.TrimSpace(out.Tag()))
+	if tag == "direct" {
+		return true
+	}
+	typ := strings.ToLower(strings.TrimSpace(out.Type()))
+	return typ == "direct" && tag != "proxy"
+}
+
+type filteredTrafficTracker struct {
+	inner *trafficcontrol.Manager
+	match func(adapter.Outbound) bool
+}
+
+func (f *filteredTrafficTracker) RoutedConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, matchedRule adapter.Rule, matchOutbound adapter.Outbound) net.Conn {
+	if f == nil || f.inner == nil || f.match == nil || !f.match(matchOutbound) {
+		return conn
+	}
+	return f.inner.RoutedConnection(ctx, conn, metadata, matchedRule, matchOutbound)
+}
+
+func (f *filteredTrafficTracker) RoutedPacketConnection(ctx context.Context, conn N.PacketConn, metadata adapter.InboundContext, matchedRule adapter.Rule, matchOutbound adapter.Outbound) N.PacketConn {
+	if f == nil || f.inner == nil || f.match == nil || !f.match(matchOutbound) {
+		return conn
+	}
+	return f.inner.RoutedPacketConnection(ctx, conn, metadata, matchedRule, matchOutbound)
+}
+
+func (f *filteredTrafficTracker) RoutedFlow(ctx context.Context, metadata adapter.InboundContext, matchedRule adapter.Rule, matchOutbound adapter.Outbound) tun.FlowTracker {
+	if f == nil || f.inner == nil || f.match == nil || !f.match(matchOutbound) {
+		return nil
+	}
+	return f.inner.RoutedFlow(ctx, metadata, matchedRule, matchOutbound)
+}
+
+// ProxyTrafficBundle tracks ALL routed connections (for Connections Monitor) alongside two independent,
+// strictly monotonic trafficcontrol.Manager instances: one for VPN-only ("proxy") flows and one for
+// direct bypass ("direct") flows across TCP, UDP, Mixed/HTTP/SOCKS5, Windows Service TUN, and Xray sidecar.
+type ProxyTrafficBundle struct {
+	all    *trafficcontrol.Manager
+	proxy  *trafficcontrol.Manager
+	direct *trafficcontrol.Manager
+}
+
+// NewProxyTrafficBundle initializes independent all-flow, proxy-only, and direct-only sing-box traffic trackers.
+func NewProxyTrafficBundle() *ProxyTrafficBundle {
+	return &ProxyTrafficBundle{
+		all:    trafficcontrol.NewManager(),
+		proxy:  trafficcontrol.NewManager(),
+		direct: trafficcontrol.NewManager(),
+	}
+}
+
+// AttachToRouter registers all trackers on a sing-box router instance (must be called BEFORE inst.Start()).
+func (b *ProxyTrafficBundle) AttachToRouter(r adapter.Router) {
+	if b == nil || r == nil {
+		return
+	}
+	r.AppendTracker(b.all)
+	r.AppendTracker(&filteredTrafficTracker{inner: b.proxy, match: isProxyOutbound})
+	r.AppendTracker(&filteredTrafficTracker{inner: b.direct, match: isDirectOutbound})
+}
+
+// Snapshot extracts strictly monotonic VPN-only totals, direct bypass totals, and all active connections.
+func (b *ProxyTrafficBundle) Snapshot() (proxyUp, proxyDown, directUp, directDown int64, conns []ActiveConnection) {
+	if b == nil {
+		return 0, 0, 0, 0, []ActiveConnection{}
+	}
+	_, _, conns = SnapshotTrafficManager(b.all)
+	if b.proxy != nil {
+		proxyUp, proxyDown = b.proxy.Total()
+	}
+	if b.direct != nil {
+		directUp, directDown = b.direct.Total()
+	}
+	return proxyUp, proxyDown, directUp, directDown, conns
+}
+
+// CloseConnection terminates one tracked connection by UUID string.
+func (b *ProxyTrafficBundle) CloseConnection(id string) bool {
+	if b == nil {
+		return false
+	}
+	return CloseTrafficConnection(b.all, id)
+}
+
+// CloseAllConnections terminates all tracked connections across all managers.
+func (b *ProxyTrafficBundle) CloseAllConnections() {
+	if b == nil {
+		return
+	}
+	if b.all != nil {
+		b.all.CloseAllConnections()
+	}
+	if b.proxy != nil {
+		b.proxy.CloseAllConnections()
+	}
+	if b.direct != nil {
+		b.direct.CloseAllConnections()
+	}
 }
 
 // SnapshotTrafficManager extracts live totals and active connection metadata from a sing-box trafficcontrol.Manager.

@@ -32,46 +32,55 @@ type Profile struct {
 }
 
 // ParseSubscription parses raw text containing one or more URI schemes (or a base64/base64url subscription payload).
-// Supported schemes: valtis-aegis://, aegis://, vless://, anytls://, vmess://, trojan://, ss://, hy2://, tuic://, wg://, vpn://, socks://.
+// Supported schemes: valtis-aegis://, aegis://, vless://, anytls://, vmess://, trojan://, ss://, hy2://, tuic://, wg://, vpn://, socks://, http(s)://, Clash YAML, sing-box/Xray JSON.
 // Never panics on malformed inputs; returns clear, actionable errors.
 func ParseSubscription(raw string) ([]Profile, error) {
+	profs, _, err := ParseSubscriptionWithStats(raw)
+	return profs, err
+}
+
+// ParseSubscriptionWithStats parses a subscription bundle and also reports how many non-comment lines were skipped.
+func ParseSubscriptionWithStats(raw string) ([]Profile, int, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return nil, errors.New("subscription: empty input")
+		return nil, 0, errors.New("subscription: empty input")
 	}
 
 	if strings.HasPrefix(strings.ToLower(trimmed), valtisCryptPrefix) {
 		dec, err := DecryptSubscriptionURI(trimmed)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
-		return ParseSubscription(dec)
+		return ParseSubscriptionWithStats(dec)
 	}
 
 	if isClashYAML(trimmed) {
-		return parseClashYAMLSubscription(trimmed)
+		profs, err := parseClashYAMLSubscription(trimmed)
+		return profs, 0, err
 	}
 
 	// If no known scheme prefix is present, try decoding base64/base64url subscription bundle.
 	if !containsKnownScheme(trimmed) {
 		decoded, ok := tryDecodeBase64Any(trimmed)
 		if !ok {
-			return nil, errors.New("subscription: unsupported format or malformed base64")
+			return nil, 0, errors.New("subscription: unsupported format or malformed base64")
 		}
 		trimmed = strings.TrimSpace(decoded)
 	}
 
 	if isClashYAML(trimmed) {
-		return parseClashYAMLSubscription(trimmed)
+		profs, err := parseClashYAMLSubscription(trimmed)
+		return profs, 0, err
 	}
 
-	// Support base64url/plain JSON array or single JSON object of sing-box outbounds.
+	// Support base64url/plain JSON array or single JSON object of sing-box / Xray outbounds.
 	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
 		return parseJSONOutbounds(trimmed)
 	}
 
 	lines := strings.Split(strings.ReplaceAll(trimmed, "\r\n", "\n"), "\n")
 	profiles := make([]Profile, 0, len(lines))
+	skipped := 0
 	var firstErr error
 	var pendingDivider *CardStyle
 	for _, line := range lines {
@@ -88,6 +97,7 @@ func ParseSubscription(raw string) ([]Profile, error) {
 		}
 		p, err := ParseURI(l)
 		if err != nil {
+			skipped++
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -102,11 +112,11 @@ func ParseSubscription(raw string) ([]Profile, error) {
 
 	if len(profiles) == 0 {
 		if firstErr != nil {
-			return nil, firstErr
+			return nil, skipped, firstErr
 		}
-		return nil, errors.New("subscription: no valid profiles found")
+		return nil, skipped, errors.New("subscription: no valid profiles found")
 	}
-	return profiles, nil
+	return profiles, skipped, nil
 }
 
 // ParseURI parses a single supported VPN URI into a Profile with a ready sing-box outbound map
@@ -156,6 +166,8 @@ func parseURICore(uri string) (Profile, error) {
 		return parseAmneziaVPNURI(s)
 	case strings.HasPrefix(lower, "socks://"), strings.HasPrefix(lower, "socks5://"):
 		return parseSOCKSURI(s)
+	case strings.HasPrefix(lower, "http://"), strings.HasPrefix(lower, "https://"):
+		return parseHTTPProxyURI(s)
 	default:
 		if reg := ActiveCustomRegistry(); reg != nil && reg.HasPrefix(s) {
 			cp, err := reg.ParseURI(s)
@@ -215,8 +227,123 @@ func parseAegisURI(raw string) (Profile, error) {
 	}, nil
 }
 
+// parseTolerantProxyURI safely parses proxy URIs even when they contain unescaped JSON (`extra={...}`),
+// raw spaces/emojis/`%` in `#fragment` or query, or port-hopping ranges (`host:20000-40000`).
+func parseTolerantProxyURI(raw string) (*url.URL, string, string, error) {
+	s := strings.TrimSpace(raw)
+	frag := ""
+	if hashIdx := strings.Index(s, "#"); hashIdx >= 0 {
+		frag = s[hashIdx+1:]
+		s = s[:hashIdx]
+	}
+	// Separate query string and percent-encode raw unsafe characters (e.g. XHTTP extra={"xPaddingBytes":"..."})
+	basePart := s
+	queryPart := ""
+	if qIdx := strings.Index(s, "?"); qIdx >= 0 {
+		basePart = s[:qIdx]
+		queryPart = sanitizeRawQueryChars(s[qIdx+1:])
+	}
+	// Handle Hysteria2 port-hopping range in authority ONLY (e.g., hy2://pass@host:20000-40000/ -> host:20000 + validated mport range)
+	portRange := ""
+	if schemeIdx := strings.Index(basePart, "://"); schemeIdx > 0 {
+		scheme := strings.ToLower(basePart[:schemeIdx])
+		if scheme == "hy2" || scheme == "hysteria2" {
+			authAndPath := basePart[schemeIdx+3:]
+			pathIdx := strings.Index(authAndPath, "/")
+			auth := authAndPath
+			restPath := ""
+			if pathIdx >= 0 {
+				auth = authAndPath[:pathIdx]
+				restPath = authAndPath[pathIdx:]
+			}
+			atIdx := strings.LastIndex(auth, "@")
+			userPart := ""
+			hostPort := auth
+			if atIdx >= 0 {
+				userPart = auth[:atIdx]
+				hostPort = auth[atIdx+1:]
+			}
+			if colonIdx := strings.LastIndex(hostPort, ":"); colonIdx > 0 && !strings.Contains(hostPort[colonIdx:], "]") {
+				pStr := hostPort[colonIdx+1:]
+				if dashIdx := strings.Index(pStr, "-"); dashIdx > 0 {
+					firstPart := strings.TrimSpace(pStr[:dashIdx])
+					secondPart := strings.TrimSpace(pStr[dashIdx+1:])
+					n1, e1 := strconv.Atoi(firstPart)
+					n2, e2 := strconv.Atoi(secondPart)
+					if e1 == nil && e2 == nil && n1 >= 1 && n1 <= 65535 && n2 >= n1 && n2 <= 65535 {
+						portRange = fmt.Sprintf("%d-%d", n1, n2)
+						hostPort = hostPort[:colonIdx+1] + firstPart
+						if userPart != "" {
+							basePart = basePart[:schemeIdx+3] + userPart + "@" + hostPort + restPath
+						} else {
+							basePart = basePart[:schemeIdx+3] + hostPort + restPath
+						}
+					}
+				}
+			}
+		}
+	}
+	rebuilt := basePart
+	if queryPart != "" {
+		rebuilt += "?" + queryPart
+	}
+	u, err := url.Parse(rebuilt)
+	if err != nil {
+		// Never leak credential-bearing raw URIs in returned errors or logs!
+		return nil, "", "", errors.New("malformed proxy URI syntax")
+	}
+	return u, frag, portRange, nil
+}
+
+func isHexByte(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+func sanitizeRawQueryChars(q string) string {
+	var b strings.Builder
+	b.Grow(len(q) + 16)
+	for i := 0; i < len(q); i++ {
+		c := q[i]
+		switch c {
+		case '%':
+			if i+2 < len(q) && isHexByte(q[i+1]) && isHexByte(q[i+2]) {
+				b.WriteByte(c)
+			} else {
+				b.WriteString("%25")
+			}
+		case ' ':
+			b.WriteString("%20")
+		case '"':
+			b.WriteString("%22")
+		case '{':
+			b.WriteString("%7B")
+		case '}':
+			b.WriteString("%7D")
+		case '|':
+			b.WriteString("%7C")
+		case '^':
+			b.WriteString("%5E")
+		case '<':
+			b.WriteString("%3C")
+		case '>':
+			b.WriteString("%3E")
+		case '`':
+			b.WriteString("%60")
+		case '\\':
+			b.WriteString("%5C")
+		case '[':
+			b.WriteString("%5B")
+		case ']':
+			b.WriteString("%5D")
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
 func parseAnyTLSURI(raw string) (Profile, error) {
-	u, err := url.Parse(raw)
+	u, rawFrag, _, err := parseTolerantProxyURI(raw)
 	if err != nil {
 		return Profile{}, fmt.Errorf("anytls: invalid uri: %w", err)
 	}
@@ -229,7 +356,7 @@ func parseAnyTLSURI(raw string) (Profile, error) {
 	q := u.Query()
 	sni := firstNonEmpty(q.Get("sni"), host)
 	fp := firstNonEmpty(q.Get("fp"), "chrome")
-	name := decodeFrag(u.Fragment, "AnyTLS "+host)
+	name := decodeFrag(rawFrag, "AnyTLS "+host)
 	return Profile{
 		ID:       shortID(raw),
 		Name:     name,
@@ -257,7 +384,7 @@ func parseAnyTLSURI(raw string) (Profile, error) {
 }
 
 func parseVLESSURI(raw string) (Profile, error) {
-	u, err := url.Parse(raw)
+	u, rawFrag, _, err := parseTolerantProxyURI(raw)
 	if err != nil {
 		return Profile{}, fmt.Errorf("vless: invalid uri: %w", err)
 	}
@@ -268,7 +395,7 @@ func parseVLESSURI(raw string) (Profile, error) {
 	}
 	port := parsePortOr(u.Port(), 443)
 	q := u.Query()
-	name := decodeFrag(u.Fragment, "VLESS "+host)
+	name := decodeFrag(rawFrag, "VLESS "+host)
 
 	ob := map[string]any{
 		"type":        "vless",
@@ -294,14 +421,14 @@ func parseVLESSURI(raw string) (Profile, error) {
 		}
 		tlsCfg["utls"] = map[string]any{"enabled": true, "fingerprint": fp}
 		if sec == "reality" {
-			pbk := strings.TrimSpace(q.Get("pbk"))
+			pbk := strings.TrimSpace(firstNonEmpty(q.Get("pbk"), q.Get("publicKey")))
 			if pbk == "" {
 				return Profile{}, errors.New("vless: reality requires pbk")
 			}
 			tlsCfg["reality"] = map[string]any{
 				"enabled":    true,
 				"public_key": pbk,
-				"short_id":   strings.TrimSpace(q.Get("sid")),
+				"short_id":   strings.TrimSpace(firstNonEmpty(q.Get("sid"), q.Get("shortId"))),
 			}
 		}
 		ob["tls"] = tlsCfg
@@ -424,18 +551,78 @@ func parseShadowsocksURI(raw string) (Profile, error) {
 }
 
 func parseHysteria2URI(raw string) (Profile, error) {
-	u, err := url.Parse(raw)
+	u, rawFrag, portRange, err := parseTolerantProxyURI(raw)
 	if err != nil {
 		return Profile{}, fmt.Errorf("hy2: invalid uri: %w", err)
 	}
 	host := strings.TrimSpace(u.Hostname())
-	pass := strings.TrimSpace(u.User.Username())
+	pass := ""
+	if u.User != nil {
+		pass = strings.TrimSpace(u.User.Username())
+		if p2, hasP2 := u.User.Password(); hasP2 && strings.TrimSpace(p2) != "" {
+			pass = pass + ":" + strings.TrimSpace(p2)
+		}
+	}
 	if host == "" || pass == "" {
 		return Profile{}, errors.New("hy2: missing password or host")
 	}
 	port := parsePortOr(u.Port(), 443)
 	q := u.Query()
-	name := decodeFrag(u.Fragment, "HY2 "+host)
+	for k, vals := range q {
+		if strings.EqualFold(k, "pinsha256") {
+			for _, v := range vals {
+				if strings.TrimSpace(v) != "" {
+					return Profile{}, errors.New("hy2: pinSHA256 certificate pinning is not supported without verified pin enforcement")
+				}
+			}
+		}
+	}
+	name := decodeFrag(rawFrag, "HY2 "+host)
+
+	ob := map[string]any{
+		"type":        "hysteria2",
+		"server":      host,
+		"server_port": port,
+		"password":    pass,
+		"tls": map[string]any{
+			"enabled":     true,
+			"server_name": firstNonEmpty(q.Get("sni"), host),
+			"insecure":    q.Get("insecure") == "1" || q.Get("allowInsecure") == "1",
+		},
+	}
+	if obfsType := strings.ToLower(strings.TrimSpace(q.Get("obfs"))); obfsType == "salamander" {
+		if obfsPass := strings.TrimSpace(q.Get("obfs-password")); obfsPass != "" {
+			ob["obfs"] = map[string]any{
+				"type":     "salamander",
+				"password": obfsPass,
+			}
+		}
+	}
+	mport := strings.TrimSpace(firstNonEmpty(q.Get("mport"), portRange))
+	if mport != "" {
+		var validRanges []string
+		for _, tok := range strings.Split(mport, ",") {
+			tok = strings.TrimSpace(tok)
+			if tok == "" {
+				continue
+			}
+			parts := strings.Split(tok, "-")
+			if len(parts) == 2 {
+				p1, e1 := strconv.Atoi(strings.TrimSpace(parts[0]))
+				p2, e2 := strconv.Atoi(strings.TrimSpace(parts[1]))
+				if e1 == nil && e2 == nil && p1 >= 1 && p1 <= 65535 && p2 >= p1 && p2 <= 65535 {
+					validRanges = append(validRanges, fmt.Sprintf("%d:%d", p1, p2))
+				}
+			} else if len(parts) == 1 {
+				if p1, e1 := strconv.Atoi(parts[0]); e1 == nil && p1 >= 1 && p1 <= 65535 {
+					validRanges = append(validRanges, fmt.Sprintf("%d:%d", p1, p1))
+				}
+			}
+		}
+		if len(validRanges) > 0 {
+			ob["server_ports"] = validRanges
+		}
+	}
 
 	return Profile{
 		ID:       shortID(raw),
@@ -445,30 +632,20 @@ func parseHysteria2URI(raw string) (Profile, error) {
 		Port:     port,
 		Country:  DetectCountry(name),
 		RawURI:   raw,
-		Outbound: map[string]any{
-			"type":        "hysteria2",
-			"server":      host,
-			"server_port": port,
-			"password":    pass,
-			"tls": map[string]any{
-				"enabled":     true,
-				"server_name": firstNonEmpty(q.Get("sni"), host),
-				"insecure":    q.Get("insecure") == "1",
-			},
-		},
+		Outbound: ob,
 	}, nil
 }
 
-func parseJSONOutbounds(raw string) ([]Profile, error) {
+func parseJSONOutbounds(raw string) ([]Profile, int, error) {
 	var list []map[string]any
 	if strings.HasPrefix(raw, "[") {
 		if err := json.Unmarshal([]byte(raw), &list); err != nil {
-			return nil, fmt.Errorf("subscription: invalid json array: %w", err)
+			return nil, 0, fmt.Errorf("subscription: invalid json array: %w", err)
 		}
 	} else {
 		var single map[string]any
 		if err := json.Unmarshal([]byte(raw), &single); err != nil {
-			return nil, fmt.Errorf("subscription: invalid json object: %w", err)
+			return nil, 0, fmt.Errorf("subscription: invalid json object: %w", err)
 		}
 		if obs, ok := single["outbounds"].([]any); ok && len(obs) > 0 {
 			for _, item := range obs {
@@ -482,34 +659,417 @@ func parseJSONOutbounds(raw string) ([]Profile, error) {
 	}
 
 	profiles := make([]Profile, 0, len(list))
+	skipped := 0
 	for i, ob := range list {
+		// 1. Native sing-box outbound format (`type` + `server` + `server_port`)
 		typ, _ := ob["type"].(string)
-		if typ == "" {
+		if typ != "" {
+			lt := strings.ToLower(strings.TrimSpace(typ))
+			if lt == "direct" || lt == "block" || lt == "dns" || lt == "selector" || lt == "urltest" {
+				continue
+			}
+			srv, _ := ob["server"].(string)
+			port := 443
+			if pv, ok := ob["server_port"].(float64); ok && pv > 0 {
+				port = int(pv)
+			}
+			tag, _ := ob["tag"].(string)
+			if tag == "" {
+				tag = fmt.Sprintf("%s-%d", typ, i+1)
+			}
+			obBytes, _ := json.Marshal(ob)
+			profiles = append(profiles, Profile{
+				ID:       shortID(fmt.Sprintf("%s:%s:%d:%s:%s", typ, srv, port, tag, string(obBytes))),
+				Name:     tag,
+				Protocol: typ,
+				Address:  srv,
+				Port:     port,
+				Country:  DetectCountry(tag),
+				Outbound: ob,
+			})
 			continue
 		}
-		srv, _ := ob["server"].(string)
-		port := 443
-		if pv, ok := ob["server_port"].(float64); ok && pv > 0 {
-			port = int(pv)
+		// 2. Xray-core JSON outbound format (`protocol` + `settings.vnext`/`settings.servers` + `streamSettings`)
+		proto := strings.ToLower(strings.TrimSpace(asJSONString(ob["protocol"])))
+		if proto == "freedom" || proto == "blackhole" || proto == "dns" || proto == "loopback" {
+			continue
 		}
-		tag, _ := ob["tag"].(string)
-		if tag == "" {
-			tag = fmt.Sprintf("%s-%d", typ, i+1)
+		if xp, ok := parseXrayJSONOutbound(ob, i); ok {
+			profiles = append(profiles, xp)
+		} else {
+			skipped++
 		}
-		profiles = append(profiles, Profile{
-			ID:       shortID(fmt.Sprintf("%s:%s:%d:%s", typ, srv, port, tag)),
-			Name:     tag,
-			Protocol: typ,
-			Address:  srv,
-			Port:     port,
-			Country:  DetectCountry(tag),
-			Outbound: ob,
-		})
 	}
 	if len(profiles) == 0 {
-		return nil, errors.New("subscription: json contains no valid outbounds")
+		return nil, skipped, errors.New("subscription: json contains no valid outbounds")
 	}
-	return profiles, nil
+	return profiles, skipped, nil
+}
+
+// parseXrayJSONOutbound translates an Xray-core JSON outbound (used by Happ / 3x-ui / Remnawave JSON exports)
+// into a VALTIS Profile with a ready sing-box / dual-core Xray outbound map.
+func parseXrayJSONOutbound(raw map[string]any, idx int) (Profile, bool) {
+	proto := strings.ToLower(strings.TrimSpace(asJSONString(raw["protocol"])))
+	if proto == "" || proto == "freedom" || proto == "blackhole" || proto == "dns" || proto == "loopback" {
+		return Profile{}, false
+	}
+	settings, _ := raw["settings"].(map[string]any)
+	// Reject explicit outbound chaining (proxySettings.tag) fail-closed so exit node never sees client IP directly!
+	if rawProxySet, present, conflict := jsonFieldCI(raw, "proxySettings"); conflict {
+		return Profile{}, false
+	} else if present && rawProxySet != nil {
+		pm, ok := rawProxySet.(map[string]any)
+		if !ok {
+			return Profile{}, false
+		}
+		if tagVal, tp, tc := jsonFieldCI(pm, "tag"); tc || (tp && hasNonEmptyJSONValue(tagVal)) {
+			return Profile{}, false
+		}
+	}
+	var stream map[string]any
+	if rawStream, present, conflict := jsonFieldCI(raw, "streamSettings"); conflict {
+		return Profile{}, false
+	} else if present && rawStream != nil {
+		m, ok := rawStream.(map[string]any)
+		if !ok {
+			// Reject malformed non-object streamSettings fail-closed instead of downgrading to plaintext!
+			return Profile{}, false
+		}
+		stream = m
+	}
+	tag := strings.TrimSpace(asJSONString(raw["tag"]))
+	if tag == "" {
+		tag = strings.TrimSpace(asJSONString(raw["remarks"]))
+	}
+
+	var host string
+	var port int
+	var ob map[string]any
+
+	switch proto {
+	case "vless", "vmess":
+		vnext, _ := settings["vnext"].([]any)
+		if len(vnext) == 0 {
+			return Profile{}, false
+		}
+		node, _ := vnext[0].(map[string]any)
+		host = strings.TrimSpace(asJSONString(node["address"]))
+		port = asJSONInt(node["port"], 443)
+		users, _ := node["users"].([]any)
+		if host == "" || len(users) == 0 {
+			return Profile{}, false
+		}
+		u0, _ := users[0].(map[string]any)
+		uuid := strings.TrimSpace(asJSONString(u0["id"]))
+		if uuid == "" {
+			return Profile{}, false
+		}
+		if proto == "vless" {
+			ob = map[string]any{
+				"type":        "vless",
+				"server":      host,
+				"server_port": port,
+				"uuid":        uuid,
+			}
+			if flow := strings.TrimSpace(asJSONString(u0["flow"])); flow != "" {
+				ob["flow"] = flow
+			}
+			if enc := strings.TrimSpace(asJSONString(u0["encryption"])); enc != "" && !strings.EqualFold(enc, "none") {
+				ob["encryption"] = enc
+			}
+		} else {
+			ob = map[string]any{
+				"type":        "vmess",
+				"server":      host,
+				"server_port": port,
+				"uuid":        uuid,
+				"security":    firstNonEmpty(strings.TrimSpace(asJSONString(u0["security"])), "auto"),
+				"alter_id":    asJSONInt(u0["alterId"], 0),
+			}
+		}
+	case "trojan", "shadowsocks", "socks", "http":
+		servers, _ := settings["servers"].([]any)
+		if len(servers) == 0 {
+			return Profile{}, false
+		}
+		node, _ := servers[0].(map[string]any)
+		host = strings.TrimSpace(asJSONString(node["address"]))
+		port = asJSONInt(node["port"], 443)
+		if host == "" {
+			return Profile{}, false
+		}
+		switch proto {
+		case "trojan":
+			pass := strings.TrimSpace(asJSONString(node["password"]))
+			if pass == "" {
+				return Profile{}, false
+			}
+			ob = map[string]any{
+				"type":        "trojan",
+				"server":      host,
+				"server_port": port,
+				"password":    pass,
+			}
+		case "shadowsocks":
+			pass := strings.TrimSpace(asJSONString(node["password"]))
+			method := strings.TrimSpace(asJSONString(node["method"]))
+			if pass == "" || method == "" {
+				return Profile{}, false
+			}
+			ob = map[string]any{
+				"type":        "shadowsocks",
+				"server":      host,
+				"server_port": port,
+				"method":      method,
+				"password":    pass,
+			}
+		case "socks", "http":
+			ob = map[string]any{
+				"type":        proto,
+				"server":      host,
+				"server_port": port,
+			}
+			if users, ok := node["users"].([]any); ok && len(users) > 0 {
+				if u0, ok := users[0].(map[string]any); ok {
+					if user := strings.TrimSpace(asJSONString(u0["user"])); user != "" {
+						ob["username"] = user
+					}
+					if pass := strings.TrimSpace(asJSONString(u0["pass"])); pass != "" {
+						ob["password"] = pass
+					}
+				}
+			}
+		}
+	default:
+		return Profile{}, false
+	}
+
+	if stream != nil {
+		// Reject explicit sockopt.dialerProxy chaining fail-closed so real IP is never exposed directly!
+		if rawSockopt, sp, sc := jsonFieldCI(stream, "sockopt"); sc {
+			return Profile{}, false
+		} else if sp && rawSockopt != nil {
+			sm, ok := rawSockopt.(map[string]any)
+			if !ok {
+				return Profile{}, false
+			}
+			if dpVal, dp, dc := jsonFieldCI(sm, "dialerProxy"); dc || (dp && hasNonEmptyJSONValue(dpVal)) {
+				return Profile{}, false
+			}
+		}
+
+		var sec string
+		if rawSec, present, conflict := jsonFieldCI(stream, "security"); conflict {
+			return Profile{}, false
+		} else if present && rawSec != nil {
+			s, ok := rawSec.(string)
+			if !ok {
+				return Profile{}, false
+			}
+			sec = strings.ToLower(strings.TrimSpace(s))
+		}
+		switch sec {
+		case "", "none":
+		case "tls":
+			rawTLS, present, conflict := jsonFieldCI(stream, "tlsSettings")
+			if conflict {
+				return Profile{}, false
+			}
+			var tlsSet map[string]any
+			if present && rawTLS != nil {
+				var ok bool
+				tlsSet, ok = rawTLS.(map[string]any)
+				if !ok {
+					return Profile{}, false
+				}
+			}
+			// Never silently discard explicit Xray TLS certificate pinning (string OR JSON array, any case)!
+			for _, pinKey := range []string{"pinnedPeerCertificateChainSha256", "pinnedPeerCertSha256", "pinnedPeerCertificatePublicKeySha256"} {
+				if pv, pp, pc := jsonFieldCI(tlsSet, pinKey); pc || (pp && hasNonEmptyJSONValue(pv)) {
+					return Profile{}, false
+				}
+			}
+			sni := firstNonEmpty(strings.TrimSpace(asJSONString(tlsSet["serverName"])), host)
+			fp := firstNonEmpty(strings.TrimSpace(asJSONString(tlsSet["fingerprint"])), "chrome")
+			tlsObj := map[string]any{
+				"enabled":     true,
+				"server_name": sni,
+				"utls":        map[string]any{"enabled": true, "fingerprint": fp},
+			}
+			if allowInsec, ok := tlsSet["allowInsecure"].(bool); ok && allowInsec {
+				tlsObj["insecure"] = true
+			}
+			ob["tls"] = tlsObj
+		case "reality":
+			rawReal, present, conflict := jsonFieldCI(stream, "realitySettings")
+			if conflict || !present {
+				return Profile{}, false
+			}
+			realSet, ok := rawReal.(map[string]any)
+			if !ok {
+				return Profile{}, false
+			}
+			sni := firstNonEmpty(strings.TrimSpace(asJSONString(realSet["serverName"])), host)
+			fp := firstNonEmpty(strings.TrimSpace(asJSONString(realSet["fingerprint"])), "chrome")
+			pbk := strings.TrimSpace(asJSONString(realSet["publicKey"]))
+			sid := strings.TrimSpace(asJSONString(realSet["shortId"]))
+			if pbk == "" {
+				return Profile{}, false
+			}
+			ob["tls"] = map[string]any{
+				"enabled":     true,
+				"server_name": sni,
+				"utls":        map[string]any{"enabled": true, "fingerprint": fp},
+				"reality": map[string]any{
+					"enabled":    true,
+					"public_key": pbk,
+					"short_id":   sid,
+				},
+			}
+		default:
+			// Reject unrecognized security modes fail-closed instead of silently downgrading to plaintext!
+			return Profile{}, false
+		}
+
+		var netType string
+		if rawNet, present, conflict := jsonFieldCI(stream, "network"); conflict {
+			return Profile{}, false
+		} else if present && rawNet != nil {
+			s, ok := rawNet.(string)
+			if !ok {
+				return Profile{}, false
+			}
+			netType = strings.ToLower(strings.TrimSpace(s))
+		}
+		switch netType {
+		case "", "tcp", "raw":
+		case "ws":
+			wsSet, _ := stream["wsSettings"].(map[string]any)
+			tr := map[string]any{"type": "ws", "path": firstNonEmpty(strings.TrimSpace(asJSONString(wsSet["path"])), "/")}
+			if hdrs, ok := wsSet["headers"].(map[string]any); ok {
+				if h := strings.TrimSpace(asJSONString(hdrs["Host"])); h != "" {
+					tr["headers"] = map[string]any{"Host": h}
+				}
+			}
+			ob["transport"] = tr
+		case "grpc":
+			gSet, _ := stream["grpcSettings"].(map[string]any)
+			ob["transport"] = map[string]any{
+				"type":         "grpc",
+				"service_name": strings.TrimSpace(asJSONString(gSet["serviceName"])),
+			}
+		case "httpupgrade":
+			huSet, _ := stream["httpupgradeSettings"].(map[string]any)
+			tr := map[string]any{"type": "httpupgrade", "path": firstNonEmpty(strings.TrimSpace(asJSONString(huSet["path"])), "/")}
+			if h := strings.TrimSpace(asJSONString(huSet["host"])); h != "" {
+				tr["host"] = h
+			}
+			ob["transport"] = tr
+		case "xhttp", "splithttp":
+			xSet, _ := stream["xhttpSettings"].(map[string]any)
+			if xSet == nil {
+				xSet, _ = stream["splithttpSettings"].(map[string]any)
+			}
+			tr := map[string]any{
+				"type": "xhttp",
+				"path": firstNonEmpty(strings.TrimSpace(asJSONString(xSet["path"])), "/"),
+				"mode": firstNonEmpty(strings.TrimSpace(asJSONString(xSet["mode"])), "auto"),
+			}
+			if h := strings.TrimSpace(asJSONString(xSet["host"])); h != "" {
+				tr["host"] = h
+			}
+			if extra, ok := xSet["extra"]; ok && extra != nil {
+				tr["extra"] = extra
+			}
+			ob["transport"] = tr
+		default:
+			// Reject unsupported transports (e.g. kcp/quic/h2/domainsocket) instead of silently turning them into plain TCP!
+			return Profile{}, false
+		}
+	}
+
+	if tag == "" {
+		tag = fmt.Sprintf("%s %s (%d)", strings.ToUpper(proto), host, idx+1)
+	}
+	obBytes, _ := json.Marshal(ob)
+	return Profile{
+		ID:       shortID(fmt.Sprintf("xray:%s:%s:%d:%s:%s", proto, host, port, tag, string(obBytes))),
+		Name:     tag,
+		Protocol: proto,
+		Address:  host,
+		Port:     port,
+		Country:  DetectCountry(tag),
+		Outbound: ob,
+	}, true
+}
+
+func jsonFieldCI(m map[string]any, key string) (val any, present bool, conflict bool) {
+	if m == nil {
+		return nil, false, false
+	}
+	for k, v := range m {
+		if strings.EqualFold(k, key) {
+			if present {
+				return nil, true, true
+			}
+			val = v
+			present = true
+		}
+	}
+	return val, present, false
+}
+
+func hasNonEmptyJSONValue(v any) bool {
+	if v == nil {
+		return false
+	}
+	switch x := v.(type) {
+	case string:
+		return strings.TrimSpace(x) != ""
+	case []any:
+		for _, it := range x {
+			if hasNonEmptyJSONValue(it) {
+				return true
+			}
+		}
+		return false
+	case []string:
+		for _, it := range x {
+			if strings.TrimSpace(it) != "" {
+				return true
+			}
+		}
+		return false
+	default:
+		return true
+	}
+}
+
+func asJSONString(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	default:
+		return ""
+	}
+}
+
+func asJSONInt(v any, def int) int {
+	switch x := v.(type) {
+	case float64:
+		if int(x) > 0 {
+			return int(x)
+		}
+	case int:
+		if x > 0 {
+			return x
+		}
+	case string:
+		if n, err := strconv.Atoi(strings.TrimSpace(x)); err == nil && n > 0 {
+			return n
+		}
+	}
+	return def
 }
 
 // DetectCountry infers a 2-letter ISO code from regional indicator flag emojis, RU/EN country/city names, or ISO tokens.

@@ -1,11 +1,12 @@
 package core
 
 import (
+	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"testing"
 	"time"
@@ -14,26 +15,59 @@ import (
 	"valtis-next/backend/state"
 )
 
+// startMockConnectProxy starts a minimal RFC 7231 HTTP CONNECT server that accepts tunnel requests
+// from sing-box's "http" outbound and serves a valid HTTP/1.1 200 OK response with payloadSize bytes.
+func startMockConnectProxy(t *testing.T, payloadSize int) (int, func()) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen mock connect proxy: %v", err)
+	}
+	payload := bytes.Repeat([]byte("V"), payloadSize)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				br := bufio.NewReader(conn)
+				req, err := http.ReadRequest(br)
+				if err != nil {
+					return
+				}
+				if req.Method == http.MethodConnect {
+					_, _ = conn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
+					if _, err := http.ReadRequest(br); err != nil {
+						return
+					}
+				}
+				hdr := fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", len(payload))
+				_, _ = conn.Write([]byte(hdr))
+				_, _ = conn.Write(payload)
+			}(c)
+		}
+	}()
+	return ln.Addr().(*net.TCPAddr).Port, func() { _ = ln.Close() }
+}
+
 func TestLiveTrafficTrackerCountsBytesAndQuickRule(t *testing.T) {
-	echoSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(make([]byte, 16384))
-	}))
-	defer echoSrv.Close()
+	upPort, stopProxy := startMockConnectProxy(t, 16384)
+	defer stopProxy()
 
 	st := state.NewStateService()
 	eng := NewSingBoxEngine(st)
 	svc := NewCoreService(eng)
 
-	// Start local HTTP proxy inbound routing directly to localhost echo server
 	cfg := RuntimeConfig{
 		Profile: Profile{
-			ID:       "direct-test",
-			Name:     "Direct Test",
-			Protocol: "direct",
+			ID:       "proxy-test",
+			Name:     "Proxy Test",
+			Protocol: "http",
 			Address:  "127.0.0.1",
-			Port:     80,
-			Outbound: map[string]any{"type": "direct", "tag": "proxy"},
+			Port:     upPort,
+			Outbound: map[string]any{"type": "http", "tag": "proxy", "server": "127.0.0.1", "server_port": upPort},
 		},
 		Mode:      "proxy",
 		MixedPort: 29481,
@@ -55,7 +89,8 @@ func TestLiveTrafficTrackerCountsBytesAndQuickRule(t *testing.T) {
 		Timeout: 5 * time.Second,
 	}
 
-	resp, err := client.Get(echoSrv.URL)
+	// Non-private hostname routes strictly through "proxy" outbound (not ip_is_private -> direct)
+	resp, err := client.Get("http://valtis-test.example.invalid/payload")
 	if err != nil {
 		t.Fatalf("HTTP via sing-box proxy failed: %v", err)
 	}

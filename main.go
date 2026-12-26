@@ -26,7 +26,7 @@ import (
 
 // Build metadata injected via reproducible -ldflags at release time.
 var (
-	version   = "1.3.2"
+	version   = "1.3.3"
 	commit    = "dev"
 	buildDate = ""
 )
@@ -302,7 +302,7 @@ func main() {
 	}
 	winW, winH, minW, minH := winplatform.ComputeClampedWindowSize(targetW, targetH, 640, 460)
 	win := app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title:            brandTitle + " 1.1",
+		Title:            brandTitle + " " + version,
 		Width:            winW,
 		Height:           winH,
 		MinWidth:         minW,

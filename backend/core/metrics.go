@@ -43,6 +43,8 @@ type Metrics struct {
 	UpBps         int64                 `json:"upBps"`
 	TotalDown     int64                 `json:"totalDown"`
 	TotalUp       int64                 `json:"totalUp"`
+	DirectDown    int64                 `json:"directDown,omitempty"`
+	DirectUp      int64                 `json:"directUp,omitempty"`
 	ActiveConns   int                   `json:"activeConns"`
 	UptimeSec     int64                 `json:"uptimeSec"`
 	LastError     string                `json:"lastError"`
@@ -522,11 +524,8 @@ func (s *CoreService) startProfileLocked(uriOrID string, silent bool) (Metrics, 
 	s.ensureSplitTunnelLocked()
 	s.ensureTunnelEngineLocked()
 	splitCopy := s.splitState
-	s.activeProfileID = chosen.ID
-	tuningCopy := s.effectivePacketTuningForProfileLocked(*chosen)
 	tEng := s.tunnelEng
 	tConfigured := s.tunnelConfigured
-	s.saveToDiskLocked()
 	s.mu.Unlock()
 
 	var preparedInbounds []map[string]any
@@ -535,8 +534,9 @@ func (s *CoreService) startProfileLocked(uriOrID string, silent bool) (Metrics, 
 	effectiveMode := cfgSettings.Mode
 	effectiveKillSwitch := cfgSettings.KillSwitch
 
-	// If already connected (server switch / hot-reload / wake reconnect), keep WFP Kill Switch ARMED
-	// while stopping the previous core BEFORE Prepare() so VALTIS never conflicts with its own open ports!
+	// If already connected (server switch / hot-reload / wake reconnect), keep WFP Kill Switch ARMED,
+	// stop the previous core while activeProfileID STILL points to the outgoing location, and flush its final bytes
+	// right before stopping so zero outgoing bytes leak into the replacement location!
 	wasConnected := s.engine != nil && s.engine.Status().State == state.StateConnected
 	if wasConnected {
 		s.engine.BeginReload()
@@ -544,8 +544,16 @@ func (s *CoreService) startProfileLocked(uriOrID string, silent bool) (Metrics, 
 		if useTunnelEngine {
 			_ = tEng.Stop()
 		}
+		_ = s.sampleAndAccumulateTraffic(true)
 		_ = s.engine.Stop()
+		s.resetSessionTrafficBaseline()
 	}
+
+	s.mu.Lock()
+	s.activeProfileID = chosen.ID
+	tuningCopy := s.effectivePacketTuningForProfileLocked(*chosen)
+	s.saveToDiskLocked()
+	s.mu.Unlock()
 
 	if useTunnelEngine {
 		eff, inb, terr := tEng.Prepare(chosen.ID, cfgSettings.KillSwitch)
@@ -748,11 +756,14 @@ func (s *CoreService) ImportProfiles(raw string) ([]Profile, error) {
 		return s.GetProfiles(), nil
 	}
 
-	parsed, err := ParseSubscription(unwrapped)
+	parsed, skipped, err := ParseSubscriptionWithStats(unwrapped)
 	if err != nil {
 		s.engine.AppendLog("ERR", "Ошибка разбора ключа: "+err.Error())
 		s.NotifyUser("error", "Ошибка импорта ключа", err.Error())
 		return nil, err
+	}
+	if skipped > 0 {
+		s.engine.AppendLog("WARN", fmt.Sprintf("[SUB-PARSE] Пропущено неподдерживаемых строк: %d (загружено %d)", skipped, len(parsed)))
 	}
 	s.upsertProfiles(parsed)
 	for _, p := range parsed {

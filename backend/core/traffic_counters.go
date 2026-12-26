@@ -8,7 +8,19 @@ import (
 	"time"
 )
 
-const MaxCustomTrafficCounters = 3
+const (
+	MaxCustomTrafficCounters = 3
+	maxTrackedLocationStats  = 256
+)
+
+// LocationTrafficStat stores cumulative VPN-only tunnel bytes for one server location.
+type LocationTrafficStat struct {
+	ProfileID     string `json:"profileId"`
+	Name          string `json:"name"`
+	DownloadBytes int64  `json:"downloadBytes"`
+	UploadBytes   int64  `json:"uploadBytes"`
+	UpdatedAt     int64  `json:"updatedAt"`
+}
 
 // CustomTrafficCounter tracks cumulative tunnel traffic under a user-chosen label (up to 3 counters).
 type CustomTrafficCounter struct {
@@ -23,31 +35,38 @@ type CustomTrafficCounter struct {
 
 // TrafficCountersStore is persisted inside the DPAPI-encrypted storage file.
 type TrafficCountersStore struct {
-	TotalDownloadBytes int64                  `json:"totalDownloadBytes"`
-	TotalUploadBytes   int64                  `json:"totalUploadBytes"`
-	TotalResetAt       int64                  `json:"totalResetAt"`
-	Custom             []CustomTrafficCounter `json:"custom"`
+	TotalDownloadBytes int64                          `json:"totalDownloadBytes"`
+	TotalUploadBytes   int64                          `json:"totalUploadBytes"`
+	TotalResetAt       int64                          `json:"totalResetAt"`
+	Custom             []CustomTrafficCounter         `json:"custom"`
+	PerLocation        map[string]LocationTrafficStat `json:"perLocation,omitempty"`
 }
 
 // TrafficCountersState is the live snapshot returned to React UI (Happ/Incy-style header widget).
 type TrafficCountersState struct {
-	UpBps              int64                  `json:"upBps"`
-	DownBps            int64                  `json:"downBps"`
-	SessionDownBytes   int64                  `json:"sessionDownBytes"`
-	SessionUpBytes     int64                  `json:"sessionUpBytes"`
-	TotalDownloadBytes int64                  `json:"totalDownloadBytes"`
-	TotalUploadBytes   int64                  `json:"totalUploadBytes"`
-	TotalResetAt       int64                  `json:"totalResetAt"`
-	MaxCustom          int                    `json:"maxCustom"`
-	Custom             []CustomTrafficCounter `json:"custom"`
-	DownHistoryBps     []int64                `json:"downHistoryBps"`
-	UpHistoryBps       []int64                `json:"upHistoryBps"`
+	UpBps                   int64                  `json:"upBps"`
+	DownBps                 int64                  `json:"downBps"`
+	SessionDownBytes        int64                  `json:"sessionDownBytes"`
+	SessionUpBytes          int64                  `json:"sessionUpBytes"`
+	DirectDownBytes         int64                  `json:"directDownBytes,omitempty"`
+	DirectUpBytes           int64                  `json:"directUpBytes,omitempty"`
+	ActiveProfileID         string                 `json:"activeProfileId,omitempty"`
+	ActiveLocationDownBytes int64                  `json:"activeLocationDownBytes,omitempty"`
+	ActiveLocationUpBytes   int64                  `json:"activeLocationUpBytes,omitempty"`
+	TotalDownloadBytes      int64                  `json:"totalDownloadBytes"`
+	TotalUploadBytes        int64                  `json:"totalUploadBytes"`
+	TotalResetAt            int64                  `json:"totalResetAt"`
+	MaxCustom               int                    `json:"maxCustom"`
+	Custom                  []CustomTrafficCounter `json:"custom"`
+	DownHistoryBps          []int64                `json:"downHistoryBps"`
+	UpHistoryBps            []int64                `json:"upHistoryBps"`
 }
 
 func defaultTrafficCountersStore() TrafficCountersStore {
 	return TrafficCountersStore{
 		TotalResetAt: time.Now().Unix(),
 		Custom:       []CustomTrafficCounter{},
+		PerLocation:  map[string]LocationTrafficStat{},
 	}
 }
 
@@ -67,6 +86,9 @@ func (s *CoreService) ensureTrafficStoreLocked() {
 	}
 	if len(s.trafficStore.Custom) > MaxCustomTrafficCounters {
 		s.trafficStore.Custom = s.trafficStore.Custom[:MaxCustomTrafficCounters]
+	}
+	if s.trafficStore.PerLocation == nil {
+		s.trafficStore.PerLocation = map[string]LocationTrafficStat{}
 	}
 }
 
@@ -125,6 +147,38 @@ func (s *CoreService) accumulateTrafficDelta(sessionUp, sessionDown, upBps, down
 			s.trafficStore.Custom[i].UploadBytes += deltaUp
 			s.trafficStore.Custom[i].DownloadBytes += deltaDown
 		}
+		if locID := strings.TrimSpace(s.activeProfileID); locID != "" {
+			st := s.trafficStore.PerLocation[locID]
+			st.ProfileID = locID
+			if st.Name == "" {
+				for _, p := range s.profiles {
+					if p.ID == locID {
+						st.Name = p.Name
+						break
+					}
+				}
+			}
+			st.UploadBytes += deltaUp
+			st.DownloadBytes += deltaDown
+			st.UpdatedAt = time.Now().Unix()
+			s.trafficStore.PerLocation[locID] = st
+			if len(s.trafficStore.PerLocation) > maxTrackedLocationStats {
+				var oldestKey string
+				var oldestTS int64 = 1<<62 - 1
+				for k, v := range s.trafficStore.PerLocation {
+					if k == locID {
+						continue
+					}
+					if v.UpdatedAt < oldestTS {
+						oldestTS = v.UpdatedAt
+						oldestKey = k
+					}
+				}
+				if oldestKey != "" {
+					delete(s.trafficStore.PerLocation, oldestKey)
+				}
+			}
+		}
 		changed = true
 	}
 
@@ -168,19 +222,45 @@ func (s *CoreService) GetTrafficCounters() TrafficCountersState {
 	copy(customCopy, s.trafficStore.Custom)
 	downHist := append([]int64(nil), s.downHistoryBps...)
 	upHist := append([]int64(nil), s.upHistoryBps...)
-	return TrafficCountersState{
-		UpBps:              m.UpBps,
-		DownBps:            m.DownBps,
-		SessionDownBytes:   m.TotalDown,
-		SessionUpBytes:     m.TotalUp,
-		TotalDownloadBytes: s.trafficStore.TotalDownloadBytes,
-		TotalUploadBytes:   s.trafficStore.TotalUploadBytes,
-		TotalResetAt:       s.trafficStore.TotalResetAt,
-		MaxCustom:          MaxCustomTrafficCounters,
-		Custom:             customCopy,
-		DownHistoryBps:     downHist,
-		UpHistoryBps:       upHist,
+	var activeLocDown, activeLocUp int64
+	if s.activeProfileID != "" && s.trafficStore.PerLocation != nil {
+		if ls, ok := s.trafficStore.PerLocation[s.activeProfileID]; ok {
+			activeLocDown = ls.DownloadBytes
+			activeLocUp = ls.UploadBytes
+		}
 	}
+	return TrafficCountersState{
+		UpBps:                   m.UpBps,
+		DownBps:                 m.DownBps,
+		SessionDownBytes:        m.TotalDown,
+		SessionUpBytes:          m.TotalUp,
+		DirectDownBytes:         m.DirectDown,
+		DirectUpBytes:           m.DirectUp,
+		ActiveProfileID:         s.activeProfileID,
+		ActiveLocationDownBytes: activeLocDown,
+		ActiveLocationUpBytes:   activeLocUp,
+		TotalDownloadBytes:      s.trafficStore.TotalDownloadBytes,
+		TotalUploadBytes:        s.trafficStore.TotalUploadBytes,
+		TotalResetAt:            s.trafficStore.TotalResetAt,
+		MaxCustom:               MaxCustomTrafficCounters,
+		Custom:                  customCopy,
+		DownHistoryBps:          downHist,
+		UpHistoryBps:            upHist,
+	}
+}
+
+// GetLocationTraffic returns cumulative VPN-only download and upload bytes recorded for a specific profile ID.
+func (s *CoreService) GetLocationTraffic(profileID string) LocationTrafficStat {
+	_ = s.sampleAndAccumulateTraffic(false)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.trafficStore.PerLocation == nil {
+		return LocationTrafficStat{ProfileID: profileID}
+	}
+	if st, ok := s.trafficStore.PerLocation[strings.TrimSpace(profileID)]; ok {
+		return st
+	}
+	return LocationTrafficStat{ProfileID: profileID}
 }
 
 // CreateCustomTrafficCounter adds a new custom user-named traffic counter (up to 3 total).
