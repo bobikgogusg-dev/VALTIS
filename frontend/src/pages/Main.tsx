@@ -499,7 +499,12 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
         refreshingIds={refreshingIds}
         fullProbeState={fullProbeState}
         probeProgress={probeProgress}
-        autoDisableDead={probeSettings?.autoDisableDead ?? true}
+        autoDisableDead={probeSettings?.autoDisableDead ?? false}
+        problemLocationAction={probeSettings?.problemLocationAction || 'off'}
+        maxVisibleLatencyMs={probeSettings?.maxVisibleLatencyMs || 1000}
+        filterHighPing={Boolean(probeSettings?.filterHighPing)}
+        filterUnavailable={Boolean(probeSettings?.filterUnavailable)}
+        filterNoPing={Boolean(probeSettings?.filterNoPing)}
         customSnap={customSnap}
         busyImport={busyImport}
         busyPing={busyPing}

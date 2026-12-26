@@ -142,10 +142,15 @@ type Settings struct {
 	PingOrder        PingOrder     `json:"pingOrder"`        // top_down (default) | bottom_up | fastest_first | interleaved
 	PingLoadMode     PingLoadMode  `json:"pingLoadMode"`     // default (balanced) | blocks (lag-free chunks) | medium | all_at_once
 	CustomPingURL    string        `json:"customPingUrl"`    // optional user Cloudflare Worker / custom 204 URL
-	SpikeAction      SpikeAction   `json:"spikeAction"`      // recheck (default) | mark_only | off
-	SpikeDeltaMs     int           `json:"spikeDeltaMs"`     // absolute jump threshold in ms (default 80)
-	SpikeRatio       float64       `json:"spikeRatio"`       // relative jump multiplier vs baseline (default 2.0)
-	Seed             int64         `json:"seed"`             // deterministic PRNG seed
+	SpikeAction           SpikeAction  `json:"spikeAction"`           // recheck (default) | mark_only | off
+	SpikeDeltaMs          int          `json:"spikeDeltaMs"`          // absolute jump threshold in ms (default 80)
+	SpikeRatio            float64      `json:"spikeRatio"`            // relative jump multiplier vs baseline (default 2.0)
+	ProblemLocationAction string       `json:"problemLocationAction"` // off (default) | move_bottom | hide
+	MaxVisibleLatencyMs   int          `json:"maxVisibleLatencyMs"`   // threshold in ms when FilterHighPing is enabled (default 1000)
+	FilterHighPing        bool         `json:"filterHighPing"`        // hide/move working locations with ping > MaxVisibleLatencyMs
+	FilterUnavailable     bool         `json:"filterUnavailable"`     // hide/move confirmed unavailable (N/A) locations
+	FilterNoPing          bool         `json:"filterNoPing"`          // hide/move locations that failed to get a ping (timeout)
+	Seed                  int64        `json:"seed"`                  // deterministic PRNG seed
 }
 
 // DefaultSettings returns balanced VALTIS_NEXT probe defaults.
@@ -155,19 +160,24 @@ func DefaultSettings() Settings {
 	return Settings{
 		IntervalSec:     DefaultIntervalSec,
 		LayersMask:      LayerBitICMP | LayerBitTCP | LayerBitTLS | LayerBitProtocol,
-		DataProbeKB:     DefaultDataProbeKB,
-		AutoDisableDead: true,
-		TimeoutMs:       DefaultTimeoutMs,
-		ProbesPerLayer:  DefaultProbes,
-		RateLimitSec:    DefaultRateLimitS,
-		CacheTTLSec:     DefaultCacheTTLS,
-		QuickPingMode:   QuickModeSmartUniversal,
-		PingOrder:       PingOrderFastPriority,
-		PingLoadMode:    PingLoadDefault,
-		SpikeAction:     SpikeActionRecheck,
-		SpikeDeltaMs:    DefaultSpikeDeltaMs,
-		SpikeRatio:      DefaultSpikeRatio,
-		Seed:            42,
+		DataProbeKB:           DefaultDataProbeKB,
+		AutoDisableDead:       true,
+		TimeoutMs:             DefaultTimeoutMs,
+		ProbesPerLayer:        DefaultProbes,
+		RateLimitSec:          DefaultRateLimitS,
+		CacheTTLSec:           DefaultCacheTTLS,
+		QuickPingMode:         QuickModeSmartUniversal,
+		PingOrder:             PingOrderFastPriority,
+		PingLoadMode:          PingLoadDefault,
+		SpikeAction:           SpikeActionRecheck,
+		SpikeDeltaMs:          DefaultSpikeDeltaMs,
+		SpikeRatio:            DefaultSpikeRatio,
+		ProblemLocationAction: "off",
+		MaxVisibleLatencyMs:   1000,
+		FilterHighPing:        false,
+		FilterUnavailable:     false,
+		FilterNoPing:          false,
+		Seed:                  42,
 	}
 }
 
@@ -237,6 +247,19 @@ func (s *Settings) Normalize() {
 		s.SpikeRatio = MinSpikeRatio
 	} else if s.SpikeRatio > MaxSpikeRatio {
 		s.SpikeRatio = MaxSpikeRatio
+	}
+	switch strings.ToLower(strings.TrimSpace(s.ProblemLocationAction)) {
+	case "move_bottom", "hide":
+		s.ProblemLocationAction = strings.ToLower(strings.TrimSpace(s.ProblemLocationAction))
+	default:
+		s.ProblemLocationAction = "off"
+	}
+	if s.MaxVisibleLatencyMs <= 0 {
+		s.MaxVisibleLatencyMs = 1000
+	} else if s.MaxVisibleLatencyMs < 100 {
+		s.MaxVisibleLatencyMs = 100
+	} else if s.MaxVisibleLatencyMs > 10000 {
+		s.MaxVisibleLatencyMs = 10000
 	}
 }
 

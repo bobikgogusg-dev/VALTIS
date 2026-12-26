@@ -738,6 +738,31 @@ export class Settings {
     "spikeRatio": number;
 
     /**
+     * off (default) | move_bottom | hide
+     */
+    "problemLocationAction": string;
+
+    /**
+     * threshold in ms when FilterHighPing is enabled (default 1000)
+     */
+    "maxVisibleLatencyMs": number;
+
+    /**
+     * hide/move working locations with ping > MaxVisibleLatencyMs
+     */
+    "filterHighPing": boolean;
+
+    /**
+     * hide/move confirmed unavailable (N/A) locations
+     */
+    "filterUnavailable": boolean;
+
+    /**
+     * hide/move locations that failed to get a ping (timeout)
+     */
+    "filterNoPing": boolean;
+
+    /**
      * deterministic PRNG seed
      */
     "seed": number;
@@ -791,6 +816,21 @@ export class Settings {
         }
         if (!("spikeRatio" in $$source)) {
             this["spikeRatio"] = 0;
+        }
+        if (!("problemLocationAction" in $$source)) {
+            this["problemLocationAction"] = "";
+        }
+        if (!("maxVisibleLatencyMs" in $$source)) {
+            this["maxVisibleLatencyMs"] = 0;
+        }
+        if (!("filterHighPing" in $$source)) {
+            this["filterHighPing"] = false;
+        }
+        if (!("filterUnavailable" in $$source)) {
+            this["filterUnavailable"] = false;
+        }
+        if (!("filterNoPing" in $$source)) {
+            this["filterNoPing"] = false;
         }
         if (!("seed" in $$source)) {
             this["seed"] = 0;

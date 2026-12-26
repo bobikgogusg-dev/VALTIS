@@ -105,6 +105,11 @@ interface ServerListProps {
   fullProbeState?: Record<string, FullProbeProgress>
   probeProgress?: ProbeProgress | null
   autoDisableDead?: boolean
+  problemLocationAction?: string
+  maxVisibleLatencyMs?: number
+  filterHighPing?: boolean
+  filterUnavailable?: boolean
+  filterNoPing?: boolean
   customSnap?: LocationCustomizationSnapshot | null
   busyImport: boolean
   busyPing: boolean
@@ -259,7 +264,12 @@ export const ServerList: React.FC<ServerListProps> = ({
   refreshingIds,
   fullProbeState,
   probeProgress,
-  autoDisableDead = true,
+  autoDisableDead = false,
+  problemLocationAction = 'off',
+  maxVisibleLatencyMs = 1000,
+  filterHighPing = false,
+  filterUnavailable = false,
+  filterNoPing = false,
   customSnap,
   busyImport,
   busyPing,
@@ -311,6 +321,7 @@ export const ServerList: React.FC<ServerListProps> = ({
   const [confirmDeleteSub, setConfirmDeleteSub] = useState<{ id: string; title: string } | null>(null)
   const [confirmResetSub, setConfirmResetSub] = useState<{ id: string; title: string } | null>(null)
   const [activeUpdateTabBySub, setActiveUpdateTabBySub] = useState<Record<string, number>>({})
+  const [revealHiddenByPing, setRevealHiddenByPing] = useState(false)
   const [showFilterEditor, setShowFilterEditor] = useState(false)
   const [newFilterLabel, setNewFilterLabel] = useState('')
   const [newFilterType, setNewFilterType] = useState<'protocol' | 'transport' | 'feature'>('transport')
@@ -398,7 +409,7 @@ export const ServerList: React.FC<ServerListProps> = ({
     return Array.isArray(saved) && saved.length > 0 ? saved : DEFAULT_PROTOCOL_FILTERS
   }, [appearance.protocolFilters])
 
-  const filtered = useMemo(() => {
+  const { filtered, hiddenByPingFilterCount } = useMemo(() => {
     const activeChip = protocolFilterChips.find((c) => c.id === protocolFilter)
     let base =
       protocolFilter === 'ALL' || !activeChip
@@ -427,13 +438,84 @@ export const ServerList: React.FC<ServerListProps> = ({
         )
       })
     }
-    if (!autoDisableDead) return base
-    return [...base].sort((a, b) => {
-      const aDead = probeResults[a.id]?.autoDisabled ? 1 : 0
-      const bDead = probeResults[b.id]?.autoDisabled ? 1 : 0
-      return aDead - bDead
-    })
-  }, [profiles, subscriptions, protocolFilter, protocolFilterChips, tagFilter, searchQuery, overrides, probeResults, autoDisableDead, tagsByProfileId])
+
+    // By default (`problemLocationAction === 'off'`), NEVER hide or move any location (including 500ms+ working nodes)!
+    const action = (problemLocationAction || 'off').toLowerCase()
+    if (action === 'off' || (!filterHighPing && !filterUnavailable && !filterNoPing)) {
+      return { filtered: base, hiddenByPingFilterCount: 0 }
+    }
+
+    const thresholdMs = Math.max(100, maxVisibleLatencyMs || 1000)
+    const matchesProblemFilter = (p: Profile): boolean => {
+      const pr = probeResults[p.id]
+      if (!pr || pr.quickStatus === QuickStatus.QuickStatusUnknown) return false
+      const isOK = Boolean(
+        pr.latencyMs >= 0 &&
+          (pr.protocolTested
+            ? pr.protocolWorking
+            : pr.quickStatus === QuickStatus.QuickStatusOK || pr.quickStatus === QuickStatus.QuickStatusDegraded),
+      )
+      if (isOK) {
+        return Boolean(filterHighPing && !pr.availabilityOnly && pr.latencyMs > thresholdMs)
+      }
+      const reason = (pr.healthReason || '').toLowerCase()
+      const isHardDead = Boolean(
+        !pr.tcpFallbackOk &&
+          (pr.autoDisabled ||
+            reason.includes('refused') ||
+            reason.includes('tls_handshake_fail') ||
+            reason.includes('config_invalid') ||
+            reason.includes('unsupported_transport') ||
+            reason.includes('xray_missing')),
+      )
+      if (isHardDead) {
+        return Boolean(filterUnavailable)
+      }
+      return Boolean(filterNoPing)
+    }
+
+    if (action === 'hide') {
+      let hiddenCnt = 0
+      const visible: Profile[] = []
+      for (const p of base) {
+        if (matchesProblemFilter(p)) {
+          hiddenCnt++
+          if (revealHiddenByPing) visible.push(p)
+        } else {
+          visible.push(p)
+        }
+      }
+      return { filtered: visible, hiddenByPingFilterCount: hiddenCnt }
+    }
+
+    // action === 'move_bottom': stably demote ONLY user-selected problem locations to the bottom
+    const normal: Profile[] = []
+    const demoted: Profile[] = []
+    for (const p of base) {
+      if (matchesProblemFilter(p)) {
+        demoted.push(p)
+      } else {
+        normal.push(p)
+      }
+    }
+    return { filtered: [...normal, ...demoted], hiddenByPingFilterCount: 0 }
+  }, [
+    profiles,
+    subscriptions,
+    protocolFilter,
+    protocolFilterChips,
+    tagFilter,
+    searchQuery,
+    overrides,
+    probeResults,
+    tagsByProfileId,
+    problemLocationAction,
+    maxVisibleLatencyMs,
+    filterHighPing,
+    filterUnavailable,
+    filterNoPing,
+    revealHiddenByPing,
+  ])
 
   const handleDropOn = async (targetId: string) => {
     setDragOverId(null)
@@ -1365,6 +1447,23 @@ export const ServerList: React.FC<ServerListProps> = ({
 
           {sections.length > 0 && (
             <div className="flex items-center gap-1.5">
+              {hiddenByPingFilterCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setRevealHiddenByPing((v) => !v)}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono border transition-colors ${
+                    revealHiddenByPing
+                      ? 'bg-[#00FFFF]/15 border-[#00FFFF]/40 text-[#00FFFF]'
+                      : 'bg-[#F59E0B]/10 border-[#F59E0B]/35 text-[#FBBF24] hover:bg-[#F59E0B]/20'
+                  }`}
+                >
+                  <span>
+                    {revealHiddenByPing
+                      ? `Показаны скрытые (${hiddenByPingFilterCount}) · скрыть`
+                      : `Скрыто фильтром: ${hiddenByPingFilterCount} (показать)`}
+                  </span>
+                </button>
+              )}
               {sections.length > 1 && (
                 <div className="flex items-center gap-1">
                   <button
@@ -2564,8 +2663,8 @@ export const ServerList: React.FC<ServerListProps> = ({
                               rowReason.includes('unsupported_transport') ||
                               rowReason.includes('xray_missing')),
                         )
-                        // NEVER dim ambiguous "Таймаут замера" rows as dead; only dim confirmed hard errors or explicit autoDisabled.
-                        const isDead = Boolean(isHardDeadRow || (autoDisableDead && probe?.autoDisabled))
+                        // NEVER dim ambiguous "Таймаут замера" or working rows; only dim confirmed hard errors.
+                        const isDead = Boolean(isHardDeadRow)
                         const isDragTarget = dragOverId === p.id && dragId !== p.id
                         const isRenaming = renamingId === p.id
 

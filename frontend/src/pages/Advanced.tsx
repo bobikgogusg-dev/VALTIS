@@ -941,6 +941,115 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
                   )}
                 </div>
 
+                {/* Problem / Slow Location Visibility Policy (Default: OFF, never auto-demotes working nodes!) */}
+                <div className="px-4 py-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[#EDEDED] font-medium">Медленные и недоступные локации в списке</span>
+                      <InfoButton
+                        heading="Скрытие или перенос проблемных локаций"
+                        body="По умолчанию выключено: все локации (включая рабочие с 500+ мс) остаются строго на своих местах. При желании вы можете включить перенос в самый низ списка или скрытие для выбранных категорий (высокий пинг выше заданного порога, недоступные Н/Д, или не получившие пинг)."
+                        side="bottom"
+                      />
+                    </div>
+                    <span className="text-[10px] font-mono text-[#64748B]">
+                      {(probeCfg.problemLocationAction || 'off') === 'off'
+                        ? 'Выкл (по умолчанию)'
+                        : probeCfg.problemLocationAction === 'hide'
+                          ? 'Скрывать'
+                          : 'В самый низ'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                    {[
+                      { id: 'off', title: 'Выключено (по умолчанию)', desc: 'Все локации остаются на своих местах (даже 500+ мс).' },
+                      { id: 'move_bottom', title: 'В самый низ списка', desc: 'Переносит отмеченные ниже проблемные узлы в конец.' },
+                      { id: 'hide', title: 'Скрывать из списка', desc: 'Прячет отмеченные узлы (можно вернуть кнопкой сверху).' },
+                    ].map((opt) => {
+                      const active = (probeCfg.problemLocationAction || 'off') === opt.id
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() =>
+                            setProbeCfg({
+                              ...probeCfg,
+                              problemLocationAction: opt.id,
+                              filterHighPing:
+                                opt.id !== 'off' && !probeCfg.filterHighPing && !probeCfg.filterUnavailable && !probeCfg.filterNoPing
+                                  ? true
+                                  : probeCfg.filterHighPing,
+                              filterUnavailable:
+                                opt.id !== 'off' && !probeCfg.filterHighPing && !probeCfg.filterUnavailable && !probeCfg.filterNoPing
+                                  ? true
+                                  : probeCfg.filterUnavailable,
+                            })
+                          }
+                          className={`p-2.5 rounded-lg border text-left transition-colors space-y-0.5 ${
+                            active
+                              ? 'bg-[#142024] border-[#00FFFF] text-[#F8FAFC]'
+                              : 'bg-[#0A0A0A] border-[#262626] text-[#CBD5E1] hover:border-white/25'
+                          }`}
+                        >
+                          <div className="font-semibold text-[11px]">{opt.title}</div>
+                          <div className="text-[10px] text-[#94A3B8] leading-snug">{opt.desc}</div>
+                        </button>
+                      )
+                    })}
+                  </div>
+
+                  {(probeCfg.problemLocationAction || 'off') !== 'off' && (
+                    <div className="pt-1 flex flex-wrap items-center gap-3 text-[11px] text-[#CBD5E1]">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(probeCfg.filterHighPing)}
+                          onChange={(e) => setProbeCfg({ ...probeCfg, filterHighPing: e.target.checked })}
+                          className="accent-[#00FFFF]"
+                        />
+                        <span>Пинг выше</span>
+                        <input
+                          type="number"
+                          min={100}
+                          max={10000}
+                          step={50}
+                          aria-label="Порог высокого пинга в мс"
+                          value={probeCfg.maxVisibleLatencyMs || 1000}
+                          onChange={(e) =>
+                            setProbeCfg({
+                              ...probeCfg,
+                              maxVisibleLatencyMs: Math.max(100, Math.min(10000, Number(e.target.value) || 1000)),
+                            })
+                          }
+                          className="w-20 px-2 py-0.5 rounded bg-[#0A0A0A] border border-[#262626] font-mono text-[11px] text-[#EDEDED] focus:outline-none focus:border-[#00FFFF]"
+                        />
+                        <span className="text-[#8A8A8A]">мс</span>
+                      </label>
+
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(probeCfg.filterUnavailable)}
+                          onChange={(e) => setProbeCfg({ ...probeCfg, filterUnavailable: e.target.checked })}
+                          className="accent-[#00FFFF]"
+                        />
+                        <span>Недоступные (Н/Д)</span>
+                      </label>
+
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(probeCfg.filterNoPing)}
+                          onChange={(e) => setProbeCfg({ ...probeCfg, filterNoPing: e.target.checked })}
+                          className="accent-[#00FFFF]"
+                        />
+                        <span>Не получили пинг (таймаут)</span>
+                      </label>
+                    </div>
+                  )}
+                </div>
+
                 <div className="px-4 py-3 space-y-2">
                   <div className="flex justify-between">
                     <span className="text-[#EDEDED] font-medium">Интервал HealthMonitor (джиттер +/-30%)</span>
