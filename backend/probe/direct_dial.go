@@ -29,16 +29,20 @@ const (
 )
 
 var (
-	physIPMu        sync.RWMutex
-	cachedPhysIPv4  net.IP
-	cachedPhysAt    time.Time
-	physCacheWindow = 10 * time.Second
+	physIPMu         sync.RWMutex
+	cachedPhysIPv4   net.IP
+	cachedPhysIfName string
+	cachedPhysAt     time.Time
+	physCacheGen     uint64
+	physCacheWindow  = 10 * time.Second
 )
 
 // InvalidatePhysicalNICCache clears cached physical NIC discovery (called on network change).
 func InvalidatePhysicalNICCache() {
 	physIPMu.Lock()
+	physCacheGen++
 	cachedPhysIPv4 = nil
+	cachedPhysIfName = ""
 	cachedPhysAt = time.Time{}
 	physIPMu.Unlock()
 }
@@ -88,24 +92,40 @@ func isVirtualOrTunnelInterface(name string) bool {
 	return false
 }
 
-// findPhysicalLocalIPv4 returns the IPv4 address of the primary physical NIC (Wi-Fi/Ethernet),
-// excluding virtual/TUN adapters so WAN probes bypass local userspace TUN SYN-ACK faking.
+// findPhysicalLocalIPv4 returns the IPv4 address (and caches the interface name) of the primary
+// physical NIC (Wi-Fi/Ethernet), excluding virtual/TUN adapters so WAN probes bypass local TUNs.
 func findPhysicalLocalIPv4() net.IP {
+	ip, _ := findPhysicalNIC()
+	return ip
+}
+
+// FindPhysicalInterfaceName returns the OS interface name of the primary physical Wi-Fi/Ethernet NIC
+// (excluding TUN/TAP/Wintun/WireGuard/Docker/WSL virtual adapters) so VPN probes bypass active TUNs.
+func FindPhysicalInterfaceName() string {
+	_, name := findPhysicalNIC()
+	return name
+}
+
+func findPhysicalNIC() (net.IP, string) {
 	physIPMu.RLock()
 	if cachedPhysIPv4 != nil && time.Since(cachedPhysAt) < physCacheWindow {
 		ip := cachedPhysIPv4
+		name := cachedPhysIfName
 		physIPMu.RUnlock()
-		return ip
+		return ip, name
 	}
+	gen := physCacheGen
 	physIPMu.RUnlock()
 
 	ifaces, err := net.Interfaces()
 	if err != nil {
-		return nil
+		return nil, ""
 	}
 
 	var fallbackIP net.IP
+	var fallbackName string
 	var chosenIP net.IP
+	var chosenName string
 	for _, iface := range ifaces {
 		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
 			continue
@@ -129,10 +149,12 @@ func findPhysicalLocalIPv4() net.IP {
 			// Prefer standard LAN Wi-Fi/Ethernet RFC1918 addresses (e.g. 192.168.x.x / 10.x.x.x)
 			if v4.IsPrivate() {
 				chosenIP = v4
+				chosenName = iface.Name
 				break
 			}
 			if fallbackIP == nil {
 				fallbackIP = v4
+				fallbackName = iface.Name
 			}
 		}
 		if chosenIP != nil {
@@ -141,13 +163,17 @@ func findPhysicalLocalIPv4() net.IP {
 	}
 	if chosenIP == nil {
 		chosenIP = fallbackIP
+		chosenName = fallbackName
 	}
 
 	physIPMu.Lock()
-	cachedPhysIPv4 = chosenIP
-	cachedPhysAt = time.Now()
+	if physCacheGen == gen {
+		cachedPhysIPv4 = chosenIP
+		cachedPhysIfName = chosenName
+		cachedPhysAt = time.Now()
+	}
 	physIPMu.Unlock()
-	return chosenIP
+	return chosenIP, chosenName
 }
 
 // DirectDialOutcome reports a single raw TCP/TLS probe with sub-ms & sanity metadata.

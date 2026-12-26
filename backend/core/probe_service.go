@@ -12,6 +12,7 @@ import (
 
 	"valtis-next/backend/probe"
 	"valtis-next/backend/protocols/registry"
+	"valtis-next/backend/state"
 	"valtis-next/backend/tunnel"
 )
 
@@ -358,11 +359,18 @@ func (s *CoreService) StartQuickPingWithMode(modeRaw string, force bool, runToke
 
 		// 1. Real per-protocol ping or fast availability check in configured PingOrder (default top-down)
 		if len(realProfs) > 0 {
+			ownVPNActive := s.engine != nil && s.engine.Status().State == state.StateConnected
 			timeout := DefaultURLTestTimeout
+			if ownVPNActive || tunActive {
+				timeout = ActiveVPNURLTestTimeout
+			}
 			probesPerNode := DefaultURLTestProbes
 			retries := DefaultURLTestRetries
 			if mode == probe.QuickModeAvailability {
 				timeout = AvailabilityFastTimeout
+				if ownVPNActive || tunActive {
+					timeout = 2600 * time.Millisecond
+				}
 				probesPerNode = 1
 				retries = 0
 			}
@@ -379,6 +387,7 @@ func (s *CoreService) StartQuickPingWithMode(modeRaw string, force bool, runToke
 				Registry:         reg,
 				Cache:            s.urlTestCache,
 				Force:            force,
+				OwnVPNActive:     ownVPNActive,
 				LockedIPs:        lockedIPs,
 				PrevLatencies:    prevLatencies,
 				SpikeSettings:    pSettings,

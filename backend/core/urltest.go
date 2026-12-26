@@ -28,10 +28,12 @@ const (
 	DefaultURLTestFallback    = "http://www.gstatic.com/generate_204"
 	DefaultURLTestTrace       = "http://1.1.1.1/cdn-cgi/trace"
 	DefaultURLTestIpify       = "http://api.ipify.org"
-	DefaultURLTestTimeout     = 4500 * time.Millisecond
-	DefaultURLTestConcurrency = 8
-	DefaultURLTestProbes      = 3
-	DefaultURLTestRetries     = 2 // Initial attempt + 2 retries = 3 attempts before timeout
+	DefaultURLTestTimeout     = 3000 * time.Millisecond
+	ActiveVPNURLTestTimeout   = 4500 * time.Millisecond
+	DefaultURLTestConcurrency = 12
+	MaxURLTestConcurrency     = 16
+	DefaultURLTestProbes      = 2
+	DefaultURLTestRetries     = 1 // Initial attempt + 1 retry on alternate endpoint = 2 fast attempts before honest fallback
 )
 
 type probeEndpoint struct {
@@ -61,6 +63,7 @@ type URLTestOptions struct {
 	Cache            *probe.QuickTTLCache // Optional 15s live TTL cache
 	Force            bool                 // Bypass cache when true (manual Test all / Force refresh)
 	DisableHostPace  bool                 // Disable inter-probe same-host pacing in unit tests if needed
+	OwnVPNActive     bool                 // True when VALTIS itself is currently connected (enables physical-NIC bypass + extra timeout headroom)
 	LockedIPs        map[string]bool      // Profile IDs under owner hide-server-ip lock (blocks direct TCP probes/fallbacks)
 	PrevLatencies    map[string]int       // Previous positive latency per profile ID for ping spike detection
 	SpikeSettings    probe.Settings       // Spike detection & auto-recheck settings (defaults applied if zero)
@@ -413,7 +416,9 @@ func (hp *hostPacer) acquire(ctx context.Context, key string) (func(), error) {
 	hp.mu.Lock()
 	ch, ok := hp.locks[key]
 	if !ok {
-		ch = make(chan struct{}, 1)
+		// Allow 2 concurrent probes per shared bridge IP (2-3x faster on multi-location RU->EU bridges
+		// while staying safely below bridge connection/sec rate limits).
+		ch = make(chan struct{}, 2)
 		hp.locks[key] = ch
 	}
 	delay := hp.minInterval
@@ -522,15 +527,27 @@ func RunRealProxyURLTestBatchWithOpts(
 	if opts.Concurrency <= 0 {
 		opts.Concurrency = DefaultURLTestConcurrency
 	}
-	if opts.Concurrency > probe.MaxQuickConcurrency {
-		opts.Concurrency = probe.MaxQuickConcurrency
+	if opts.Concurrency > MaxURLTestConcurrency {
+		opts.Concurrency = MaxURLTestConcurrency
 	}
+	activeTUNs := tunnel.DetectActiveExternalTUNAdapters()
+	tunActive := len(activeTUNs) > 0
+	vpnRunning := opts.OwnVPNActive || tunActive
+
 	if opts.Timeout <= 0 {
 		if mode == probe.QuickModeAvailability {
-			opts.Timeout = AvailabilityFastTimeout
+			if vpnRunning {
+				opts.Timeout = 2600 * time.Millisecond
+			} else {
+				opts.Timeout = AvailabilityFastTimeout
+			}
+		} else if vpnRunning {
+			opts.Timeout = ActiveVPNURLTestTimeout
 		} else {
 			opts.Timeout = DefaultURLTestTimeout
 		}
+	} else if vpnRunning && mode != probe.QuickModeAvailability && opts.Timeout < ActiveVPNURLTestTimeout {
+		opts.Timeout = ActiveVPNURLTestTimeout
 	}
 	if opts.Probes <= 0 {
 		if mode == probe.QuickModeAvailability {
@@ -550,10 +567,8 @@ func RunRealProxyURLTestBatchWithOpts(
 		opts.Cache.Clear()
 	}
 
-	activeTUNs := tunnel.DetectActiveExternalTUNAdapters()
-	tunActive := len(activeTUNs) > 0
-	probe.LogDebug("[quick] mode=%s order=%s active_tun=%v concurrent_probes=%d timeout=%s total=%d",
-		mode, order, activeTUNs, opts.Concurrency, opts.Timeout, len(profiles))
+	probe.LogDebug("[quick] mode=%s order=%s own_vpn=%v active_tun=%v concurrent_probes=%d timeout=%s total=%d",
+		mode, order, opts.OwnVPNActive, activeTUNs, opts.Concurrency, opts.Timeout, len(profiles))
 
 	ordered := orderProfilesForPing(profiles, order)
 	epKey := quickCacheEndpointKey(mode, opts.CustomPingURL, opts.ProviderEndpoint)
@@ -615,10 +630,11 @@ func RunRealProxyURLTestBatchWithOpts(
 				holTargetIdx = -1
 			}
 			// Arm HOL timer ONCE per missing head index (never postpone on subsequent out-of-order completions!)
+			// 700ms keeps strict top-down step-by-step cadence while preventing a single dead top node from stalling the list.
 			if holTimer == nil && len(pending) > 0 && nextIdx < len(ordered) && !emitted[nextIdx] {
 				holTargetIdx = nextIdx
 				armedFor := nextIdx
-				holTimer = time.AfterFunc(450*time.Millisecond, func() {
+				holTimer = time.AfterFunc(700*time.Millisecond, func() {
 					omu.Lock()
 					defer omu.Unlock()
 					if holTargetIdx == armedFor && nextIdx == armedFor {
@@ -1230,8 +1246,11 @@ func runSingBoxURLTestGroup(
 		"tag":  "direct",
 	})
 
-	// Explicit DNS servers (local + UDP 1.1.1.1 + 8.8.8.8 fallback via direct) so probe never fails
-	// due to empty DNS configuration; Experimental.CacheFile intentionally omitted (zero cache.db lock contention).
+	runCtx, cancelBox := context.WithCancel(BuildCoreContext(context.Background()))
+	defer cancelBox()
+
+	// Use sing-box's built-in default-route interface detection (`auto_detect_interface: true`),
+	// which inspects OS routing metrics and gateway health instead of picking an offline LAN adapter.
 	doc := map[string]any{
 		"log": map[string]any{
 			"level": "error",
@@ -1255,7 +1274,6 @@ func runSingBoxURLTestGroup(
 	if len(validEndpoints) > 0 {
 		doc["endpoints"] = validEndpoints
 	}
-
 	rawDoc, err := json.Marshal(doc)
 	if err != nil {
 		for _, grp := range groups {
@@ -1263,10 +1281,6 @@ func runSingBoxURLTestGroup(
 		}
 		return
 	}
-
-	runCtx, cancelBox := context.WithCancel(BuildCoreContext(context.Background()))
-	defer cancelBox()
-
 	boxOpts, err := sjson.UnmarshalExtendedContext[option.Options](runCtx, rawDoc)
 	if err != nil {
 		for _, grp := range groups {
@@ -1312,8 +1326,8 @@ func runSingBoxURLTestGroup(
 			heavyHosts[hk] = true
 		}
 	}
-	paceDelay := 120 * time.Millisecond
-	heavyDelay := 450 * time.Millisecond
+	paceDelay := 60 * time.Millisecond
+	heavyDelay := 160 * time.Millisecond
 	if opts.DisableHostPace {
 		paceDelay = 0
 		heavyDelay = 0
@@ -1514,8 +1528,10 @@ func runOneOutboundURLTest(
 			return makeURLTestCancelledResult(p, label)
 		}
 		code := classifyURLTestError(err)
+		// Run physical-NIC TCP/TLS reachability check ONLY on ambiguous timeout errors (never mask hard protocol/config/auth failures
+		// and strictly respect owner HideServerIP network-level concealment when LockedIPs[p.ID] is set!).
 		tcpOK := false
-		if mode != probe.QuickModeAvailability && !opts.LockedIPs[p.ID] && ctx.Err() == nil && probe.ClassifyHost(p.Address) == probe.HostKindWAN {
+		if !opts.LockedIPs[p.ID] && code == "timeout" && ctx.Err() == nil && probe.ClassifyHost(p.Address) == probe.HostKindWAN {
 			tcpOK, _ = probe.CheckDirectTCPReachable(ctx, p.Address, p.Port, extractProfileSNI(p), 1200*time.Millisecond)
 		}
 		res := probe.QuickResult{
@@ -1530,7 +1546,7 @@ func runOneOutboundURLTest(
 			QuickMode:        string(mode),
 			AvailabilityOnly: mode == probe.QuickModeAvailability,
 			OutboundUsed:     tag,
-			TUNActive:        tunActive,
+			TUNActive:        tunActive || opts.OwnVPNActive,
 			TCPFallbackOK:    tcpOK,
 			LatencyMs:        -1,
 			Status:           probe.QuickStatusTimeout,
@@ -1538,6 +1554,9 @@ func runOneOutboundURLTest(
 			CacheSource:      probe.CacheSourceLive,
 			ErrorCode:        code,
 			Timestamp:        time.Now(),
+		}
+		if tcpOK {
+			res.Status = probe.QuickStatusDegraded
 		}
 		return res
 	}
@@ -1634,11 +1653,14 @@ func runOneOutboundURLTest(
 		if code == "dns_fail" || code == "config_invalid" {
 			status = probe.QuickStatusError
 		}
-		// P2 Fix 8: Check physical-NIC TCP/TLS reachability so reachable hosts whose proxy protocol timed out
-		// are classified as degraded ("TCP OK, URLTest timeout") instead of dead!
+		// P2 Fix 8: On ambiguous timeouts (never masking hard protocol/config errors and respecting LockedIPs),
+		// check physical-NIC TCP/TLS reachability so live hosts with HTTP probe timeout are labeled "TCP OK · ping n/a".
 		tcpOK := false
-		if !opts.LockedIPs[p.ID] && ctx.Err() == nil && probe.ClassifyHost(p.Address) == probe.HostKindWAN {
-			tcpOK, _ = probe.CheckDirectTCPReachable(ctx, p.Address, p.Port, extractProfileSNI(p), 1500*time.Millisecond)
+		if !opts.LockedIPs[p.ID] && code == "timeout" && ctx.Err() == nil && probe.ClassifyHost(p.Address) == probe.HostKindWAN {
+			tcpOK, _ = probe.CheckDirectTCPReachable(ctx, p.Address, p.Port, extractProfileSNI(p), 1200*time.Millisecond)
+		}
+		if tcpOK {
+			status = probe.QuickStatusDegraded
 		}
 		epKey := quickCacheEndpointKey(mode, opts.CustomPingURL, providerEP)
 		probe.LogDebug("[quick] loc=%s final median=-1 jitter=0 outbound=%s tcp_fallback=%v cache=live source=url status=%s err=%s",
@@ -1654,7 +1676,7 @@ func runOneOutboundURLTest(
 			EndpointKey:   epKey,
 			QuickMode:     string(mode),
 			OutboundUsed:  tag,
-			TUNActive:     tunActive,
+			TUNActive:     tunActive || opts.OwnVPNActive,
 			TCPFallbackOK: tcpOK,
 			LatencyMs:     -1,
 			Status:        status,
@@ -1743,6 +1765,15 @@ func makeURLTestCancelledResult(p Profile, label string) probe.QuickResult {
 		CacheSource: probe.CacheSourceLive,
 		ErrorCode:   "cancelled",
 		Timestamp:   time.Now(),
+	}
+}
+
+func isHardProtocolError(code string) bool {
+	switch code {
+	case "refused", "tls_handshake_fail", "config_invalid", "unsupported_transport", "xray_missing", "outbound_missing", "invalid_outbound_tag":
+		return true
+	default:
+		return false
 	}
 }
 

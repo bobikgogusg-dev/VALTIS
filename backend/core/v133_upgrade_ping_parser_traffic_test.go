@@ -129,8 +129,8 @@ func TestV133TolerantParserAndXrayJSON(t *testing.T) {
 }
 
 func TestV133PingNoSharedHostCircuitBreakerAndSpikeRecheck(t *testing.T) {
-	if DefaultURLTestTimeout < 4500*time.Millisecond {
-		t.Fatalf("expected DefaultURLTestTimeout >= 4500ms, got %v", DefaultURLTestTimeout)
+	if DefaultURLTestTimeout < 3000*time.Millisecond || ActiveVPNURLTestTimeout < 4500*time.Millisecond {
+		t.Fatalf("unexpected ping timeouts: default=%v activeVPN=%v", DefaultURLTestTimeout, ActiveVPNURLTestTimeout)
 	}
 
 	// Shared RU->EU bridge IP: 5 consecutive dead routes must NEVER trigger false timeout for remaining healthy routes

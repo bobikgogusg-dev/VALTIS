@@ -55,7 +55,7 @@ import type {
   SubscriptionQuotaBar,
 } from '../../wailsjs/valtis-next/backend/core/models'
 import type { ProbeResult } from '../../wailsjs/valtis-next/backend/probe/models'
-import { Health } from '../../wailsjs/valtis-next/backend/probe/models'
+import { Health, QuickStatus } from '../../wailsjs/valtis-next/backend/probe/models'
 import type { FullProbeProgress } from '../stores/useServersStore'
 import { copyWithToast } from '../utils/clipboard'
 import { detectAegisGear, formatProtocolLabel, isAegisProfile } from '../utils/protocolLabel'
@@ -397,6 +397,7 @@ export const ServerList: React.FC<ServerListProps> = ({
     hideServerIpReason: string
     totalCount: number
     workingCount: number
+    inconclusiveCount: number
     deadCount: number
     checkedCount: number
     items: Profile[]
@@ -424,6 +425,7 @@ export const ServerList: React.FC<ServerListProps> = ({
     const knownSubIds = new Set(subscriptions.map((s) => s.id))
     const totalBySub: Record<string, number> = {}
     const workingBySub: Record<string, number> = {}
+    const inconclusiveBySub: Record<string, number> = {}
     const deadBySub: Record<string, number> = {}
     const activeBySub: Record<string, boolean> = {}
 
@@ -434,18 +436,36 @@ export const ServerList: React.FC<ServerListProps> = ({
 
       const pr = probeResults[p.id]
       if (pr) {
-        const isRed = Boolean(pr.protocolTested && pr.health === Health.HealthRed)
-        const isDead = Boolean(isRed || pr.autoDisabled || (!pr.locationAlive && pr.latencyMs < 0))
-        const isAlive = Boolean(!isDead && (pr.locationAlive || pr.latencyMs > 0 || (pr.subMs && pr.latencyMs === 0)))
-        if (isAlive) {
+        if (pr.quickStatus === QuickStatus.QuickStatusUnknown) {
+          continue
+        }
+        const isVerifiedOK = Boolean(
+          pr.latencyMs >= 0 &&
+            (pr.protocolTested
+              ? pr.protocolWorking
+              : pr.quickStatus === QuickStatus.QuickStatusOK || pr.quickStatus === QuickStatus.QuickStatusDegraded),
+        )
+        const rawReason = (pr.healthReason || '').toLowerCase()
+        const isHardDead = Boolean(
+          pr.autoDisabled ||
+            (!pr.tcpFallbackOk &&
+              (rawReason.includes('refused') ||
+                rawReason.includes('tls_handshake_fail') ||
+                rawReason.includes('config_invalid') ||
+                rawReason.includes('unsupported_transport') ||
+                rawReason.includes('xray_missing'))),
+        )
+        if (isVerifiedOK) {
           workingBySub[key] = (workingBySub[key] || 0) + 1
-        } else if (isDead) {
+        } else if (isHardDead) {
           deadBySub[key] = (deadBySub[key] || 0) + 1
+        } else {
+          inconclusiveBySub[key] = (inconclusiveBySub[key] || 0) + 1
         }
       } else if (p.latencyMs > 0) {
         workingBySub[key] = (workingBySub[key] || 0) + 1
       } else if (p.latencyMs < 0) {
-        deadBySub[key] = (deadBySub[key] || 0) + 1
+        inconclusiveBySub[key] = (inconclusiveBySub[key] || 0) + 1
       }
     }
 
@@ -497,6 +517,7 @@ export const ServerList: React.FC<ServerListProps> = ({
         ]
       }
       const working = workingBySub[s.id] || 0
+      const inconclusive = inconclusiveBySub[s.id] || 0
       const dead = deadBySub[s.id] || 0
       return {
         id: s.id,
@@ -518,8 +539,9 @@ export const ServerList: React.FC<ServerListProps> = ({
         hideServerIpReason: (s.hideServerIpReason || '').trim(),
         totalCount: totalBySub[s.id] || 0,
         workingCount: working,
+        inconclusiveCount: inconclusive,
         deadCount: dead,
-        checkedCount: working + dead,
+        checkedCount: working + inconclusive + dead,
         items: filteredBySub[s.id] || [],
         hasActive: Boolean(activeBySub[s.id]),
       }
@@ -527,6 +549,7 @@ export const ServerList: React.FC<ServerListProps> = ({
 
     if ((totalBySub['__manual__'] || 0) > 0) {
       const working = workingBySub['__manual__'] || 0
+      const inconclusive = inconclusiveBySub['__manual__'] || 0
       const dead = deadBySub['__manual__'] || 0
       list.push({
         id: '__manual__',
@@ -548,8 +571,9 @@ export const ServerList: React.FC<ServerListProps> = ({
         hideServerIpReason: '',
         totalCount: totalBySub['__manual__'] || 0,
         workingCount: working,
+        inconclusiveCount: inconclusive,
         deadCount: dead,
-        checkedCount: working + dead,
+        checkedCount: working + inconclusive + dead,
         items: filteredBySub['__manual__'] || [],
         hasActive: Boolean(activeBySub['__manual__']),
       })
@@ -1466,7 +1490,7 @@ export const ServerList: React.FC<ServerListProps> = ({
                           {sec.items.length === sec.totalCount ? `${sec.totalCount}` : `${sec.items.length}/${sec.totalCount}`}
                         </span>
                         {sec.checkedCount > 0 ? (
-                          <Tooltip content={`Работают: ${sec.workingCount} из ${sec.totalCount} · Не отвечают: ${sec.deadCount}`}>
+                          <Tooltip content={`Работают: ${sec.workingCount} из ${sec.totalCount} · Таймаут замера: ${sec.inconclusiveCount} · Не работают: ${sec.deadCount}`}>
                             <span
                               className={`shrink-0 inline-flex items-center gap-1 text-[10px] font-mono tabular-nums ${
                                 sec.workingCount === 0

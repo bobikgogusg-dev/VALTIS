@@ -122,16 +122,30 @@ function buildProbeTooltip(
       lines.push(`Задержка: ${formatLatencyText(result)} · jitter +/-${result.jitterMs || 0}ms`)
     }
   } else if (result.tcpFallbackOk) {
-    lines.push(`Метод: ${methodLabel} -> ${target}: TCP OK, URLTest timeout`)
+    lines.push(`Локация отвечает (живая), но не удалось замерить HTTP-пинг (${methodLabel})`)
+    lines.push('Соединение с сервером установлено. Вы можете подключиться к этой локации.')
     if (result.healthReason) {
-      lines.push(`Статус: degraded (${result.healthReason})`)
+      lines.push(`Детали: ${result.healthReason}`)
     }
   } else if (result.quickStatus === QuickStatus.QuickStatusUnknown) {
     lines.push('Проверка отменена (unknown). Нажмите для повторного запуска.')
   } else {
-    lines.push(`Метод: ${methodLabel} -> ${target}: timeout (3s)`)
-    if (result.healthReason) {
+    const reason = (result.healthReason || '').toLowerCase()
+    const hardDead =
+      reason.includes('refused') ||
+      reason.includes('tls_handshake_fail') ||
+      reason.includes('config_invalid') ||
+      reason.includes('unsupported_transport') ||
+      reason.includes('xray_missing')
+    if (hardDead) {
+      lines.push(`Локация не работает (${methodLabel} -> ${target})`)
       lines.push(`Причина: ${result.healthReason}`)
+    } else {
+      lines.push(`Таймаут замера пинга (${methodLabel} -> ${target})`)
+      lines.push('Не удалось проверить пинг за отведённое время. Это НЕ значит, что локация не работает (часто бывает при включённом VPN или фильтрации тестового адреса).')
+      if (result.healthReason) {
+        lines.push(`Детали: ${result.healthReason}`)
+      }
     }
   }
 
@@ -254,6 +268,17 @@ export const PingTest: React.FC<PingTestProps> = ({
   const isUnknown = liveResult?.quickStatus === QuickStatus.QuickStatusUnknown
 
   const isTCPDegraded = Boolean(liveResult?.tcpFallbackOk && !isOK)
+  const rawReason = (liveResult?.healthReason || '').toLowerCase()
+  const isHardDead = Boolean(
+    isTimeout &&
+      !isTCPDegraded &&
+      (rawReason.includes('refused') ||
+        rawReason.includes('tls_handshake_fail') ||
+        rawReason.includes('config_invalid') ||
+        rawReason.includes('unsupported_transport') ||
+        rawReason.includes('xray_missing')),
+  )
+  const isMeasureTimeout = Boolean(isTimeout && !isTCPDegraded && !isHardDead)
   const isAvailOnly = Boolean(liveResult?.availabilityOnly)
   const isSlow = Boolean(isOK && !isAvailOnly && (liveResult?.slow || (liveResult && liveResult.latencyMs >= 1000)))
   const cfColo = liveResult?.cloudflareColo || ''
@@ -276,6 +301,27 @@ export const PingTest: React.FC<PingTestProps> = ({
       'Настроить реакцию на скачки и пороги (+мс / множитель) можно в Настройки -> Пинг и пробы.'
     : ''
 
+  const statusInfoHeading = isTCPDegraded
+    ? 'TCP доступен, но VPN-пинг не проверен'
+    : isMeasureTimeout
+      ? 'Таймаут замера пинга (не значит, что не работает)'
+      : isHardDead
+        ? 'Локация не отвечает'
+        : ''
+
+  const statusInfoBody = isTCPDegraded
+    ? 'Сервер отвечает по TCP/TLS (хост в сети), но тестовый HTTP-запрос через VPN-туннель не успел вернуться.\n\n' +
+      'Это НЕ означает, что локация не работает: обычно такое бывает при включённом VPN, временной нагрузке или фильтрации тестового адреса (Cloudflare) на узле.\n\n' +
+      'Попробуйте подключиться или перепроверить локацию.'
+    : isMeasureTimeout
+      ? 'Не удалось измерить пинг за отведённое время.\n\n' +
+        'Важно: таймаут замера НЕ гарантирует, что локация не работает! При включённом VPN, смене сети (Wi-Fi/LTE) или фильтрации провайдера проверочный запрос может не дойти.\n\n' +
+        'Попробуйте подключиться к локации напрямую или нажмите обновить.' +
+        (liveResult?.tunActive ? '\n\nСейчас активен VPN/TUN: замер пинга может тормозиться активным туннелем.' : '')
+      : isHardDead
+        ? `Сервер отклонил подключение или содержит ошибку конфигурации.\n\nПричина: ${liveResult?.healthReason || 'недоступна'}`
+        : ''
+
   // NEVER turn working green/yellow servers grey just because time passed; keep real latency health colors always clear.
   const latencyColor = isOK
     ? isAvailOnly
@@ -287,31 +333,37 @@ export const PingTest: React.FC<PingTestProps> = ({
           : 'text-[#F59E0B]'
     : isTCPDegraded
       ? 'text-[#F59E0B]'
-      : isTimeout
-        ? 'text-[#EF4444]'
-        : 'text-[#5A5A5A]'
+      : isMeasureTimeout
+        ? 'text-[#F59E0B]'
+        : isHardDead
+          ? 'text-[#EF4444]'
+          : 'text-[#5A5A5A]'
 
   const healthDotColor = !liveResult
     ? 'bg-[#262626]'
     : isTCPDegraded
       ? 'bg-[#F59E0B]'
-      : liveResult.health === Health.HealthGreen || (isOK && liveResult.latencyMs < 100)
-        ? 'bg-[#22C55E]'
-        : liveResult.health === Health.HealthYellow || (isOK && liveResult.latencyMs <= 300)
-          ? 'bg-[#F59E0B]'
-          : isTimeout || liveResult.health === Health.HealthRed
-            ? 'bg-[#EF4444]'
-            : 'bg-[#5A5A5A]'
+      : isMeasureTimeout
+        ? 'bg-[#F59E0B]'
+        : liveResult.health === Health.HealthGreen || (isOK && liveResult.latencyMs < 100)
+          ? 'bg-[#22C55E]'
+          : liveResult.health === Health.HealthYellow || (isOK && liveResult.latencyMs <= 300)
+            ? 'bg-[#F59E0B]'
+            : isHardDead || liveResult.health === Health.HealthRed
+              ? 'bg-[#EF4444]'
+              : 'bg-[#5A5A5A]'
 
   const tooltip = buildProbeTooltip(liveResult, methodLabel, isStale, isLoopback, isSuspicious, protoFallbackWarn, code)
 
   const healthTooltip = !liveResult
     ? 'Проверка не выполнялась'
     : isTCPDegraded
-      ? `TCP OK, URLTest timeout · ${code}`
-      : isTimeout
-        ? `Недоступна · ${code}`
-        : `${liveResult.health === Health.HealthGreen || liveResult.latencyMs < 100 ? 'Здорова' : liveResult.latencyMs <= 300 ? 'Средняя задержка' : 'Высокая задержка'} · ${formatLatencyText(liveResult)} · ${code}`
+      ? `TCP доступен · VPN-пинг н/д · ${code}`
+      : isMeasureTimeout
+        ? `Таймаут замера пинга (не значит, что не работает) · ${code}`
+        : isHardDead
+          ? `Локация не работает · ${code}`
+          : `${liveResult.health === Health.HealthGreen || liveResult.latencyMs < 100 ? 'Работает · низкая задержка' : liveResult.latencyMs <= 300 ? 'Работает · средняя задержка' : 'Работает · высокая задержка'} · ${formatLatencyText(liveResult)} · ${code}`
 
   return (
     <div className="inline-flex items-center gap-1.5 shrink-0">
@@ -329,7 +381,7 @@ export const PingTest: React.FC<PingTestProps> = ({
             {isOK ? (
               isAvailOnly ? (
                 <>
-                  <span>Доступна</span>{' '}
+                  <span>Работает</span>{' '}
                   <span className="text-[10px] font-normal text-[#8A8A8A]">(OK)</span>
                 </>
               ) : (
@@ -342,9 +394,14 @@ export const PingTest: React.FC<PingTestProps> = ({
                 </>
               )
             ) : isTCPDegraded ? (
-              <span>TCP OK · timeout</span>
-            ) : isTimeout ? (
-              <span>{isAvailOnly ? 'Недоступна' : 'timeout (3s)'}</span>
+              <>
+                <span>TCP ОК</span>{' '}
+                <span className="text-[10px] font-normal text-[#8A8A8A]">(пинг н/д)</span>
+              </>
+            ) : isMeasureTimeout ? (
+              <span>Таймаут замера</span>
+            ) : isHardDead ? (
+              <span>Не работает</span>
             ) : isUnknown ? (
               <span className="text-[#5A5A5A]">отменено</span>
             ) : (
@@ -381,6 +438,17 @@ export const PingTest: React.FC<PingTestProps> = ({
           <span aria-label={healthTooltip} className={`w-2 h-2 rounded-full shrink-0 ${healthDotColor}`} />
         </button>
       </Tooltip>
+
+      {(isTCPDegraded || isMeasureTimeout || isHardDead) && (
+        <span onClick={(e) => e.stopPropagation()}>
+          <InfoButton
+            tone={isHardDead ? 'warn' : 'default'}
+            heading={statusInfoHeading}
+            body={statusInfoBody}
+            side="left"
+          />
+        </span>
+      )}
 
       {(hasActiveSpike || hasSmoothedSpike) && (
         <span onClick={(e) => e.stopPropagation()}>

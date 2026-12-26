@@ -990,15 +990,22 @@ func (s *CoreService) PingAll() []Profile {
 			}
 		}
 		s.mu.RUnlock()
+		ownVPNActive := s.engine != nil && s.engine.Status().State == state.StateConnected
+		pingTimeout := DefaultURLTestTimeout
+		if ownVPNActive {
+			pingTimeout = ActiveVPNURLTestTimeout
+		}
 		RunRealProxyURLTestBatchWithOpts(context.Background(), realProfs, URLTestOptions{
-			Concurrency:      probe.DefaultQuickConcurrency,
-			Timeout:          DefaultURLTestTimeout,
+			Concurrency:      DefaultURLTestConcurrency,
+			Timeout:          pingTimeout,
 			Probes:           DefaultURLTestProbes,
+			Retries:          DefaultURLTestRetries,
 			ProviderEndpoint: s.resolveProviderPingEndpoint(),
 			CustomPingURL:    pSettings.CustomPingURL,
 			QuickMode:        pSettings.QuickPingMode,
 			PingOrder:        pSettings.PingOrder,
 			SpikeSettings:    pSettings,
+			OwnVPNActive:     ownVPNActive,
 			LockedIPs:        lockedIPs,
 			Seed:             s.settings.Seed,
 			Registry:         reg,

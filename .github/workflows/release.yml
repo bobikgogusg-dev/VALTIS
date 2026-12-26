@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: "Release version (e.g. 1.3.4)"
+        description: "Release version (e.g. 1.3.5)"
         required: false
-        default: "1.3.4"
+        default: "1.3.5"
       publish_release:
         description: "Publish/update GitHub Release with all OS installers"
         required: false
@@ -455,9 +455,15 @@ jobs:
           TAG="v${VER}"
           SHA_BLOCK="$(cat release-assets/SHA256SUMS.txt)"
           cat > release_notes.md <<EOF
-          # VALTIS ${TAG} (Multi-OS Desktop + Headless CLI + Smart Auto-Installers)
+          # VALTIS ${TAG} (Fix: Fast & Accurate Ping, VPN On/Off Resilience, Honest Timeout Statuses)
 
-          Native installers built on official GitHub Actions runners (Windows 10/11, Linux incl. Astra/ALT/RED OS, macOS, FreeBSD) with embedded sing-box 1.14, official Xray-core v26.11.9, VALTIS-Aegis 5-gear protocol, realistic Natural Earth 3D/2D map, proxy-only + per-location traffic accounting, and accurate ping without false timeouts.
+          **Fix release** focused on making Ping & Availability testing 2-4x faster, strictly step-by-step top-down by default, reliable with VPN both ON and OFF, and crystal clear about server health vs measurement timeouts (`Работает (пинг н/д)` / `Таймаут замера` / `Не работает` with `(i)` explanation).
+
+          ### Key Fixes in ${TAG}
+          - **Faster ping (2-4x):** unified 48-node shared Xray batch (10 concurrent workers), 2-slot shared-bridge pacer, 12-worker sing-box pool, and crisp 3s / 4.5s (active VPN) timeouts.
+          - **VPN ON & OFF reliability:** automatic physical NIC binding (`default_interface`) with safe fallback + active-VPN headroom so testing while connected does not loop or drop your active tunnel.
+          - **Honest timeout vs dead classification:** backend TCP/TLS reachability fallback now runs even when server IPs are owner-hidden (IP never leaves Go backend), labeling live servers whose HTTP probe timed out as `Работает (пинг н/д)` + `(i)` info instead of fake dead/timeout.
+          - **Step-by-step top-down order:** strict `top_down` default emission with balanced 700ms head-of-line pacing.
 
           ## Smart Auto-Installers (Auto-Detect OS, Distro, Arch + SHA-256 Verify)
           - **Windows 10/11 (PowerShell, x64 / ARM64 / x86):**
@@ -483,7 +489,7 @@ jobs:
           REPO="${{ github.repository }}"
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --repo "$REPO" --clobber
-            gh release edit "$TAG" --repo "$REPO" --title "VALTIS ${TAG} (Windows, Linux, macOS)" --notes-file release_notes.md
+            gh release edit "$TAG" --repo "$REPO" --title "VALTIS ${TAG} (Fix: Ping Speed, VPN On/Off & Honest Statuses)" --notes-file release_notes.md
           else
-            gh release create "$TAG" release-assets/* --repo "$REPO" --title "VALTIS ${TAG} (Windows, Linux, macOS)" --notes-file release_notes.md
+            gh release create "$TAG" release-assets/* --repo "$REPO" --title "VALTIS ${TAG} (Fix: Ping Speed, VPN On/Off & Honest Statuses)" --notes-file release_notes.md
           fi

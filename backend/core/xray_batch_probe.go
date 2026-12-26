@@ -24,8 +24,8 @@ import (
 
 const (
 	DefaultCloudflareTraceURL = "https://www.cloudflare.com/cdn-cgi/trace"
-	AvailabilityFastTimeout   = 1800 * time.Millisecond
-	xrayBatchChunkSize        = 16
+	AvailabilityFastTimeout   = 2000 * time.Millisecond
+	xrayBatchChunkSize        = 48
 )
 
 type httpDialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -88,9 +88,15 @@ func buildModeEndpoints(mode probe.QuickPingMode, customURL, providerEP string) 
 		return out
 	case probe.QuickModeAvailability:
 		if cleanProv != "" {
-			return []probeEndpoint{{label: "provider", url: cleanProv}}
+			return []probeEndpoint{
+				{label: "provider", url: cleanProv},
+				{label: "cloudflare", url: DefaultURLTestPrimary},
+			}
 		}
-		return []probeEndpoint{{label: "cloudflare", url: DefaultURLTestPrimary}}
+		return []probeEndpoint{
+			{label: "cloudflare", url: DefaultURLTestPrimary},
+			{label: "gstatic", url: DefaultURLTestFallback},
+		}
 	default: // QuickModeCloudflare204
 		return buildEndpointChain(cleanProv)
 	}
@@ -252,6 +258,13 @@ func runSingleHTTPProbe(ctx context.Context, dialFn httpDialFunc, targetURL stri
 	return ms, colo, nil
 }
 
+func deadlineOr(ctx context.Context, fallback time.Time) time.Time {
+	if d, ok := ctx.Deadline(); ok {
+		return d
+	}
+	return fallback
+}
+
 // runHTTPProbeOverDialer runs mode-specific HTTP verification over any proxy dialer (sing-box outbound OR Xray SOCKS5).
 func runHTTPProbeOverDialer(
 	ctx context.Context,
@@ -261,15 +274,48 @@ func runHTTPProbeOverDialer(
 	timeout time.Duration,
 ) (httpProbeOutcome, error) {
 	if mode == probe.QuickModeAvailability {
-		if timeout <= 0 || timeout > AvailabilityFastTimeout {
+		if timeout <= 0 {
 			timeout = AvailabilityFastTimeout
 		}
+		// Share ONE bounded per-profile deadline across fallback endpoints so availability checks stay fast.
+		availCtx, availCancel := context.WithTimeout(ctx, timeout)
+		defer availCancel()
 		eps := buildModeEndpoints(mode, customURL, providerEP)
-		ms, _, err := runSingleHTTPProbe(ctx, dialFn, eps[0].url, timeout, endpointStatusExpectation(mode, eps[0]))
-		if err != nil {
-			return httpProbeOutcome{}, err
+		var lastErr error
+		for i, ep := range eps {
+			if availCtx.Err() != nil {
+				break
+			}
+			rem := time.Until(deadlineOr(availCtx, time.Now().Add(timeout)))
+			if rem < 250*time.Millisecond {
+				break
+			}
+			// Give first endpoint up to 65% of the shared budget so endpoint #2 still gets a fair shot if #1 stalls.
+			stepTimeout := rem
+			if i == 0 && len(eps) > 1 {
+				stepTimeout = (rem * 65) / 100
+				if stepTimeout < 600*time.Millisecond {
+					stepTimeout = rem
+				}
+			}
+			ms, _, err := runSingleHTTPProbe(availCtx, dialFn, ep.url, stepTimeout, endpointStatusExpectation(mode, ep))
+			if err == nil {
+				return httpProbeOutcome{LatencyMs: ms, EndpointLabel: ep.label}, nil
+			}
+			lastErr = err
+			code := classifyURLTestError(err)
+			if isHardProtocolError(code) {
+				break
+			}
 		}
-		return httpProbeOutcome{LatencyMs: ms, EndpointLabel: eps[0].label}, nil
+		if lastErr == nil {
+			if availCtx.Err() != nil {
+				lastErr = availCtx.Err()
+			} else {
+				lastErr = context.DeadlineExceeded
+			}
+		}
+		return httpProbeOutcome{}, lastErr
 	}
 
 	if mode == probe.QuickModeDualReal {
@@ -524,8 +570,8 @@ func runXrayGroupsShared(
 		}
 
 		conc := opts.Concurrency
-		if conc <= 0 || conc > 6 {
-			conc = 6
+		if conc <= 0 || conc > 10 {
+			conc = 10
 		}
 		jobs := make(chan int, len(chunk))
 		for i := range chunk {
@@ -609,14 +655,16 @@ func runXrayGroupsShared(
 						emit(g, makeURLTestCancelledResult(g.rep, label))
 						continue
 					}
-					res := makeURLTestErrorResult(g.rep, label, classifyURLTestError(err))
-					res.TUNActive = tunActive
+					errCode := classifyURLTestError(err)
+					res := makeURLTestErrorResult(g.rep, label, errCode)
+					res.TUNActive = tunActive || opts.OwnVPNActive
 					res.QuickMode = string(mode)
 					res.EndpointKey = epKey
 					res.AvailabilityOnly = mode == probe.QuickModeAvailability
-					if mode != probe.QuickModeAvailability && !opts.LockedIPs[g.rep.ID] && g.rep.Address != "" && g.rep.Port > 0 {
-						if c, derr := net.DialTimeout("tcp", net.JoinHostPort(g.rep.Address, fmt.Sprintf("%d", g.rep.Port)), 1200*time.Millisecond); derr == nil {
-							_ = c.Close()
+					// On ambiguous timeouts only (never masking hard protocol/config errors and respecting LockedIPs),
+					// verify physical-NIC TCP/TLS reachability so reachable servers show as "TCP OK · ping n/a".
+					if !opts.LockedIPs[g.rep.ID] && errCode == "timeout" && ctx.Err() == nil && probe.ClassifyHost(g.rep.Address) == probe.HostKindWAN {
+						if tcpOK, _ := probe.CheckDirectTCPReachable(ctx, g.rep.Address, g.rep.Port, extractProfileSNI(g.rep), 1200*time.Millisecond); tcpOK {
 							res.TCPFallbackOK = true
 							res.Status = probe.QuickStatusDegraded
 						}
