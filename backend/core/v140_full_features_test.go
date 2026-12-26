@@ -211,8 +211,8 @@ func TestV140TwoSubscriptionIsolationOwnerLocksAndNoReset(t *testing.T) {
 	if rp1 != "ru_direct" || rp2 != "global" {
 		t.Fatalf("expected routing overrides sub1=ru_direct sub2=global, got rp1=%q rp2=%q", rp1, rp2)
 	}
-	if dns1 := svc.effectiveDNSForProfile(p1); dns1.Mode != dnsconfig.ModeFakeDNS {
-		t.Fatalf("expected sub1 effective DNS fakedns, got %+v", dns1)
+	if dns1, derr := svc.effectiveDNSForProfile(p1); derr != nil || dns1.Mode != dnsconfig.ModeFakeDNS {
+		t.Fatalf("expected sub1 effective DNS fakedns, got %+v err=%v", dns1, derr)
 	}
 
 	// 6. Verify refreshing Key #1 AND reloading from DPAPI disk preserves ALL Key #1 custom settings!

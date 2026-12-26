@@ -237,6 +237,16 @@ func (e *Engine) SetProfileMode(profileID string, mode TunnelMode) (TunnelStatus
 		e.mu.Unlock()
 		return e.Status(), err
 	}
+	if e.policy.Locked && parsed != e.cfg.Mode {
+		ce := &ConflictError{
+			Kind:          "provider",
+			Message:       fmt.Sprintf("Режим туннеля зафиксирован политикой провайдера (%s).", strings.ToUpper(string(e.cfg.Mode))),
+			SuggestedMode: e.cfg.Mode,
+		}
+		e.lastConflict = ce
+		e.mu.Unlock()
+		return e.Status(), ce
+	}
 	if !e.policy.IsAllowed(parsed) {
 		ce := &ConflictError{
 			Kind:    "provider",
@@ -298,6 +308,16 @@ func (e *Engine) PrepareWithModeOverride(profileID string, overrideMode TunnelMo
 	if err := eff.NormalizeAndValidate(); err != nil {
 		return eff, nil, err
 	}
+	// xhigh #8 fix: when provider policy locks the tunnel mode, reject ANY resolved override differing from e.cfg.Mode!
+	if e.policy.Locked && eff.Mode != e.cfg.Mode {
+		ce := &ConflictError{
+			Kind:          "provider",
+			Message:       fmt.Sprintf("Режим %s конфликтует с зафиксированным режимом провайдера (%s).", strings.ToUpper(string(eff.Mode)), strings.ToUpper(string(e.cfg.Mode))),
+			SuggestedMode: e.cfg.Mode,
+		}
+		e.lastConflict = ce
+		return eff, nil, ce
+	}
 	if !e.policy.IsAllowed(eff.Mode) {
 		sug := e.policy.DefaultMode
 		if sug == "" && len(e.policy.AllowedModes) > 0 {
@@ -358,16 +378,29 @@ func (e *Engine) ApplyPostStart(eff TunnelConfig, killSwitchRequested bool) erro
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
+	// xhigh R6 #6 fix: revalidate provider policy under e.mu before activating so mid-connect policy locks cannot be bypassed!
+	if (e.policy.Locked && eff.Mode != e.cfg.Mode) || !e.policy.IsAllowed(eff.Mode) {
+		return &ConflictError{
+			Kind:          "provider",
+			Message:       fmt.Sprintf("Режим %s запрещен актуальной политикой провайдера.", strings.ToUpper(string(eff.Mode))),
+			SuggestedMode: e.cfg.Mode,
+		}
+	}
+
 	// Ensure stale System Proxy is cleared if switching to a mode that doesn't use it.
 	e.stopProxyGuardLocked()
 	if !eff.UsesSystemProxy() {
+		e.guardTargetAddr = ""
 		_ = e.sysProxy.Restore()
 		_, _ = e.sysProxy.ClearStaleLocalhostProxy()
 	} else {
 		addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(eff.HTTPPort))
 		if err := e.sysProxy.Apply(addr); err != nil {
+			e.guardTargetAddr = ""
 			return err
 		}
+		// xhigh R6 #7 fix: persist authoritative active proxy target independently of guard worker so OFF->ON toggle works mid-session!
+		e.guardTargetAddr = addr
 		if e.proxyGuard {
 			e.startProxyGuardLocked(addr)
 		}
@@ -398,7 +431,7 @@ func (e *Engine) startProxyGuardLocked(addr string) {
 	e.guardTargetAddr = addr
 	stopCh := make(chan struct{})
 	e.guardStop = stopCh
-	go func(target string, stop <-chan struct{}) {
+	go func(target string, stop chan struct{}) {
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
 		for {
@@ -406,18 +439,17 @@ func (e *Engine) startProxyGuardLocked(addr string) {
 			case <-stop:
 				return
 			case <-ticker.C:
+				// xhigh #9 fix: hold e.mu across exact guard-instance validation and repair so Stop() teardown NEVER races with stale Apply!
 				e.mu.Lock()
-				stillActive := e.active && e.proxyGuard && e.guardTargetAddr == target
-				sp := e.sysProxy
-				e.mu.Unlock()
+				stillActive := e.guardStop == stop && e.active && e.proxyGuard && e.guardTargetAddr == target
 				if !stillActive {
+					e.mu.Unlock()
 					return
 				}
-				if sp != nil {
-					if !sp.VerifyLive(target) {
-						_ = sp.Apply(target)
-					}
+				if e.sysProxy != nil && !e.sysProxy.VerifyLive(target) {
+					_ = e.sysProxy.Apply(target)
 				}
+				e.mu.Unlock()
 			}
 		}
 	}(addr, stopCh)
@@ -428,7 +460,6 @@ func (e *Engine) stopProxyGuardLocked() {
 		close(e.guardStop)
 		e.guardStop = nil
 	}
-	e.guardTargetAddr = ""
 }
 
 // Stop tears down OS-side proxy state (guaranteed WinINET restore!) and resets active tracking.
@@ -436,6 +467,7 @@ func (e *Engine) Stop() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.stopProxyGuardLocked()
+	e.guardTargetAddr = ""
 	err := e.sysProxy.Restore()
 	e.active = false
 	e.activePorts = map[string]int{}

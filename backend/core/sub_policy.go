@@ -440,7 +440,7 @@ func resolveEffectiveSubPolicy(global EffectiveSubscriptionPolicy, sub Subscript
 		up = *sub.Policy
 	}
 
-	// 1. Ping: Owner Lock > User Override > Owner Default > Global
+	// 1. Ping: Owner Lock > User Override > Owner Default > Global (per-field inheritance when unlocked — xhigh #10 fix!)
 	// Under LockPing, NEVER inherit the user's global CustomPingURL — use strictly validated owner metadata!
 	if op.LockPing {
 		if op.PingMode != "" {
@@ -449,20 +449,15 @@ func resolveEffectiveSubPolicy(global EffectiveSubscriptionPolicy, sub Subscript
 			eff.PingMode = string(probe.QuickModeSmartUniversal)
 		}
 		eff.CustomPingURL = op.PingEndpoint
-	} else if up.PingUserTouched {
+	} else {
 		if up.PingMode != "" {
 			eff.PingMode = up.PingMode
+		} else if op.PingMode != "" {
+			eff.PingMode = op.PingMode
 		}
 		if up.CustomPingURL != "" {
 			eff.CustomPingURL = up.CustomPingURL
-		} else if op.PingEndpoint != "" && up.PingMode == "" {
-			eff.CustomPingURL = op.PingEndpoint
-		}
-	} else {
-		if op.PingMode != "" {
-			eff.PingMode = op.PingMode
-		}
-		if op.PingEndpoint != "" {
+		} else if op.PingEndpoint != "" {
 			eff.CustomPingURL = op.PingEndpoint
 		}
 	}
@@ -484,25 +479,22 @@ func resolveEffectiveSubPolicy(global EffectiveSubscriptionPolicy, sub Subscript
 		eff.RoutingProfile = ownerRP
 	}
 
-	// 3. DNS: Owner Lock > User Override > Owner Default > Global
+	// 3. DNS: Owner Lock > User Override > Owner Default > Global (per-field inheritance when unlocked — xhigh #10 fix!)
 	// Under LockDNS, NEVER inherit user's global CustomDNS — strictly use validated owner metadata!
 	if op.LockDNS {
 		if op.DNSMode != "" {
 			eff.DNSMode = op.DNSMode
 		}
 		eff.CustomDNS = op.CustomDNS
-	} else if up.DNSUserTouched {
+	} else {
 		if up.DNSMode != "" {
 			eff.DNSMode = up.DNSMode
+		} else if op.DNSMode != "" {
+			eff.DNSMode = op.DNSMode
 		}
 		if up.CustomDNS != "" {
 			eff.CustomDNS = up.CustomDNS
-		}
-	} else {
-		if op.DNSMode != "" {
-			eff.DNSMode = op.DNSMode
-		}
-		if op.CustomDNS != "" {
+		} else if op.CustomDNS != "" {
 			eff.CustomDNS = op.CustomDNS
 		}
 	}
@@ -627,6 +619,10 @@ func (s *CoreService) GetSubscriptionPolicyView(selectedSubID string) Subscripti
 		op := SubscriptionOwnerPolicy{}
 		if sub.OwnerPolicy != nil {
 			op = *sub.OwnerPolicy
+		}
+		// xhigh #11 fix: normalize legacy sub.RoutingProfile into OwnerPolicy so UI always renders the real inherited default!
+		if op.RoutingProfile == "" && strings.TrimSpace(sub.RoutingProfile) != "" {
+			op.RoutingProfile = strings.TrimSpace(sub.RoutingProfile)
 		}
 		entries = append(entries, SubscriptionPolicyEntry{
 			SubID:            sub.ID,
@@ -984,34 +980,45 @@ func (s *CoreService) collectSubPingOverridesLocked() (map[string]probe.QuickPin
 	return modes, endpoints, locked
 }
 
-func (s *CoreService) effectiveDNSForProfile(chosen Profile) dnsconfig.Config {
+func (s *CoreService) effectiveDNSForProfile(chosen Profile) (dnsconfig.Config, error) {
 	s.ensureDNSManager()
 	base := s.dnsMgr.Config()
 	if chosen.SubID == "" {
-		return base
+		return base, nil
 	}
-	// HIGH #7 fix: resolve effective policy strictly WHILE holding s.mu.RLock() (zero unlocked pointer read).
+	// Resolve effective policy strictly WHILE holding s.mu.RLock() (zero unlocked pointer read).
 	s.mu.RLock()
 	global := s.globalEffectivePolicyLocked()
 	var eff *EffectiveSubscriptionPolicy
+	var dnsLocked bool
 	for i := range s.subscriptions {
 		if s.subscriptions[i].ID == chosen.SubID {
 			e := resolveEffectiveSubPolicy(global, s.subscriptions[i])
 			eff = &e
+			dnsLocked = s.subscriptions[i].OwnerPolicy != nil && s.subscriptions[i].OwnerPolicy.LockDNS
 			break
 		}
 	}
 	s.mu.RUnlock()
 	if eff == nil {
-		return base
+		return base, nil
 	}
 	if eff.DNSMode != "" {
 		base.Mode = dnsconfig.Mode(eff.DNSMode)
 	}
-	if eff.CustomDNS != "" {
+	// xhigh #1 fix: unconditionally assign base.CustomURL when DNS is locked or mode=custom, and validate resolved custom DNS via dnsconfig.Manager!
+	if dnsLocked || base.Mode == dnsconfig.ModeCustom || eff.CustomDNS != "" {
 		base.CustomURL = eff.CustomDNS
 	}
-	return base
+	if base.Mode == dnsconfig.ModeCustom {
+		if strings.TrimSpace(base.CustomURL) == "" {
+			return base, errors.New("режим DNS custom подписки не содержит валидного DNS-адреса")
+		}
+		if _, verr := dnsconfig.NewManager(dnsconfig.DefaultConfig()).Update(base); verr != nil {
+			return base, fmt.Errorf("некорректный DNS-адрес подписки: %w", verr)
+		}
+	}
+	return base, nil
 }
 
 func (s *CoreService) effectiveTunnelModeForProfileLocked(chosen Profile) (tunnel.TunnelMode, bool) {

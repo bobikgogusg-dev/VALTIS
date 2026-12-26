@@ -481,7 +481,7 @@ export function GetCustomProtocols(): $CancellablePromise<registry$0.CustomProto
 }
 
 /**
- * GetCustomSoundDataURL loads a previously uploaded custom sound for an event as a data:audio/...;base64 URL.
+ * GetCustomSoundDataURL loads a previously uploaded custom sound for an event as a bounded data:audio/...;base64 URL.
  */
 export function GetCustomSoundDataURL(event: string): $CancellablePromise<string> {
     return $Call.ByID(391930348, event);
@@ -630,7 +630,7 @@ export function GetMetrics(): $CancellablePromise<$models.Metrics> {
 }
 
 /**
- * GetNotificationSettings returns current notification & sound preferences.
+ * GetNotificationSettings returns a deep-copied snapshot of current notification & sound preferences.
  */
 export function GetNotificationSettings(): $CancellablePromise<$models.NotificationSettings> {
     return $Call.ByID(2815737485).then(($result: any) => {
@@ -1894,7 +1894,7 @@ export function UpdateTunnelConfig(cfg: tunnel$0.TunnelConfig): $CancellableProm
 
 /**
  * UploadCustomSound validates and stores a user-uploaded audio file (.wav/.mp3/.ogg, <= 2 MB)
- * for a specific notification event inside <storageDir>/sounds/ with strict magic-byte and path-traversal checks.
+ * for a specific notification event inside <storageDir>/sounds/ with strict size, magic-byte, and path-traversal checks.
  */
 export function UploadCustomSound(event: string, filename: string, base64Data: string): $CancellablePromise<$models.NotificationSettings> {
     return $Call.ByID(820689750, event, filename, base64Data).then(($result: any) => {

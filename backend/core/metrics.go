@@ -604,7 +604,15 @@ func (s *CoreService) startProfileLocked(uriOrID string, silent bool) (Metrics, 
 		}
 	}
 
-	dnsCopy := s.effectiveDNSForProfile(*chosen)
+	dnsCopy, dnsErr := s.effectiveDNSForProfile(*chosen)
+	if dnsErr != nil {
+		if useTunnelEngine {
+			_ = tEng.Stop()
+		}
+		s.engine.AppendLog("ERR", "[DNS POLICY FAIL-CLOSED] "+dnsErr.Error())
+		s.NotifyUser("error", "Политика DNS подписки", dnsErr.Error())
+		return s.GetMetrics(), dnsErr
+	}
 	effRoutingEng, effRoutingProf, chainOb, chainName, chainErr := s.resolveProfileRoutingAndChain(*chosen)
 	if chainErr != nil {
 		if useTunnelEngine {

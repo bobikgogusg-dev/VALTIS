@@ -380,7 +380,11 @@ export const SubscriptionScopeBar: React.FC<SubscriptionScopeBarProps> = ({
                       }
                       className="w-full px-2.5 py-1.5 rounded-lg bg-[#0B0E13] border border-white/10 text-xs text-[#F8FAFC]"
                     >
-                      <option value="">Наследовать общий ({view.global.pingMode})</option>
+                      <option value="">
+                        {selectedEntry.ownerPolicy?.pingMode
+                          ? `По умолчанию владельца (${selectedEntry.ownerPolicy.pingMode})`
+                          : `Наследовать общий (${view.global.pingMode})`}
+                      </option>
                       {pingModes.map((m) => (
                         <option key={m.id} value={m.id}>
                           {m.topRank > 0 ? `Топ #${m.topRank} · ` : ''}
@@ -426,11 +430,16 @@ export const SubscriptionScopeBar: React.FC<SubscriptionScopeBarProps> = ({
               {activeTab === 'routing' && (
                 <div className="flex flex-wrap items-center gap-2">
                   {[
-                    { id: '', label: `Наследовать (${view.global.routingProfile})` },
+                    {
+                      id: '',
+                      label: selectedEntry.ownerPolicy?.routingProfile
+                        ? `По умолчанию владельца (${selectedEntry.ownerPolicy.routingProfile})`
+                        : `Наследовать общий (${view.global.routingProfile})`,
+                    },
                     { id: 'global', label: 'Global (весь трафик в VPN)' },
                     { id: 'ru_direct', label: 'RU Direct (РФ банки напрямую)' },
                     { id: 'smart', label: 'Smart (умный обход)' },
-                    { id: 'direct', label: 'Direct (всё напрямую)' },
+                    { id: 'direct', label: 'Direct (всё напрямую, без VPN)' },
                   ].map((opt) => {
                     const active = (selectedEntry.userPolicy?.routingProfile || '') === opt.id
                     return (
@@ -473,7 +482,11 @@ export const SubscriptionScopeBar: React.FC<SubscriptionScopeBarProps> = ({
                       }
                       className="w-full px-2.5 py-1.5 rounded-lg bg-[#0B0E13] border border-white/10 text-xs text-[#F8FAFC]"
                     >
-                      <option value="">Наследовать общий ({view.global.dnsMode})</option>
+                      <option value="">
+                        {selectedEntry.ownerPolicy?.dnsMode
+                          ? `По умолчанию владельца (${selectedEntry.ownerPolicy.dnsMode})`
+                          : `Наследовать общий (${view.global.dnsMode})`}
+                      </option>
                       <option value="doh">DoH (шифрованный HTTPS DNS)</option>
                       <option value="fakedns">FakeDNS (быстрый TUN-резолв)</option>
                       <option value="default">Системный / Default</option>
@@ -517,7 +530,12 @@ export const SubscriptionScopeBar: React.FC<SubscriptionScopeBarProps> = ({
               {activeTab === 'tunnel' && (
                 <div className="flex flex-wrap items-center gap-2">
                   {[
-                    { id: '', label: `Наследовать (${view.global.tunnelMode})` },
+                    {
+                      id: '',
+                      label: selectedEntry.ownerPolicy?.tunnelMode
+                        ? `По умолчанию владельца (${selectedEntry.ownerPolicy.tunnelMode})`
+                        : `Наследовать общий (${view.global.tunnelMode})`,
+                    },
                     { id: 'tun', label: 'TUN (весь ПК)' },
                     { id: 'system_proxy', label: 'System Proxy (браузеры)' },
                     { id: 'mixed', label: 'Mixed (HTTP + SOCKS5)' },
