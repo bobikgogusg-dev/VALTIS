@@ -8,6 +8,7 @@ import (
 	"math/rand"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -47,29 +48,48 @@ type AegisAutopilotStatus struct {
 // AegisAutopilotProbeFunc probes the live active tunnel and emits a TelemetrySample for Wave Detector.
 type AegisAutopilotProbeFunc func(ctx context.Context, cfg aegis.Config, proxyPort int) aegis.TelemetrySample
 
+// aegisProxyTransport describes an authoritative loopback proxy inbound for fail-closed probing.
+// Direct OS dialing is intentionally forbidden so teardown races can never leak probe traffic over the ISP NIC.
+type aegisProxyTransport struct {
+	Scheme   string // "socks5" or "http"
+	Port     int
+	Username string
+	Password string
+}
+
+func (t aegisProxyTransport) Valid() bool {
+	return (t.Scheme == "socks5" || t.Scheme == "http") && t.Port > 0 && t.Port <= 65535
+}
+
 type aegisAutopilotState struct {
-	mu           sync.Mutex
-	gen          uint64
-	endpointRev  uint64
-	gearbox      *aegis.Gearbox
-	enabled      bool
-	running      bool
-	cancel       context.CancelFunc
-	done         chan struct{}
-	profileID    string
-	proxyPort    int
-	cfg          aegis.Config
-	lastWave     aegis.WaveType
-	lastProbeAt  time.Time
-	lastRTTMs    int
-	autoShifts   int
-	events       []AegisAutopilotEvent
-	probeFn      AegisAutopilotProbeFunc
-	minInterval  time.Duration
-	maxInterval  time.Duration
-	maxDwellCap  time.Duration
-	probeURL     string
-	networkType  string
+	mu             sync.Mutex
+	gen            uint64
+	endpointRev    uint64
+	gearbox        *aegis.Gearbox
+	enabled        bool
+	running        bool
+	reloadInFlight bool
+	shiftInFlight  bool
+	pendingRestart bool
+	cancel         context.CancelFunc
+	done           chan struct{}
+	sessionCtx     context.Context
+	sessionCancel  context.CancelFunc
+	profileID      string
+	profileURI     string
+	proxy          aegisProxyTransport
+	cfg            aegis.Config
+	lastWave       aegis.WaveType
+	lastProbeAt    time.Time
+	lastRTTMs      int
+	autoShifts     int
+	events         []AegisAutopilotEvent
+	probeFn        AegisAutopilotProbeFunc
+	minInterval    time.Duration
+	maxInterval    time.Duration
+	maxDwellCap    time.Duration
+	probeURL       string
+	networkType    string
 }
 
 func (s *CoreService) ensureAegisAutopilot() *aegisAutopilotState {
@@ -146,15 +166,47 @@ func (s *CoreService) GetAegisAutopilotStatus() AegisAutopilotStatus {
 // SetAegisAutopilotEnabled enables or disables the background live Wave Detector autopilot.
 func (s *CoreService) SetAegisAutopilotEnabled(enabled bool) AegisAutopilotStatus {
 	ap := s.ensureAegisAutopilot()
-	ap.mu.Lock()
-	ap.enabled = enabled
-	ap.mu.Unlock()
 	if !enabled {
-		s.stopAegisAutopilot()
-	} else if s.engine != nil && s.engine.Status().State == state.StateConnected {
-		s.mu.RLock()
+		// M2 fix: atomically update enabled=false and detach ONLY the worker owned by this disable call
+		// so a concurrent SetAegisAutopilotEnabled(true) cannot have its newly started worker killed!
+		s.mu.Lock()
+		ap.mu.Lock()
+		ap.enabled = false
+		ap.pendingRestart = false
+		ap.gen++
+		ap.endpointRev++
+		cancel := ap.cancel
+		done := ap.done
+		ap.cancel = nil
+		ap.done = nil
+		ap.running = false
+		ap.mu.Unlock()
+		s.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+		if done != nil {
+			select {
+			case <-done:
+			case <-time.After(1500 * time.Millisecond):
+			}
+		}
+		return s.GetAegisAutopilotStatus()
+	}
+
+	s.mu.RLock()
+	ap.mu.Lock()
+	ap.enabled = true
+	reloadBusy := ap.reloadInFlight
+	if reloadBusy {
+		// M2 fix: remember restart intent so worker is started automatically once the in-flight reload settles!
+		ap.pendingRestart = true
+	}
+	ap.mu.Unlock()
+	var prof *Profile
+	var tr aegisProxyTransport
+	if !reloadBusy && s.engine != nil && s.engine.Status().State == state.StateConnected {
 		activeID := s.activeProfileID
-		var prof *Profile
 		for i := range s.profiles {
 			if s.profiles[i].ID == activeID {
 				cp := s.profiles[i]
@@ -162,18 +214,19 @@ func (s *CoreService) SetAegisAutopilotEnabled(enabled bool) AegisAutopilotStatu
 				break
 			}
 		}
-		port := s.resolveActiveLocalProxyPortLocked()
-		s.mu.RUnlock()
-		if prof != nil && isAegisProfile(*prof) {
-			s.startAegisAutopilot(*prof, port)
-		}
+		tr = s.resolveActiveLocalProxyTransportLocked()
+	}
+	s.mu.RUnlock()
+
+	if prof != nil && isAegisProfile(*prof) {
+		s.startAegisAutopilot(*prof, tr)
 	}
 	return s.GetAegisAutopilotStatus()
 }
 
 // TriggerAegisAutopilotProbeNow runs one immediate live wave probe against the active tunnel
 // and executes automatic gear shift if a TSPU/GFW wave is detected.
-// xhigh #2 fix: ALWAYS validates the authoritative active Aegis profile and resolves its live proxy transport!
+// Fail-closed: binds manual probe context to the tunnel session lifecycle and forbids unrestricted OS dialing.
 func (s *CoreService) TriggerAegisAutopilotProbeNow() (aegis.ShiftDecision, error) {
 	if s.engine == nil || s.engine.Status().State != state.StateConnected {
 		return aegis.ShiftDecision{}, errors.New("aegis autopilot: туннель не подключен")
@@ -184,7 +237,7 @@ func (s *CoreService) TriggerAegisAutopilotProbeNow() (aegis.ShiftDecision, erro
 	s.mu.Lock()
 	s.ensureAegisLocked()
 	activeID := s.activeProfileID
-	port := s.resolveActiveLocalProxyPortLocked()
+	tr := s.resolveActiveLocalProxyTransportLocked()
 	var activeProf *Profile
 	for i := range s.profiles {
 		if s.profiles[i].ID == activeID {
@@ -202,13 +255,19 @@ func (s *CoreService) TriggerAegisAutopilotProbeNow() (aegis.ShiftDecision, erro
 		s.mu.Unlock()
 		return aegis.ShiftDecision{}, errors.New("aegis autopilot: не удалось разобрать конфигурацию активной VALTIS-Aegis локации")
 	}
-	if port == 0 {
-		s.mu.Unlock()
-		return aegis.ShiftDecision{}, errors.New("aegis autopilot: активный транспорт SOCKS5/TUN недоступен для пробы (прямой выход запрещен)")
-	}
 	ap.mu.Lock()
-	if ap.gearbox == nil || ap.gearbox != s.aegisGearbox || ap.profileID != activeProf.ID {
-		// xhigh R6 #2 fix: construct a fresh verified gearbox bound strictly to activeProf (fail-closed on error!)
+	if ap.reloadInFlight || ap.shiftInFlight {
+		ap.mu.Unlock()
+		s.mu.Unlock()
+		return aegis.ShiftDecision{}, errors.New("aegis autopilot: выполняется переключение передачи, повторите через секунду")
+	}
+	if ap.probeFn == nil && !tr.Valid() {
+		ap.mu.Unlock()
+		s.mu.Unlock()
+		return aegis.ShiftDecision{}, errors.New("aegis autopilot: локальный прокси SOCKS5/HTTP недоступен (прямой выход через ОС запрещен)")
+	}
+	if ap.gearbox == nil || ap.gearbox != s.aegisGearbox || ap.profileID != activeProf.ID || ap.profileURI != activeProf.RawURI {
+		// Construct a fresh verified gearbox bound strictly to activeProf (fail-closed on error!)
 		freshGB, gerr := aegis.NewGearbox(cfg)
 		if gerr != nil {
 			ap.mu.Unlock()
@@ -216,19 +275,25 @@ func (s *CoreService) TriggerAegisAutopilotProbeNow() (aegis.ShiftDecision, erro
 			return aegis.ShiftDecision{}, fmt.Errorf("aegis autopilot: ошибка инициализации gearbox: %w", gerr)
 		}
 		freshGB.Start(true)
+		s.aegisCfg = cfg
 		s.aegisGearbox = freshGB
 		ap.gearbox = freshGB
 		ap.profileID = activeProf.ID
-		ap.proxyPort = port
+		ap.profileURI = activeProf.RawURI
+		ap.proxy = tr
 		ap.cfg = cfg
 	}
+	if ap.sessionCtx == nil || ap.sessionCtx.Err() != nil {
+		ap.sessionCtx, ap.sessionCancel = context.WithCancel(context.Background())
+	}
+	probeCtx := ap.sessionCtx
 	curGen := ap.gen
 	curRev := ap.endpointRev
 	curGB := ap.gearbox
 	ap.mu.Unlock()
 	s.mu.Unlock()
 
-	dec := s.runAegisAutopilotCycle(context.Background(), activeProf.ID, cfg, port, curGen, curRev, curGB)
+	dec := s.runAegisAutopilotCycle(probeCtx, activeProf.ID, activeProf.RawURI, cfg, tr, curGen, curRev, curGB)
 	return dec, nil
 }
 
@@ -236,53 +301,119 @@ func isAegisProfile(p Profile) bool {
 	return strings.EqualFold(p.Protocol, aegis.TypeName) || strings.EqualFold(p.Protocol, aegis.TypeAlias)
 }
 
-// resolveActiveLocalProxyPortLocked returns ONLY a confirmed active loopback SOCKS5 port (>0),
-// or -1 ONLY when tunnelEng confirms pure TUN is actively running (NEVER returns -1 when tunnelEng == nil!).
-func (s *CoreService) resolveActiveLocalProxyPortLocked() int {
+// resolveActiveLocalProxyTransportLocked returns ONLY a confirmed active loopback SOCKS5 or HTTP proxy
+// (with configured tunnel credentials if any). Pure TUN without a loopback proxy returns an invalid
+// transport so live probing fails closed and can NEVER escape over the ordinary OS route during teardown.
+func (s *CoreService) resolveActiveLocalProxyTransportLocked() aegisProxyTransport {
 	if s.tunnelEng != nil {
 		st := s.tunnelEng.Status()
 		if !st.Active {
-			return 0
+			return aegisProxyTransport{}
 		}
-		if p, ok := st.ActivePorts["socks5"]; ok && p > 0 {
-			return p
+		tcfg := s.tunnelEng.Config()
+		user := strings.TrimSpace(tcfg.Username)
+		pass := tcfg.Password
+		if p, ok := st.ActivePorts["socks5"]; ok && p > 0 && p <= 65535 {
+			return aegisProxyTransport{Scheme: "socks5", Port: p, Username: user, Password: pass}
 		}
-		if st.ActiveMode == "tun" {
-			return -1
+		if p, ok := st.ActivePorts["http"]; ok && p > 0 && p <= 65535 {
+			return aegisProxyTransport{Scheme: "http", Port: p, Username: user, Password: pass}
 		}
-		return 0
+		return aegisProxyTransport{}
 	}
-	// Without a tunnel engine, allow only explicit connected non-TUN loopback proxy port (for unit tests); never allow direct OS dial (-1)!
-	if s.engine != nil && s.engine.Status().State == state.StateConnected && !strings.EqualFold(s.settings.Mode, "tun") && s.settings.MixedPort > 0 {
-		return s.settings.MixedPort
+	// Without a tunnel engine, allow only explicit connected non-TUN loopback proxy port (for unit tests); never allow direct OS dial!
+	if s.engine != nil && s.engine.Status().State == state.StateConnected && !strings.EqualFold(s.settings.Mode, "tun") && s.settings.MixedPort > 0 && s.settings.MixedPort <= 65535 {
+		return aegisProxyTransport{Scheme: "socks5", Port: s.settings.MixedPort}
 	}
-	return 0
+	return aegisProxyTransport{}
 }
 
-// startAegisAutopilot starts the jittered background Wave Detector loop when a VALTIS-Aegis profile is connected.
-func (s *CoreService) startAegisAutopilot(prof Profile, proxyPort int) {
-	if !isAegisProfile(prof) {
-		s.stopAegisAutopilot()
+// profileURIMatchesLocked checks under s.mu that profID is the authoritative active profile AND its stored RawURI matches expectedURI.
+func (s *CoreService) profileURIMatchesLocked(profID, expectedURI string) bool {
+	if profID == "" || s.activeProfileID == "" || s.activeProfileID != profID {
+		return false
+	}
+	for i := range s.profiles {
+		if s.profiles[i].ID == profID {
+			return s.profiles[i].RawURI == expectedURI
+		}
+	}
+	return false
+}
+
+// stopAegisAutopilotIfProfileOwned cancels the autopilot worker ONLY if BOTH profID AND expectedURI match
+// the authoritative active profile (M1 fix: even a stale invalid startup for the SAME ID with an older URI
+// cannot cancel a newer valid worker!).
+func (s *CoreService) stopAegisAutopilotIfProfileOwned(profID, expectedURI string) {
+	if profID == "" {
 		return
 	}
 	ap := s.ensureAegisAutopilot()
-	// Fail-closed if profile URI or Gearbox construction fails (never substitute previous global Aegis config!)
+	s.mu.Lock()
+	ap.mu.Lock()
+	owned := s.profileURIMatchesLocked(profID, expectedURI) || (s.activeProfileID == "" && ap.profileID == profID && ap.profileURI == expectedURI)
+	if !owned {
+		ap.mu.Unlock()
+		s.mu.Unlock()
+		return
+	}
+	ap.gen++
+	ap.endpointRev++
+	ap.profileID = ""
+	ap.profileURI = ""
+	ap.proxy = aegisProxyTransport{}
+	ap.cfg = aegis.Config{}
+	ap.gearbox = nil
+	ap.pendingRestart = false
+	cancel := ap.cancel
+	done := ap.done
+	sessCancel := ap.sessionCancel
+	ap.cancel = nil
+	ap.done = nil
+	ap.sessionCtx = nil
+	ap.sessionCancel = nil
+	ap.running = false
+	ap.mu.Unlock()
+	s.mu.Unlock()
+	if sessCancel != nil {
+		sessCancel()
+	}
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(1500 * time.Millisecond):
+		}
+	}
+}
+
+// startAegisAutopilot starts the jittered background Wave Detector loop when a VALTIS-Aegis profile is connected.
+func (s *CoreService) startAegisAutopilot(prof Profile, tr aegisProxyTransport) {
+	if !isAegisProfile(prof) {
+		s.stopAegisAutopilotIfProfileOwned(prof.ID, prof.RawURI)
+		return
+	}
+	ap := s.ensureAegisAutopilot()
+	// Fail-closed if profile URI or Gearbox construction fails (never substitute previous global Aegis config,
+	// and never cancel another profile's or newer URI's authoritative worker!)
 	parsedCfg, err := aegis.ParseURI(prof.RawURI)
 	if err != nil || parsedCfg.Server == "" {
-		s.stopAegisAutopilot()
+		s.stopAegisAutopilotIfProfileOwned(prof.ID, prof.RawURI)
 		return
 	}
 	newGB, gerr := aegis.NewGearbox(parsedCfg)
 	if gerr != nil {
-		s.stopAegisAutopilot()
+		s.stopAegisAutopilotIfProfileOwned(prof.ID, prof.RawURI)
 		return
 	}
 	newGB.Start(true)
 
-	// xhigh R6 #3 fix: validate authoritative active profile under s.mu -> ap.mu BEFORE reserving counters or cancelling any worker!
+	// Validate authoritative active profile, exact RawURI, and no in-flight reload BEFORE reserving counters or cancelling any worker!
 	s.mu.Lock()
 	ap.mu.Lock()
-	if s.activeProfileID == "" || s.activeProfileID != prof.ID {
+	if ap.reloadInFlight || !s.profileURIMatchesLocked(prof.ID, prof.RawURI) {
 		ap.mu.Unlock()
 		s.mu.Unlock()
 		return
@@ -293,12 +424,18 @@ func (s *CoreService) startAegisAutopilot(prof Profile, proxyPort int) {
 	reservedRev := ap.endpointRev
 	prevCancel := ap.cancel
 	prevDone := ap.done
+	prevSessCancel := ap.sessionCancel
 	ap.cancel = nil
 	ap.done = nil
+	ap.sessionCtx = nil
+	ap.sessionCancel = nil
 	ap.running = false
 	ap.mu.Unlock()
 	s.mu.Unlock()
 
+	if prevSessCancel != nil {
+		prevSessCancel()
+	}
 	if prevCancel != nil {
 		prevCancel()
 		if prevDone != nil {
@@ -309,27 +446,37 @@ func (s *CoreService) startAegisAutopilot(prof Profile, proxyPort int) {
 		}
 	}
 
-	// Atomically publish new gearbox + generation + endpointRev under s.mu -> ap.mu with exact nonempty active-profile match!
+	// Atomically publish new gearbox + generation + endpointRev under s.mu -> ap.mu with exact active-profile & URI match!
 	s.mu.Lock()
 	s.ensureAegisLocked()
 	ap.mu.Lock()
-	if ap.gen != reservedGen || ap.endpointRev != reservedRev || s.activeProfileID == "" || s.activeProfileID != prof.ID {
+	if ap.gen != reservedGen || ap.endpointRev != reservedRev || ap.reloadInFlight || !s.profileURIMatchesLocked(prof.ID, prof.RawURI) {
 		ap.mu.Unlock()
 		s.mu.Unlock()
 		return
 	}
+	// M3 fix: cancel any sessionCtx created by a concurrent manual probe between reservation and publication!
+	interveningSessCancel := ap.sessionCancel
+	sessCtx, sessCancel := context.WithCancel(context.Background())
 	s.aegisCfg = parsedCfg
 	s.aegisGearbox = newGB
 	ap.gearbox = newGB
 	ap.profileID = prof.ID
-	ap.proxyPort = proxyPort
+	ap.profileURI = prof.RawURI
+	ap.proxy = tr
 	ap.cfg = parsedCfg
-	if !ap.enabled {
+	ap.sessionCtx = sessCtx
+	ap.sessionCancel = sessCancel
+	ap.pendingRestart = false
+	if !ap.enabled || (ap.probeFn == nil && !tr.Valid()) {
 		ap.mu.Unlock()
 		s.mu.Unlock()
+		if interveningSessCancel != nil {
+			interveningSessCancel()
+		}
 		return
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(sessCtx)
 	done := make(chan struct{})
 	myGen := reservedGen
 	ap.cancel = cancel
@@ -342,11 +489,14 @@ func (s *CoreService) startAegisAutopilot(prof Profile, proxyPort int) {
 	}
 	ap.mu.Unlock()
 	s.mu.Unlock()
+	if interveningSessCancel != nil {
+		interveningSessCancel()
+	}
 
 	go s.aegisAutopilotLoop(ctx, done, seed, myGen)
 }
 
-func (s *CoreService) updateAegisAutopilotEndpoint(prof Profile, proxyPort int) {
+func (s *CoreService) updateAegisAutopilotEndpoint(prof Profile, tr aegisProxyTransport) {
 	ap := s.ensureAegisAutopilot()
 	parsedCfg, err := aegis.ParseURI(prof.RawURI)
 	if err != nil {
@@ -354,9 +504,15 @@ func (s *CoreService) updateAegisAutopilotEndpoint(prof Profile, proxyPort int) 
 	}
 	s.mu.Lock()
 	ap.mu.Lock()
+	// Refuse cross-profile endpoint updates unless gearbox/profile already belong to the same authoritative profile!
+	if s.activeProfileID == "" || s.activeProfileID != prof.ID || ap.profileID != prof.ID || ap.gearbox == nil || ap.gearbox != s.aegisGearbox {
+		ap.mu.Unlock()
+		s.mu.Unlock()
+		return
+	}
 	ap.endpointRev++
-	ap.profileID = prof.ID
-	ap.proxyPort = proxyPort
+	ap.profileURI = prof.RawURI
+	ap.proxy = tr
 	ap.cfg = parsedCfg
 	ap.mu.Unlock()
 	s.mu.Unlock()
@@ -373,15 +529,23 @@ func (s *CoreService) stopAegisAutopilot() {
 	ap.gen++
 	ap.endpointRev++
 	ap.profileID = ""
-	ap.proxyPort = 0
+	ap.profileURI = ""
+	ap.proxy = aegisProxyTransport{}
 	ap.cfg = aegis.Config{}
 	ap.gearbox = nil
+	ap.pendingRestart = false
 	cancel := ap.cancel
 	done := ap.done
+	sessCancel := ap.sessionCancel
 	ap.cancel = nil
 	ap.done = nil
+	ap.sessionCtx = nil
+	ap.sessionCancel = nil
 	ap.running = false
 	ap.mu.Unlock()
+	if sessCancel != nil {
+		sessCancel()
+	}
 	if cancel != nil {
 		cancel()
 	}
@@ -394,7 +558,18 @@ func (s *CoreService) stopAegisAutopilot() {
 }
 
 func (s *CoreService) aegisAutopilotLoop(ctx context.Context, done chan struct{}, seed int64, myGen uint64) {
-	defer close(done)
+	defer func() {
+		// M11 fix: always clear ap.running on worker exit when this generation is still current!
+		ap := s.ensureAegisAutopilot()
+		ap.mu.Lock()
+		if ap.gen == myGen {
+			ap.running = false
+			ap.cancel = nil
+			ap.done = nil
+		}
+		ap.mu.Unlock()
+		close(done)
+	}()
 	rng := rand.New(rand.NewSource(seed ^ 0x5A17))
 
 	for {
@@ -431,17 +606,22 @@ func (s *CoreService) aegisAutopilotLoop(ctx context.Context, done chan struct{}
 			return
 		}
 		profID := ap.profileID
+		profURI := ap.profileURI
 		cfg := ap.cfg
-		port := ap.proxyPort
+		tr := ap.proxy
 		myRev := ap.endpointRev
 		myGB := ap.gearbox
+		hasHook := ap.probeFn != nil
 		ap.mu.Unlock()
 
-		_ = s.runAegisAutopilotCycle(ctx, profID, cfg, port, myGen, myRev, myGB)
+		if !hasHook && !tr.Valid() {
+			continue
+		}
+		_ = s.runAegisAutopilotCycle(ctx, profID, profURI, cfg, tr, myGen, myRev, myGB)
 	}
 }
 
-func (s *CoreService) runAegisAutopilotCycle(ctx context.Context, profID string, cfg aegis.Config, proxyPort int, myGen, myRev uint64, myGB *aegis.Gearbox) aegis.ShiftDecision {
+func (s *CoreService) runAegisAutopilotCycle(ctx context.Context, profID, expectedURI string, cfg aegis.Config, tr aegisProxyTransport, myGen, myRev uint64, myGB *aegis.Gearbox) aegis.ShiftDecision {
 	ap := s.ensureAegisAutopilot()
 	ap.mu.Lock()
 	probeFn := ap.probeFn
@@ -452,19 +632,25 @@ func (s *CoreService) runAegisAutopilotCycle(ctx context.Context, profID string,
 
 	var sample aegis.TelemetrySample
 	if probeFn != nil {
-		sample = probeFn(ctx, cfg, proxyPort)
+		sample = probeFn(ctx, cfg, tr.Port)
 	} else {
-		sample = liveAegisTunnelProbe(ctx, proxyPort, probeURL)
+		var ok bool
+		sample, ok = liveAegisTunnelProbe(ctx, tr, probeURL)
+		if !ok {
+			// M5 fix: never feed nonexistent or locally-failed probes into Gearbox.Observe() or record lastProbeAt!
+			return aegis.ShiftDecision{}
+		}
 	}
 	if sample.NetworkType == "" {
 		sample.NetworkType = netType
 	}
 
-	// xhigh R6 #2/#5 fix: hold BOTH s.mu -> ap.mu through ownership verification (including activeProfileID) AND myGB.Observe()!
+	// M4 fix: serialize shift cycles atomically under s.mu -> ap.mu using ap.shiftInFlight so concurrent
+	// manual + background cycles can NEVER interleave Observe() or overwrite pendingGear during dwell!
 	s.mu.Lock()
 	s.ensureAegisLocked()
 	ap.mu.Lock()
-	if ctx.Err() != nil || ap.gen != myGen || ap.endpointRev != myRev || myGB == nil || ap.gearbox != myGB || s.aegisGearbox != myGB || s.activeProfileID != profID || ap.profileID != profID {
+	if ctx.Err() != nil || ap.shiftInFlight || ap.reloadInFlight || ap.gen != myGen || ap.endpointRev != myRev || myGB == nil || ap.gearbox != myGB || s.aegisGearbox != myGB || s.activeProfileID != profID || ap.profileID != profID {
 		ap.mu.Unlock()
 		s.mu.Unlock()
 		return aegis.ShiftDecision{}
@@ -473,14 +659,18 @@ func (s *CoreService) runAegisAutopilotCycle(ctx context.Context, profID string,
 		myGB.Start(true)
 	}
 	dec := myGB.Observe(sample)
-	ap.mu.Unlock()
-	s.mu.Unlock()
-
-	ap.mu.Lock()
 	ap.lastProbeAt = time.Now().UTC()
 	ap.lastWave = dec.Wave
 	ap.lastRTTMs = sample.RTTMs
+	var targetGear aegis.GearID
+	if dec.State == aegis.StateShifting {
+		ap.shiftInFlight = true
+		// M5 fix: resolve fallback gear and sync Gearbox.pendingGear immediately while holding locks!
+		targetGear = pickConfiguredAegisGear(cfg, dec.FromGear, dec.ToGear)
+		myGB.SetPendingGear(targetGear)
+	}
 	ap.mu.Unlock()
+	s.mu.Unlock()
 
 	if dec.State != aegis.StateShifting {
 		if dec.Wave != aegis.WaveNone {
@@ -496,9 +686,24 @@ func (s *CoreService) runAegisAutopilotCycle(ctx context.Context, profID string,
 		}
 		return dec
 	}
+	defer func() {
+		ap.mu.Lock()
+		ap.shiftInFlight = false
+		ap.mu.Unlock()
+	}()
 
-	// Ensure target gear has configured server parameters (skip blank CDN / RU-Bridge cleanly)
-	targetGear := pickConfiguredAegisGear(cfg, dec.FromGear, dec.ToGear)
+	// Helper: atomically roll back StateShifting on the owned gearbox if shift cannot complete.
+	rollbackShiftIfOwned := func() {
+		s.mu.Lock()
+		ap.mu.Lock()
+		owned := ap.gen == myGen && ap.endpointRev == myRev && ap.gearbox == myGB && s.aegisGearbox == myGB && myGB != nil && s.activeProfileID == profID
+		if owned {
+			_ = myGB.CommitShift(false, sample.NetworkType)
+		}
+		ap.mu.Unlock()
+		s.mu.Unlock()
+	}
+
 	dwell := dec.Dwell
 	if dwellCap > 0 && dwell > dwellCap {
 		dwell = dwellCap
@@ -511,37 +716,32 @@ func (s *CoreService) runAegisAutopilotCycle(ctx context.Context, profID string,
 		select {
 		case <-ctx.Done():
 			t.Stop()
+			rollbackShiftIfOwned()
 			return dec
 		case <-t.C:
 		}
 	}
 
-	// Mutate active profile + global Aegis config to targetGear + rotated SNI and hot-reload tunnel
+	// Mutate active profile + global Aegis config to targetGear + rotated SNI and hot-reload tunnel.
+	// Always roll back gearbox StateShifting on validation/encoding/parsing error!
 	nextCfg := cfg
 	nextCfg.ActiveGear = targetGear
 	if dec.SNIDonor != "" {
 		nextCfg.SNI = dec.SNIDonor
 	}
-	_ = nextCfg.NormalizeAndValidate()
+	if nerr := nextCfg.NormalizeAndValidate(); nerr != nil {
+		rollbackShiftIfOwned()
+		return dec
+	}
 	nextURI, uerr := aegis.EncodeURI(nextCfg)
 	if uerr != nil {
+		rollbackShiftIfOwned()
 		return dec
 	}
 	nextProf, perr := parseAegisURI(nextURI)
 	if perr != nil {
+		rollbackShiftIfOwned()
 		return dec
-	}
-
-	// xhigh #5 & #6 fix: hold BOTH s.mu -> ap.mu through ownership verification AND rollback/commit!
-	rollbackShiftIfOwned := func() {
-		s.mu.Lock()
-		ap.mu.Lock()
-		owned := ap.gen == myGen && ap.endpointRev == myRev && ap.gearbox == myGB && s.aegisGearbox == myGB && myGB != nil && s.activeProfileID == profID
-		if owned {
-			_ = myGB.CommitShift(false, sample.NetworkType)
-		}
-		ap.mu.Unlock()
-		s.mu.Unlock()
 	}
 
 	ap.mu.Lock()
@@ -552,7 +752,7 @@ func (s *CoreService) runAegisAutopilotCycle(ctx context.Context, profID string,
 		return dec
 	}
 
-	postRev, reloadErr := s.reloadActiveProfileFenced(ctx, profID, myGen, myRev, myGB, nextCfg, nextURI, nextProf.Outbound)
+	postRev, reloadErr := s.reloadActiveProfileFenced(ctx, profID, expectedURI, myGen, myRev, myGB, nextCfg, nextURI, nextProf)
 	if errors.Is(reloadErr, context.Canceled) {
 		rollbackShiftIfOwned()
 		return dec
@@ -573,6 +773,7 @@ func (s *CoreService) runAegisAutopilotCycle(ctx context.Context, profID string,
 		s.aegisCfg.ActiveGear = targetGear
 		s.saveToDiskLocked()
 		ap.cfg = nextCfg
+		ap.profileURI = nextURI
 		if targetGear != dec.FromGear {
 			ap.autoShifts++
 		}
@@ -602,10 +803,11 @@ func (s *CoreService) runAegisAutopilotCycle(ctx context.Context, profID string,
 	return committed
 }
 
-// reloadActiveProfileFenced acquires connectMu, validates gen + endpointRev + gearbox under s.mu -> ap.mu,
+// reloadActiveProfileFenced acquires connectMu, validates gen + endpointRev + gearbox + expectedURI under s.mu -> ap.mu,
 // uses an atomic CAS state machine (0=pending -> 1=committing | 2=cancelled) so cancellation and commitment
-// are 100% mutually exclusive, returns the authoritative post-reload endpointRev, and rolls back safely on failure.
-func (s *CoreService) reloadActiveProfileFenced(ctx context.Context, profID string, myGen, myRev uint64, myGB *aegis.Gearbox, nextCfg aegis.Config, nextURI string, nextOutbound map[string]any) (uint64, error) {
+// are 100% mutually exclusive, updates Address/Port alongside RawURI/Outbound (H3 fix), returns the authoritative
+// post-reload endpointRev, rolls back safely on failure, and honors pendingRestart (M2 fix).
+func (s *CoreService) reloadActiveProfileFenced(ctx context.Context, profID, expectedURI string, myGen, myRev uint64, myGB *aegis.Gearbox, nextCfg aegis.Config, nextURI string, nextProf Profile) (uint64, error) {
 	type reloadOutcome struct {
 		postRev uint64
 		err     error
@@ -623,13 +825,14 @@ func (s *CoreService) reloadActiveProfileFenced(ctx context.Context, profID stri
 		ap := s.ensureAegisAutopilot()
 
 		// Lock order strictly s.mu -> ap.mu!
+		// M7 fix: verify exact original RawURI before staging so concurrent profile replacement is never overwritten!
 		s.mu.Lock()
 		ap.mu.Lock()
 		stale := ctx.Err() != nil || ap.gen != myGen || ap.endpointRev != myRev || ap.gearbox != myGB || s.aegisGearbox != myGB || myGB == nil || s.activeProfileID != profID
 		idx := -1
 		if !stale {
 			for i := range s.profiles {
-				if s.profiles[i].ID == profID && isAegisProfile(s.profiles[i]) {
+				if s.profiles[i].ID == profID && isAegisProfile(s.profiles[i]) && (expectedURI == "" || s.profiles[i].RawURI == expectedURI) {
 					idx = i
 					break
 				}
@@ -644,30 +847,63 @@ func (s *CoreService) reloadActiveProfileFenced(ctx context.Context, profID stri
 		prevCfg := s.aegisCfg
 		prevURI := s.profiles[idx].RawURI
 		prevOutbound := s.profiles[idx].Outbound
+		prevAddr := s.profiles[idx].Address
+		prevPort := s.profiles[idx].Port
+		// M3 fix: mark reloadInFlight so concurrent startup/manual probe cannot consume the uncommitted staged URI!
+		ap.reloadInFlight = true
 		s.aegisCfg = nextCfg
 		s.profiles[idx].RawURI = nextURI
-		s.profiles[idx].Outbound = nextOutbound
+		s.profiles[idx].Outbound = nextProf.Outbound
+		// H3 fix: update Address & Port to match the new gear (e.g. CDN / RU-Bridge) so Windows Kill Switch & Xray bypass stay accurate!
+		if nextProf.Address != "" {
+			s.profiles[idx].Address = nextProf.Address
+		}
+		if nextProf.Port > 0 {
+			s.profiles[idx].Port = nextProf.Port
+		}
 		ap.mu.Unlock()
 		s.mu.Unlock()
 
 		_, err := s.startProfileLocked(profID, true)
+		var restartProf *Profile
+		var restartTr aegisProxyTransport
 		s.mu.Lock()
 		ap.mu.Lock()
-		// xhigh R6 #4/#5 fix: on failed reload, perform profile-specific CAS rollback whenever our staged nextURI is still installed
+		ap.reloadInFlight = false
+		// On failed reload, perform profile-specific CAS rollback whenever our staged nextURI is still installed
 		// (even if autopilot was disabled mid-reload!), and validate exact expected post-reload revision (+1) on success!
 		if err != nil {
 			for i := range s.profiles {
 				if s.profiles[i].ID == profID && s.profiles[i].RawURI == nextURI {
 					s.profiles[i].RawURI = prevURI
 					s.profiles[i].Outbound = prevOutbound
+					s.profiles[i].Address = prevAddr
+					s.profiles[i].Port = prevPort
 					s.aegisCfg = prevCfg
 					s.saveToDiskLocked()
 					break
 				}
 			}
+		}
+		// M2 fix: if user re-enabled autopilot while this reload was in flight, schedule restart with authoritative profile!
+		if ap.pendingRestart && ap.enabled && !ap.running && s.engine != nil && s.engine.Status().State == state.StateConnected {
+			ap.pendingRestart = false
+			for i := range s.profiles {
+				if s.profiles[i].ID == s.activeProfileID && isAegisProfile(s.profiles[i]) {
+					cp := s.profiles[i]
+					restartProf = &cp
+					restartTr = s.resolveActiveLocalProxyTransportLocked()
+					break
+				}
+			}
+		}
+		if err != nil {
 			postRev := ap.endpointRev
 			ap.mu.Unlock()
 			s.mu.Unlock()
+			if restartProf != nil {
+				go s.startAegisAutopilot(*restartProf, restartTr)
+			}
 			doneCh <- reloadOutcome{postRev: postRev, err: err}
 			return
 		}
@@ -678,6 +914,9 @@ func (s *CoreService) reloadActiveProfileFenced(ctx context.Context, profID stri
 		}
 		ap.mu.Unlock()
 		s.mu.Unlock()
+		if restartProf != nil {
+			go s.startAegisAutopilot(*restartProf, restartTr)
+		}
 		if !stillOwned {
 			doneCh <- reloadOutcome{postRev: postRev, err: context.Canceled}
 			return
@@ -734,12 +973,13 @@ func pickConfiguredAegisGear(cfg aegis.Config, current, desired aegis.GearID) ae
 	return current
 }
 
-// liveAegisTunnelProbe executes a variable-size (>24 KB) transfer probe through the active tunnel
-// (either local SOCKS5 proxy when proxyPort > 0, OR native OS TUN when proxyPort == -1).
-// Never treats local 127.0.0.1 connection refusal as remote TSPU WaveASNWhitelist!
-func liveAegisTunnelProbe(ctx context.Context, proxyPort int, probeURL string) aegis.TelemetrySample {
-	if proxyPort == 0 {
-		return aegis.TelemetrySample{}
+// liveAegisTunnelProbe executes a variable-size (>24 KB) transfer probe strictly through an active
+// loopback proxy (SOCKS5 or HTTP, with tunnel auth credentials when configured).
+// Direct OS dialing is strictly forbidden (H1 fail-closed). Returns (sample, true) ONLY when a real
+// probe executed through the loopback proxy without local proxy misconfiguration or auth failure (M4/M5).
+func liveAegisTunnelProbe(ctx context.Context, transport aegisProxyTransport, probeURL string) (aegis.TelemetrySample, bool) {
+	if !transport.Valid() {
+		return aegis.TelemetrySample{}, false
 	}
 	// Vary payload size (26..44 KB) across rotated HTTPS endpoints to prevent fixed 32 KB ML beacon signature
 	sz := 26624 + int(aegis.CryptoRandSeed()%18432)
@@ -755,10 +995,16 @@ func liveAegisTunnelProbe(ctx context.Context, proxyPort int, probeURL string) a
 	defer cancel()
 
 	var tr *http.Transport
-	if proxyPort > 0 {
-		dialer, err := proxy.SOCKS5("tcp", fmt.Sprintf("127.0.0.1:%d", proxyPort), nil, &net.Dialer{Timeout: 3 * time.Second})
+	var localProxyErr atomic.Bool
+	switch transport.Scheme {
+	case "socks5":
+		var auth *proxy.Auth
+		if transport.Username != "" {
+			auth = &proxy.Auth{User: transport.Username, Password: transport.Password}
+		}
+		dialer, err := proxy.SOCKS5("tcp", fmt.Sprintf("127.0.0.1:%d", transport.Port), auth, &net.Dialer{Timeout: 3 * time.Second})
 		if err != nil {
-			return aegis.TelemetrySample{}
+			return aegis.TelemetrySample{}, false
 		}
 		tr = &http.Transport{
 			DialContext: func(dctx context.Context, network, addr string) (net.Conn, error) {
@@ -769,40 +1015,65 @@ func liveAegisTunnelProbe(ctx context.Context, proxyPort int, probeURL string) a
 			},
 			DisableKeepAlives: true,
 		}
-	} else {
-		// Pure TUN mode: dial cleanly through active OS TUN adapter
+	case "http":
+		proxyURL := &url.URL{
+			Scheme: "http",
+			Host:   fmt.Sprintf("127.0.0.1:%d", transport.Port),
+		}
+		if transport.Username != "" {
+			proxyURL.User = url.UserPassword(transport.Username, transport.Password)
+		}
 		tr = &http.Transport{
-			DialContext:       (&net.Dialer{Timeout: 3 * time.Second}).DialContext,
+			Proxy:       http.ProxyURL(proxyURL),
+			DialContext: (&net.Dialer{Timeout: 3 * time.Second}).DialContext,
+			// M8 fix: classify HTTP CONNECT 407 by exact status code rather than English reason phrase text!
+			OnProxyConnectResponse: func(_ context.Context, _ *url.URL, _ *http.Request, connectRes *http.Response) error {
+				if connectRes != nil && connectRes.StatusCode == http.StatusProxyAuthRequired {
+					localProxyErr.Store(true)
+				}
+				return nil
+			},
 			DisableKeepAlives: true,
 		}
+	default:
+		return aegis.TelemetrySample{}, false
 	}
 	defer tr.CloseIdleConnections()
 
 	client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
 	req, err := http.NewRequestWithContext(pctx, http.MethodGet, probeURL, nil)
 	if err != nil {
-		return aegis.TelemetrySample{}
+		return aegis.TelemetrySample{}, false
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36")
 
 	start := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
+		if ctx.Err() != nil || localProxyErr.Load() {
+			return aegis.TelemetrySample{}, false
+		}
 		msg := strings.ToLower(err.Error())
-		// Never treat a local loopback proxy misconfiguration as a remote TSPU whitelist block!
-		if proxyPort > 0 && strings.Contains(msg, "127.0.0.1") && strings.Contains(msg, "refused") {
-			return aegis.TelemetrySample{}
+		// Never treat a local loopback proxy refusal or local proxy authentication error as a remote TSPU block!
+		if (strings.Contains(msg, "127.0.0.1") && strings.Contains(msg, "refused")) ||
+			strings.Contains(msg, "proxy authentication") ||
+			strings.Contains(msg, "username/password authentication failed") ||
+			strings.Contains(msg, "no acceptable authentication methods") {
+			return aegis.TelemetrySample{}, false
 		}
 		switch {
 		case strings.Contains(msg, "tls") || strings.Contains(msg, "reset") || strings.Contains(msg, "eof"):
-			return aegis.TelemetrySample{TLSHandshakeReset: true}
+			return aegis.TelemetrySample{TLSHandshakeReset: true}, true
 		case strings.Contains(msg, "timeout") || strings.Contains(msg, "deadline"):
-			return aegis.TelemetrySample{SYNTimeout: true}
+			return aegis.TelemetrySample{SYNTimeout: true}, true
 		default:
-			return aegis.TelemetrySample{LossRatio: 0.5}
+			return aegis.TelemetrySample{LossRatio: 0.5}, true
 		}
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusProxyAuthRequired {
+		return aegis.TelemetrySample{}, false
+	}
 
 	limit := int64(sz + 4096)
 	n, rerr := io.Copy(io.Discard, io.LimitReader(resp.Body, limit))
@@ -813,16 +1084,19 @@ func liveAegisTunnelProbe(ctx context.Context, proxyPort int, probeURL string) a
 	}
 
 	if rerr != nil {
-		if n >= 10*1024 && n <= 32*1024 {
-			return aegis.TelemetrySample{StalledBytes: n, RTTMs: rttMs}
+		if ctx.Err() != nil {
+			return aegis.TelemetrySample{}, false
 		}
-		return aegis.TelemetrySample{TLSHandshakeReset: true, RTTMs: rttMs}
+		if n >= 10*1024 && n <= 32*1024 {
+			return aegis.TelemetrySample{StalledBytes: n, RTTMs: rttMs}, true
+		}
+		return aegis.TelemetrySample{TLSHandshakeReset: true, RTTMs: rttMs}, true
 	}
 	if n >= 10*1024 && n < 24*1024 && resp.ContentLength >= 26*1024 {
-		return aegis.TelemetrySample{StalledBytes: n, RTTMs: rttMs}
+		return aegis.TelemetrySample{StalledBytes: n, RTTMs: rttMs}, true
 	}
 	if elapsed > 4*time.Second && n >= 16*1024 {
-		return aegis.TelemetrySample{LongFlowThrottled: true, RTTMs: rttMs}
+		return aegis.TelemetrySample{LongFlowThrottled: true, RTTMs: rttMs}, true
 	}
-	return aegis.TelemetrySample{RTTMs: rttMs}
+	return aegis.TelemetrySample{RTTMs: rttMs}, true
 }

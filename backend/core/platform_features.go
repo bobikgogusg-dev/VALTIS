@@ -51,9 +51,11 @@ func (s *CoreService) initPlatformFeatures(cacheDir string) {
 	s.applyActiveProviderLocked()
 }
 
-func (s *CoreService) applyActiveProviderLocked() {
+// applyActiveProviderLocked reconciles packet constraints, ping policy, tunnel policy, and custom protocols.
+// Returns true when an active tunnel session violated the newly applied provider policy and must be stopped outside s.mu!
+func (s *CoreService) applyActiveProviderLocked() bool {
 	if s.providerMgr == nil {
-		return
+		return false
 	}
 	cfg := s.providerMgr.ActiveConfig()
 	if cfg == nil {
@@ -62,9 +64,9 @@ func (s *CoreService) applyActiveProviderLocked() {
 			s.pingEngine.ApplyProviderPolicy(ping.AllPingTypes, "", map[string]bool{})
 		}
 		if s.tunnelEng != nil {
-			s.tunnelEng.SetProviderPolicy(tunnel.ProviderPolicy{})
+			return s.tunnelEng.SetProviderPolicy(tunnel.ProviderPolicy{})
 		}
-		return
+		return false
 	}
 
 	// 1. Apply packet defaults + locks (Invariant #11)
@@ -112,10 +114,12 @@ func (s *CoreService) applyActiveProviderLocked() {
 	// 4. Apply Provider tunnel mode restrictions & default mode (Invariant #20)
 	s.ensureTunnelEngineLocked()
 	if s.tunnelEng != nil {
+		// H5 fix: pass raw mode entries through so SetProviderPolicy fails closed (DenyAll) if ALL entries are invalid!
 		var allowed []tunnel.TunnelMode
 		for _, m := range cfg.AllowedTunnelModes {
-			if parsed, err := tunnel.ParseMode(m); err == nil {
-				allowed = append(allowed, parsed)
+			trimmed := strings.TrimSpace(m)
+			if trimmed != "" {
+				allowed = append(allowed, tunnel.TunnelMode(trimmed))
 			}
 		}
 		var defMode tunnel.TunnelMode
@@ -130,12 +134,13 @@ func (s *CoreService) applyActiveProviderLocked() {
 				locked = true
 			}
 		}
-		s.tunnelEng.SetProviderPolicy(tunnel.ProviderPolicy{
+		return s.tunnelEng.SetProviderPolicy(tunnel.ProviderPolicy{
 			AllowedModes: allowed,
 			DefaultMode:  defMode,
 			Locked:       locked,
 		})
 	}
+	return false
 }
 
 // GetPingConfig returns active ping engine configuration including provider restrictions.
@@ -251,9 +256,13 @@ func (s *CoreService) LoadProviderConfigURL(urlStr, pinnedPubKey string) (provid
 		return st, err
 	}
 	s.mu.Lock()
-	s.applyActiveProviderLocked()
+	revoked := s.applyActiveProviderLocked()
 	s.saveToDiskLocked()
 	s.mu.Unlock()
+	if revoked {
+		// H2 fix: actually shut down running sing-box/TUN when updated provider policy revokes active tunnel mode!
+		_ = s.Stop()
+	}
 	return s.providerMgr.State(), nil
 }
 
@@ -265,9 +274,13 @@ func (s *CoreService) ApplyProviderConfigJSON(rawJSON, pinnedPubKey string) (pro
 		return st, err
 	}
 	s.mu.Lock()
-	s.applyActiveProviderLocked()
+	revoked := s.applyActiveProviderLocked()
 	s.saveToDiskLocked()
 	s.mu.Unlock()
+	if revoked {
+		// H2 fix: actually shut down running sing-box/TUN when updated provider policy revokes active tunnel mode!
+		_ = s.Stop()
+	}
 	return s.providerMgr.State(), nil
 }
 
@@ -276,9 +289,12 @@ func (s *CoreService) ResetProviderConfig() provider.ActiveState {
 	s.ensureFeatures()
 	st := s.providerMgr.ResetToVanilla()
 	s.mu.Lock()
-	s.applyActiveProviderLocked()
+	revoked := s.applyActiveProviderLocked()
 	s.saveToDiskLocked()
 	s.mu.Unlock()
+	if revoked {
+		_ = s.Stop()
+	}
 	return st
 }
 

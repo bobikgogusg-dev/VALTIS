@@ -677,13 +677,13 @@ func (s *CoreService) startProfileLocked(uriOrID string, silent bool) (Metrics, 
 	s.engine.AppendLog("INFO", fmt.Sprintf("[SHIELD] Active (mode=%s, handshake=%v, anti16kb=%v, fragment=%s, ks=%v)",
 		effectiveMode, tuningCopy.HandshakeShield, tuningCopy.Anti16KBGuard, tuningCopy.Fragmentation, effectiveKillSwitch))
 	s.mu.RLock()
-	activeProxyPort := s.resolveActiveLocalProxyPortLocked()
+	activeProxyTr := s.resolveActiveLocalProxyTransportLocked()
 	s.mu.RUnlock()
 	if isAegisProfile(*chosen) {
 		if silent {
-			s.updateAegisAutopilotEndpoint(*chosen, activeProxyPort)
+			s.updateAegisAutopilotEndpoint(*chosen, activeProxyTr)
 		} else {
-			s.startAegisAutopilot(*chosen, activeProxyPort)
+			s.startAegisAutopilot(*chosen, activeProxyTr)
 		}
 	} else {
 		s.stopAegisAutopilot()

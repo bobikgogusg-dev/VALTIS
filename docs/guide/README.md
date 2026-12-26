@@ -12,7 +12,7 @@ Concise, plain-language handbook covering installation, fast first connection, L
 
 ---
 
-## 1. Installing on Windows, Linux & macOS (v1.4.1)
+## 1. Installing on Windows, Linux & macOS (v1.4.2)
 
 ### Smart Auto-Install (Recommended)
 Automatically detects your OS, Linux distro, and CPU architecture, verifies SHA-256 against `SHA256SUMS.txt`, and upgrades in-place while preserving all keys and settings:
@@ -27,18 +27,18 @@ Automatically detects your OS, Linux distro, and CPU architecture, verifies SHA-
 
 ### Manual Downloads from GitHub Releases
 - **Windows 10/11 (`x64`, `ARM64`, `x86` 32-bit):**
-  - **Recommended installer:** **`VALTIS-1.4.1-x64.msi`** (or `arm64.msi` / `x86.msi`). Installed natively by `msiexec.exe` with the `ValtisNext` TUN service; upgrading over an older version remembers your install folder and preserves all keys and settings in `%LOCALAPPDATA%\VALTIS_NEXT`.
-  - **Portable `.exe` bundle:** **`VALTIS-1.4.1-windows-x64-portable.zip`** (contains `ValtisNext.exe` + signed `wintun.dll` + `core\xray.exe`).
+  - **Recommended installer:** **`VALTIS-1.4.2-x64.msi`** (or `arm64.msi` / `x86.msi`). Installed natively by `msiexec.exe` with the `ValtisNext` TUN service; upgrading over an older version remembers your install folder and preserves all keys and settings in `%LOCALAPPDATA%\VALTIS_NEXT`.
+  - **Portable `.exe` bundle:** **`VALTIS-1.4.2-windows-x64-portable.zip`** (contains `ValtisNext.exe` + signed `wintun.dll` + `core\xray.exe`).
 - **Linux (`x64`, `ARM64`) & ChromeOS (Crostini):**
-  - Ubuntu / Debian / Mint / Pop!_OS / **Astra Linux** / **ChromeOS Crostini**: `sudo apt install ./VALTIS-1.4.1-linux-amd64.deb` (or `./VALTIS-1.4.1-linux-arm64.deb` on ARM64 Linux / ARM64 Chromebooks; sets `cap_net_admin` for rootless TUN; inside ChromeOS Crostini use local SOCKS5/HTTP proxy mode since container TUN does not route host ChromeOS browser traffic)
-  - Fedora / RHEL / **RED OS** / **ALT Linux** / openSUSE: `sudo dnf install ./VALTIS-1.4.1-linux-amd64.rpm`
-  - Any Linux (Arch / Manjaro / SteamOS): `chmod +x VALTIS-1.4.1-linux-amd64.AppImage && ./VALTIS-1.4.1-linux-amd64.AppImage`
-- **macOS (`Apple Silicon`, `Intel`, `Universal`):** Open **`VALTIS-1.4.1-macos-universal.dmg`** and drag `VALTIS.app` to Applications (or run the `.pkg` installer). Without a paid Apple Developer ID, open first time via **Right-Click -> Open**.
-- **Headless CLI (13 targets: Linux x64/ARM64/32-bit/ARMv7/RISC-V, FreeBSD x64/ARM64, OpenBSD x64, macOS, Windows):** Extract `VALTIS-1.4.1-cli-headless-all.tar.gz` and run `./valtis-cli connect <uri>` or `./valtis-cli ping <sub-url>`.
+  - Ubuntu / Debian / Mint / Pop!_OS / **Astra Linux** / **ChromeOS Crostini**: `sudo apt install ./VALTIS-1.4.2-linux-amd64.deb` (or `./VALTIS-1.4.2-linux-arm64.deb` on ARM64 Linux / ARM64 Chromebooks; sets `cap_net_admin` for rootless TUN; inside ChromeOS Crostini use local SOCKS5/HTTP proxy mode since container TUN does not route host ChromeOS browser traffic)
+  - Fedora / RHEL / **RED OS** / **ALT Linux** / openSUSE: `sudo dnf install ./VALTIS-1.4.2-linux-amd64.rpm`
+  - Any Linux (Arch / Manjaro / SteamOS): `chmod +x VALTIS-1.4.2-linux-amd64.AppImage && ./VALTIS-1.4.2-linux-amd64.AppImage`
+- **macOS (`Apple Silicon`, `Intel`, `Universal`):** Open **`VALTIS-1.4.2-macos-universal.dmg`** and drag `VALTIS.app` to Applications (or run the `.pkg` installer). Without a paid Apple Developer ID, open first time via **Right-Click -> Open**.
+- **Headless CLI (13 targets: Linux x64/ARM64/32-bit/ARMv7/RISC-V, FreeBSD x64/ARM64, OpenBSD x64, macOS, Windows):** Extract `VALTIS-1.4.2-cli-headless-all.tar.gz` and run `./valtis-cli connect <uri>` or `./valtis-cli ping <sub-url>`.
 
 Verify file integrity before running:
 ```powershell
-Get-FileHash .\VALTIS-1.4.1-x64.msi -Algorithm SHA256
+Get-FileHash .\VALTIS-1.4.2-x64.msi -Algorithm SHA256
 ```
 
 ---

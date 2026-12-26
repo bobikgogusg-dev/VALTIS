@@ -311,9 +311,11 @@ func (g *Gearbox) Observe(sample TelemetrySample) ShiftDecision {
 	g.lastWave = wave
 	g.degradeCount++
 
-	// In pinned mode, report wave honestly without switching gear.
+	// In pinned mode, report wave honestly without ever entering StateShifting or restarting the tunnel (M6 fix).
 	if g.cfg.Mode == "pinned" {
-		_, _ = g.fsm.Step(OutcomeError, "wave detected in pinned mode")
+		if g.fsm.Current() == StateConnected {
+			_, _ = g.fsm.Step(OutcomeError, "wave detected in pinned mode")
+		}
 		return ShiftDecision{
 			State:      g.fsm.Current(),
 			Wave:       wave,
@@ -366,6 +368,15 @@ func (g *Gearbox) Observe(sample TelemetrySample) ShiftDecision {
 		Dwell:      dwell,
 		Reason:     fmt.Sprintf("наблюдается деградация (%s), проверка перед переключением", wave),
 		ProbeNonce: probeNonce,
+	}
+}
+
+// SetPendingGear updates the in-flight pending gear when autopilot selects a configured fallback gear (M5 fix).
+func (g *Gearbox) SetPendingGear(target GearID) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.fsm.Current() == StateShifting && target != "" {
+		g.pendingGear = target
 	}
 }
 

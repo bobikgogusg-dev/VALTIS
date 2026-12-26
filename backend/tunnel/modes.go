@@ -268,10 +268,14 @@ type ProviderPolicy struct {
 	AllowedModes []TunnelMode `json:"allowedModes,omitempty"`
 	DefaultMode  TunnelMode   `json:"defaultMode,omitempty"`
 	Locked       bool         `json:"locked,omitempty"`
+	DenyAll      bool         `json:"denyAll,omitempty"`
 }
 
 // IsAllowed returns true if mode is allowed under the active provider policy.
 func (p ProviderPolicy) IsAllowed(mode TunnelMode) bool {
+	if p.DenyAll {
+		return false
+	}
 	if len(p.AllowedModes) == 0 {
 		return true
 	}

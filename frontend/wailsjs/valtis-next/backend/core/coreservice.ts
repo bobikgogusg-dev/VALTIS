@@ -1737,6 +1737,7 @@ export function ToggleSubscriptionPin(subID: string): $CancellablePromise<$model
 /**
  * TriggerAegisAutopilotProbeNow runs one immediate live wave probe against the active tunnel
  * and executes automatic gear shift if a TSPU/GFW wave is detected.
+ * Fail-closed: binds manual probe context to the tunnel session lifecycle and forbids unrestricted OS dialing.
  */
 export function TriggerAegisAutopilotProbeNow(): $CancellablePromise<aegis$0.ShiftDecision> {
     return $Call.ByID(4158903091).then(($result: any) => {

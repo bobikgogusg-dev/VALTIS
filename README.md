@@ -154,7 +154,7 @@ Official Windows installers (`VALTIS-*-x64.msi`, `arm64.msi`, `x86.msi`) are nat
 
 ```powershell
 # Always verify SHA-256 against SHA256SUMS.txt
-Get-FileHash .\VALTIS-1.4.1-x64.msi -Algorithm SHA256
+Get-FileHash .\VALTIS-1.4.2-x64.msi -Algorithm SHA256
 
 # For SignPath-signed releases, verify Authenticode status is Valid
 Get-AuthenticodeSignature .\ValtisNext.exe

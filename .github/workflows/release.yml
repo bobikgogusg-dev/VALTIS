@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: "Release version (e.g. 1.4.1)"
+        description: "Release version (e.g. 1.4.2)"
         required: false
-        default: "1.4.1"
+        default: "1.4.2"
       publish_release:
         description: "Publish/update GitHub Release with all OS installers"
         required: false

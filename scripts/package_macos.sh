@@ -91,9 +91,15 @@ ln -s /Applications "${DMG_STAGE}/Applications"
 
 DMG_OUT="${OUT_DIR}/VALTIS-${VERSION}-macos-${ARCH}.dmg"
 rm -f "$DMG_OUT"
+# Explicitly size DMG with +128 MiB headroom so hdiutil never underestimates fat universal bundles
+# (UDZO compresses unused image blocks to near-zero overhead).
+STAGE_MB="$(du -sm "$DMG_STAGE" | awk '{print $1}')"
+DMG_SIZE_MB="$((STAGE_MB + 128))"
 hdiutil create \
   -volname "VALTIS ${VERSION}" \
   -srcfolder "$DMG_STAGE" \
+  -size "${DMG_SIZE_MB}m" \
+  -fs HFS+ \
   -ov -format UDZO \
   "$DMG_OUT"
 echo "[OK] Built DMG: $DMG_OUT"

@@ -148,10 +148,12 @@ func (e *Engine) Config() TunnelConfig {
 }
 
 // SetProviderPolicy applies provider-enforced allowed modes and default mode (Invariant #20).
-func (e *Engine) SetProviderPolicy(policy ProviderPolicy) {
+// Returns true if an active tunnel session violated the updated policy and was revoked (caller must stop the core engine!).
+func (e *Engine) SetProviderPolicy(policy ProviderPolicy) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
+	hadRawAllowed := len(policy.AllowedModes) > 0
 	clean := make([]TunnelMode, 0, len(policy.AllowedModes))
 	for _, m := range policy.AllowedModes {
 		if parsed, err := ParseMode(string(m)); err == nil {
@@ -159,6 +161,12 @@ func (e *Engine) SetProviderPolicy(policy ProviderPolicy) {
 		}
 	}
 	policy.AllowedModes = clean
+	// H5 fix: if a provider supplied a nonempty allowlist whose entries were ALL invalid, FAIL CLOSED (DenyAll)
+	// instead of silently collapsing to an unrestricted empty allowlist!
+	if hadRawAllowed && len(clean) == 0 {
+		policy.DenyAll = true
+		policy.Locked = true
+	}
 	if policy.DefaultMode != "" {
 		if parsed, err := ParseMode(string(policy.DefaultMode)); err == nil {
 			policy.DefaultMode = parsed
@@ -177,6 +185,32 @@ func (e *Engine) SetProviderPolicy(policy ProviderPolicy) {
 		}
 		e.saveLocked()
 	}
+
+	// H2/M6 fix: immediately enforce updated provider policy on any already-active session and surface cleanup errors!
+	if e.active && ((e.policy.Locked && e.activeMode != e.cfg.Mode) || !e.policy.IsAllowed(e.activeMode)) {
+		revokedMode := e.activeMode
+		e.stopProxyGuardLocked()
+		e.guardTargetAddr = ""
+		restoreErr := e.sysProxy.Restore()
+		_, clearErr := e.sysProxy.ClearStaleLocalhostProxy()
+		e.active = false
+		e.activeMode = ""
+		e.activePorts = map[string]int{}
+		e.killSwitchActive = false
+		msg := fmt.Sprintf("Активный режим %s остановлен: запрещен обновленной политикой провайдера.", strings.ToUpper(string(revokedMode)))
+		if restoreErr != nil {
+			msg += " (ошибка восстановления системного прокси: " + restoreErr.Error() + ")"
+		} else if clearErr != nil {
+			msg += " (ошибка очистки прокси: " + clearErr.Error() + ")"
+		}
+		e.lastConflict = &ConflictError{
+			Kind:          "provider",
+			Message:       msg,
+			SuggestedMode: e.cfg.Mode,
+		}
+		return true
+	}
+	return false
 }
 
 // UpdateConfig validates and persists TunnelConfig, enforcing Provider Policy.
@@ -209,9 +243,11 @@ func (e *Engine) UpdateConfig(next TunnelConfig) (TunnelStatus, error) {
 		e.mu.Unlock()
 		return e.Status(), ce
 	}
-	// Preserve existing per-profile overrides when caller omits map
+	// Preserve existing per-profile overrides when caller omits map, and ALWAYS clone caller map (M9 fix)
 	if len(next.ProfileModes) == 0 && len(e.cfg.ProfileModes) > 0 {
 		next.ProfileModes = cloneProfileModes(e.cfg.ProfileModes)
+	} else {
+		next.ProfileModes = cloneProfileModes(next.ProfileModes)
 	}
 	e.cfg = next
 	e.lastConflict = nil
@@ -288,8 +324,6 @@ func (e *Engine) Prepare(profileID string, killSwitchRequested bool) (TunnelConf
 // without mutating global tunnel_config.json on disk. When locked is true (owner LockTunnel), it wins over ProfileModes.
 func (e *Engine) PrepareWithModeOverride(profileID string, overrideMode TunnelMode, locked bool, killSwitchRequested bool) (TunnelConfig, []map[string]any, error) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
-
 	eff := cloneConfig(e.cfg)
 	if overrideMode != "" && IsValidMode(overrideMode) && !locked {
 		eff.Mode = overrideMode
@@ -301,71 +335,70 @@ func (e *Engine) PrepareWithModeOverride(profileID string, overrideMode TunnelMo
 	}
 	if locked {
 		if overrideMode == "" || !IsValidMode(overrideMode) {
+			e.mu.Unlock()
 			return eff, nil, fmt.Errorf("заблокированный режим туннеля подписки задан некорректно (%q)", overrideMode)
 		}
 		eff.Mode = overrideMode
 	}
 	if err := eff.NormalizeAndValidate(); err != nil {
+		e.mu.Unlock()
 		return eff, nil, err
 	}
-	// xhigh #8 fix: when provider policy locks the tunnel mode, reject ANY resolved override differing from e.cfg.Mode!
-	if e.policy.Locked && eff.Mode != e.cfg.Mode {
-		ce := &ConflictError{
-			Kind:          "provider",
-			Message:       fmt.Sprintf("Режим %s конфликтует с зафиксированным режимом провайдера (%s).", strings.ToUpper(string(eff.Mode)), strings.ToUpper(string(e.cfg.Mode))),
-			SuggestedMode: e.cfg.Mode,
-		}
+	if ce := e.checkProviderPolicyLocked(eff.Mode); ce != nil {
 		e.lastConflict = ce
-		return eff, nil, ce
-	}
-	if !e.policy.IsAllowed(eff.Mode) {
-		sug := e.policy.DefaultMode
-		if sug == "" && len(e.policy.AllowedModes) > 0 {
-			sug = e.policy.AllowedModes[0]
-		}
-		ce := &ConflictError{
-			Kind:          "provider",
-			Message:       fmt.Sprintf("Режим %s запрещен политикой провайдера.", strings.ToUpper(string(eff.Mode))),
-			SuggestedMode: sug,
-		}
-		e.lastConflict = ce
+		e.mu.Unlock()
 		return eff, nil, ce
 	}
 
-	// Check external TUN adapter conflict (e.g., active happ-xray or WireGuard TUN)
-	if eff.UsesTUN() && e.tunDetector != nil {
-		if conflicts := e.tunDetector(); len(conflicts) > 0 {
-			ce := &ConflictError{
+	// Snapshot detector callbacks and probe inputs so external/injected callbacks NEVER execute while e.mu is held.
+	tunFn := e.tunDetector
+	portFn := e.portChecker
+	listen := eff.EffectiveListenAddr()
+	checkPorts := e.requiredPorts(eff)
+	usedInConfig := make(map[int]bool, len(checkPorts))
+	for _, p := range checkPorts {
+		usedInConfig[p] = true
+	}
+	e.mu.Unlock()
+
+	var conflict *ConflictError
+	// Check external TUN adapter conflict (e.g., active third-party TUN)
+	if eff.UsesTUN() && tunFn != nil {
+		if conflicts := tunFn(); len(conflicts) > 0 {
+			conflict = &ConflictError{
 				Kind:          "tun",
 				Message:       fmt.Sprintf("Обнаружен активный TUN-адаптер (%s). Отключите другой VPN или переключитесь на SOCKS5.", strings.Join(conflicts, ", ")),
 				SuggestedMode: ModeSOCKS5,
 			}
-			e.lastConflict = ce
-			return eff, nil, ce
 		}
 	}
 
 	// Check port conflicts before launching sing-box
-	listen := eff.EffectiveListenAddr()
-	checkPorts := e.requiredPorts(eff)
-	usedInConfig := map[int]bool{}
-	for _, p := range checkPorts {
-		usedInConfig[p] = true
-	}
-	for label, port := range checkPorts {
-		if e.portChecker != nil {
-			if err := e.portChecker(listen, port); err != nil {
-				sug := e.suggestFreePortLocked(listen, port, usedInConfig)
-				ce := &ConflictError{
+	if conflict == nil && portFn != nil {
+		for label, port := range checkPorts {
+			if err := portFn(listen, port); err != nil {
+				sug := suggestFreePortWith(portFn, listen, port, usedInConfig)
+				conflict = &ConflictError{
 					Kind:          "port",
 					PortLabel:     label,
 					Message:       fmt.Sprintf("Порт %d (%s) уже занят другим приложением. Предлагаем свободный порт %d.", port, strings.ToUpper(label), sug),
 					SuggestedPort: sug,
 				}
-				e.lastConflict = ce
-				return eff, nil, ce
+				break
 			}
 		}
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if conflict != nil {
+		e.lastConflict = conflict
+		return eff, nil, conflict
+	}
+	// Revalidate provider policy in case SetProviderPolicy ran while detectors executed outside e.mu.
+	if ce := e.checkProviderPolicyLocked(eff.Mode); ce != nil {
+		e.lastConflict = ce
+		return eff, nil, ce
 	}
 
 	inbounds := BuildSingBoxInbounds(eff, killSwitchRequested)
@@ -373,12 +406,34 @@ func (e *Engine) PrepareWithModeOverride(profileID string, overrideMode TunnelMo
 	return eff, inbounds, nil
 }
 
+func (e *Engine) checkProviderPolicyLocked(mode TunnelMode) *ConflictError {
+	if e.policy.Locked && mode != e.cfg.Mode {
+		return &ConflictError{
+			Kind:          "provider",
+			Message:       fmt.Sprintf("Режим %s конфликтует с зафиксированным режимом провайдера (%s).", strings.ToUpper(string(mode)), strings.ToUpper(string(e.cfg.Mode))),
+			SuggestedMode: e.cfg.Mode,
+		}
+	}
+	if !e.policy.IsAllowed(mode) {
+		sug := e.policy.DefaultMode
+		if sug == "" && len(e.policy.AllowedModes) > 0 {
+			sug = e.policy.AllowedModes[0]
+		}
+		return &ConflictError{
+			Kind:          "provider",
+			Message:       fmt.Sprintf("Режим %s запрещен политикой провайдера.", strings.ToUpper(string(mode))),
+			SuggestedMode: sug,
+		}
+	}
+	return nil
+}
+
 // ApplyPostStart activates OS-side state (e.g. WinINET System Proxy) after sing-box binds cleanly.
 func (e *Engine) ApplyPostStart(eff TunnelConfig, killSwitchRequested bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	// xhigh R6 #6 fix: revalidate provider policy under e.mu before activating so mid-connect policy locks cannot be bypassed!
+	// Revalidate provider policy under e.mu before activating so mid-connect policy locks cannot be bypassed!
 	if (e.policy.Locked && eff.Mode != e.cfg.Mode) || !e.policy.IsAllowed(eff.Mode) {
 		return &ConflictError{
 			Kind:          "provider",
@@ -388,18 +443,36 @@ func (e *Engine) ApplyPostStart(eff TunnelConfig, killSwitchRequested bool) erro
 	}
 
 	// Ensure stale System Proxy is cleared if switching to a mode that doesn't use it.
+	// M7/M10 fix: verify and propagate OS proxy cleanup failures AND clear active state so we never advertise
+	// a previously active session whose guard was already stopped!
 	e.stopProxyGuardLocked()
 	if !eff.UsesSystemProxy() {
 		e.guardTargetAddr = ""
-		_ = e.sysProxy.Restore()
-		_, _ = e.sysProxy.ClearStaleLocalhostProxy()
+		if err := e.sysProxy.Restore(); err != nil {
+			e.active = false
+			e.activeMode = ""
+			e.activePorts = map[string]int{}
+			e.killSwitchActive = false
+			return fmt.Errorf("tunnel: failed to restore prior system proxy before activating %s: %w", eff.Mode, err)
+		}
+		if _, err := e.sysProxy.ClearStaleLocalhostProxy(); err != nil {
+			e.active = false
+			e.activeMode = ""
+			e.activePorts = map[string]int{}
+			e.killSwitchActive = false
+			return fmt.Errorf("tunnel: failed to clear stale localhost system proxy before activating %s: %w", eff.Mode, err)
+		}
 	} else {
 		addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(eff.HTTPPort))
 		if err := e.sysProxy.Apply(addr); err != nil {
 			e.guardTargetAddr = ""
+			e.active = false
+			e.activeMode = ""
+			e.activePorts = map[string]int{}
+			e.killSwitchActive = false
 			return err
 		}
-		// xhigh R6 #7 fix: persist authoritative active proxy target independently of guard worker so OFF->ON toggle works mid-session!
+		// Persist authoritative active proxy target independently of guard worker so OFF->ON toggle works mid-session!
 		e.guardTargetAddr = addr
 		if e.proxyGuard {
 			e.startProxyGuardLocked(addr)
@@ -439,9 +512,10 @@ func (e *Engine) startProxyGuardLocked(addr string) {
 			case <-stop:
 				return
 			case <-ticker.C:
-				// xhigh #9 fix: hold e.mu across exact guard-instance validation and repair so Stop() teardown NEVER races with stale Apply!
+				// Hold e.mu across exact guard-instance & provider-policy validation and repair!
 				e.mu.Lock()
-				stillActive := e.guardStop == stop && e.active && e.proxyGuard && e.guardTargetAddr == target
+				policyOK := (!e.policy.Locked || e.activeMode == e.cfg.Mode) && e.policy.IsAllowed(e.activeMode)
+				stillActive := e.guardStop == stop && e.active && e.proxyGuard && e.guardTargetAddr == target && policyOK
 				if !stillActive {
 					e.mu.Unlock()
 					return
@@ -552,7 +626,10 @@ func (e *Engine) requiredPorts(cfg TunnelConfig) map[string]int {
 	return ports
 }
 
-func (e *Engine) suggestFreePortLocked(addr string, startPort int, exclude map[int]bool) int {
+func suggestFreePortWith(portChecker func(addr string, port int) error, addr string, startPort int, exclude map[int]bool) int {
+	if portChecker == nil {
+		return 0
+	}
 	// Strictly stay below Windows dynamic ephemeral port range (49152-65535) so OS outbound
 	// sockets cannot race against sing-box Start() between CheckPortFree and bind.
 	const maxSafePort = 49151
@@ -564,7 +641,7 @@ func (e *Engine) suggestFreePortLocked(addr string, startPort int, exclude map[i
 		if exclude != nil && exclude[p] {
 			continue
 		}
-		if e.portChecker(addr, p) == nil {
+		if portChecker(addr, p) == nil {
 			return p
 		}
 	}
@@ -572,7 +649,7 @@ func (e *Engine) suggestFreePortLocked(addr string, startPort int, exclude map[i
 		if exclude != nil && exclude[p] {
 			continue
 		}
-		if e.portChecker(addr, p) == nil {
+		if portChecker(addr, p) == nil {
 			return p
 		}
 	}
@@ -654,12 +731,17 @@ func BuildSingBoxInbounds(cfg TunnelConfig, killSwitch bool) []map[string]any {
 				"listen_port": cfg.TProxyPort,
 			}
 		}
-		return map[string]any{
+		// H4 fix: attach configured authentication users to Windows mixed inbound so AllowLAN never exposes an unauthenticated proxy!
+		m := map[string]any{
 			"type":        "mixed",
 			"tag":         "tproxy-in",
 			"listen":      listen,
 			"listen_port": cfg.TProxyPort,
 		}
+		if len(users) > 0 {
+			m["users"] = users
+		}
+		return m
 	}
 
 	inbounds := make([]map[string]any, 0, 4)

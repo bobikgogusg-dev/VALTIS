@@ -19,7 +19,10 @@ func (m *SystemProxyManager) ClearStaleLocalhostProxy() (string, error) {
 		return "", nil
 	}
 	snap, err := m.store.Read()
-	if err != nil || snap.Enable == 0 {
+	if err != nil {
+		return "", fmt.Errorf("tunnel: failed to read OS system proxy state: %w", err)
+	}
+	if snap.Enable == 0 {
 		return "", nil
 	}
 	rawServer := strings.TrimSpace(snap.Server)

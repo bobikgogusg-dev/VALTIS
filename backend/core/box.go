@@ -228,11 +228,17 @@ func BuildSingBoxJSON(cfg RuntimeConfig) ([]byte, error) {
 	if cfg.RoutingEngine != nil {
 		cleanRules, finalOb = cfg.RoutingEngine.ExportSingBoxRules("proxy")
 		if cfg.SplitMode == "on" && len(cfg.SplitProcs) > 0 {
-			// Mode "on": ONLY listed processes route through proxy, everything else direct
+			// Mode "on": ONLY listed processes route through proxy, everything else direct.
+			// H1 fix: VALTIS's own autopilot wave probe requests MUST still exit via "proxy" so they never escape to ISP!
 			procRules := []map[string]any{
 				{"action": "sniff"},
 				{"protocol": "dns", "action": "hijack-dns"},
 				{"ip_is_private": true, "outbound": "direct"},
+				{
+					"process_name": []string{"ValtisNext.exe", "ValtisNext", "valtis-cli.exe", "valtis-cli"},
+					"domain":       []string{"speed.cloudflare.com", "cp.cloudflare.com", "www.gstatic.com"},
+					"outbound":     "proxy",
+				},
 				{"process_name": cfg.SplitProcs, "outbound": "proxy"},
 			}
 			cleanRules = procRules
@@ -282,6 +288,12 @@ func BuildSingBoxJSON(cfg RuntimeConfig) ([]byte, error) {
 	// 3) IPv6 untunneled leak rejection in TUN / Strict mode
 	// 4) WebRTC / STUN UDP leak blocking (3478, 5349, 19302-19309) when enabled
 	var guardRules []map[string]any
+	// H1 fix: guarantee VALTIS's own live wave probes ALWAYS exit via "proxy" even under Split Tunneling or custom direct rules.
+	guardRules = append(guardRules, map[string]any{
+		"process_name": []string{"ValtisNext.exe", "ValtisNext", "valtis-cli.exe", "valtis-cli"},
+		"domain":       []string{"speed.cloudflare.com", "cp.cloudflare.com", "www.gstatic.com"},
+		"outbound":     "proxy",
+	})
 	if cfg.AllowLAN {
 		guardRules = append(guardRules, map[string]any{
 			"source_ip_cidr": []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"},

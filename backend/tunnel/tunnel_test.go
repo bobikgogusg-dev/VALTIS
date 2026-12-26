@@ -388,3 +388,81 @@ func TestSystemProxyPreservesPACAndAutoDetectAndFailsOnReadError(t *testing.T) {
 		t.Fatalf("expected zero writes when snapshot Read failed, got %d", len(stErr.writes))
 	}
 }
+
+func TestProviderPolicyRevokesActiveSessionAndFailedCleanupRejectsActivation(t *testing.T) {
+	store := &memProxyStore{}
+	eng := NewEngine("", store)
+	eng.SetDetectors(func() []string { return nil }, func(string, int) error { return nil })
+
+	// Activate SystemProxy session
+	cfg := DefaultConfig()
+	cfg.Mode = ModeSystemProxy
+	if _, err := eng.UpdateConfig(cfg); err != nil {
+		t.Fatalf("UpdateConfig failed: %v", err)
+	}
+	eff, _, err := eng.Prepare("", false)
+	if err != nil {
+		t.Fatalf("Prepare failed: %v", err)
+	}
+	if err := eng.ApplyPostStart(eff, false); err != nil {
+		t.Fatalf("ApplyPostStart failed: %v", err)
+	}
+	if !eng.Status().Active || !eng.Status().SystemProxyApplied {
+		t.Fatalf("expected active SystemProxy session, got %+v", eng.Status())
+	}
+
+	// M6: Provider policy revoking ModeSystemProxy MUST immediately terminate the active session and restore OS proxy!
+	eng.SetProviderPolicy(ProviderPolicy{
+		AllowedModes: []TunnelMode{ModeSOCKS5},
+		DefaultMode:  ModeSOCKS5,
+		Locked:       true,
+	})
+	st := eng.Status()
+	if st.Active || st.SystemProxyApplied || st.ActiveMode != ModeSOCKS5 {
+		t.Fatalf("expected SetProviderPolicy to revoke prohibited active SystemProxy session, got %+v", st)
+	}
+
+	// M7: Failed OS proxy Restore when switching to non-SystemProxy mode MUST fail ApplyPostStart (never advertise active!)
+	eng2 := NewEngine("", store)
+	eng2.SetDetectors(func() []string { return nil }, func(string, int) error { return nil })
+	cfg2 := DefaultConfig()
+	cfg2.Mode = ModeSystemProxy
+	_, _ = eng2.UpdateConfig(cfg2)
+	eff2, _, _ := eng2.Prepare("", false)
+	if err := eng2.ApplyPostStart(eff2, false); err != nil {
+		t.Fatalf("ApplyPostStart(SystemProxy) failed: %v", err)
+	}
+	// Mark active false first via switching config to SOCKS5 while store.failWrite breaks Restore()
+	cfg2.Mode = ModeSOCKS5
+	_, _ = eng2.UpdateConfig(cfg2)
+	effSocks, _, _ := eng2.Prepare("", false)
+	store.failWrite = true
+	if err := eng2.ApplyPostStart(effSocks, false); err == nil {
+		t.Fatal("expected ApplyPostStart to fail when restoring prior System Proxy fails")
+	}
+	store.failWrite = false
+	_ = eng2.Stop()
+
+	// H5: entirely invalid nonempty provider allowlist MUST fail closed (DenyAll), never open!
+	eng3 := NewEngine("", &memProxyStore{})
+	eng3.SetDetectors(func() []string { return nil }, func(string, int) error { return nil })
+	eng3.SetProviderPolicy(ProviderPolicy{
+		AllowedModes: []TunnelMode{"bogus_mode_1", "bogus_mode_2"},
+	})
+	if _, _, err := eng3.Prepare("", false); err == nil {
+		t.Fatal("expected Prepare to fail closed when provider supplied only invalid AllowedModes")
+	}
+
+	// H4: Windows TProxy mixed inbound must carry configured auth users when Username is set
+	tcfg := DefaultConfig()
+	tcfg.Mode = ModeTProxy
+	tcfg.AllowLAN = true
+	tcfg.Username = "lanuser"
+	tcfg.Password = "lanpass"
+	inb := BuildSingBoxInbounds(tcfg, false)
+	if len(inb) == 1 && inb[0]["type"] == "mixed" {
+		if _, ok := inb[0]["users"]; !ok {
+			t.Fatal("expected Windows TProxy mixed inbound to include auth users when Username is configured")
+		}
+	}
+}
