@@ -583,7 +583,7 @@ func RunRealProxyURLTestBatchWithOpts(
 		} else {
 			opts.Timeout = DefaultURLTestTimeout
 		}
-	} else if vpnRunning && mode != probe.QuickModeAvailability && opts.Timeout < ActiveVPNURLTestTimeout {
+	} else if vpnRunning && mode != probe.QuickModeAvailability && opts.Timeout == DefaultURLTestTimeout {
 		opts.Timeout = ActiveVPNURLTestTimeout
 	}
 	if opts.Probes <= 0 {
@@ -1515,7 +1515,13 @@ func runSingBoxURLTestGroup(
 					Timestamp:     time.Now(),
 				}
 			} else {
-				res = runOneOutboundURLTest(ctx, inst, item.rep, item.tag, opts, tunActive, isSharedHost, isHeavyHost)
+				pass1Opts := opts
+				if externalTUNFallback {
+					// On external-TUN pass 1, avoid wasting time retrying the blocked physical NIC:
+					// Pass 2 (OS/external-VPN route) immediately serves as the clean fallback attempt!
+					pass1Opts.Retries = 0
+				}
+				res = runOneOutboundURLTest(ctx, inst, item.rep, item.tag, pass1Opts, tunActive, isSharedHost, isHeavyHost)
 				if isSharedHost {
 					pacer.recordOutcome(hostKey, res)
 				}
@@ -1615,6 +1621,9 @@ func runSingBoxURLTestGroup(
 		fbOptsRun := opts
 		fbOptsRun.Retries = 0
 		fbOptsRun.Probes = 1
+		if fbOptsRun.Timeout > 4000*time.Millisecond {
+			fbOptsRun.Timeout = 4000 * time.Millisecond
+		}
 		var fbWG sync.WaitGroup
 		for _, dt := range deferredTimeouts {
 			if ctx.Err() != nil {
@@ -1755,8 +1764,8 @@ func runOneOutboundURLTest(
 			case <-retryTimer.C:
 			}
 			retryBudget := opts.Timeout
-			if retryBudget > 3500*time.Millisecond {
-				retryBudget = 3500 * time.Millisecond
+			if retryBudget > 3000*time.Millisecond {
+				retryBudget = 3000 * time.Millisecond
 			}
 			retryCtx, retryCancel := context.WithTimeout(ctx, retryBudget)
 			outR, errR := runHTTPProbeOverDialer(retryCtx, dialFn, mode, customURL, providerEP, retryBudget)
