@@ -202,24 +202,26 @@ export const TrafficCounterBar: React.FC<TrafficCounterBarProps> = ({ connected 
             </span>
           </div>
 
-          {/* Mini Live Sparkline (hidden on ultra-narrow windows; clean muted dashed baseline when idle) */}
-          <svg
-            width="96"
-            height="22"
-            viewBox="0 0 96 22"
-            aria-hidden="true"
-            className="hidden lg:block shrink-0 rounded bg-[#0E131B] border border-white/[0.08] px-0.5"
-          >
-            <line x1="2" y1="11" x2="94" y2="11" stroke="rgba(148,163,184,0.12)" strokeWidth="0.7" strokeDasharray="2 3" />
-            {hasLiveTraffic ? (
-              <>
-                <polyline fill="none" stroke="#00FFFF" strokeWidth="1.35" strokeLinejoin="round" points={downPoints} />
-                <polyline fill="none" stroke="#34D399" strokeWidth="1.15" strokeLinejoin="round" strokeOpacity="0.8" points={upPoints} />
-              </>
-            ) : (
-              <line x1="4" y1="18" x2="92" y2="18" stroke="rgba(100,116,139,0.35)" strokeWidth="1" strokeDasharray="3 3" />
-            )}
-          </svg>
+          {/* Mini Live Sparkline (rendered cleanly only when active traffic is flowing) */}
+          {(connected || hasLiveTraffic) && (
+            <svg
+              width="96"
+              height="22"
+              viewBox="0 0 96 22"
+              aria-hidden="true"
+              className="hidden lg:block shrink-0 rounded bg-[#0E131B] border border-white/[0.08] px-0.5"
+            >
+              <line x1="2" y1="11" x2="94" y2="11" stroke="rgba(148,163,184,0.12)" strokeWidth="0.7" strokeDasharray="2 3" />
+              {hasLiveTraffic ? (
+                <>
+                  <polyline fill="none" stroke="#00FFFF" strokeWidth="1.35" strokeLinejoin="round" points={downPoints} />
+                  <polyline fill="none" stroke="#34D399" strokeWidth="1.15" strokeLinejoin="round" strokeOpacity="0.8" points={upPoints} />
+                </>
+              ) : (
+                <line x1="4" y1="18" x2="92" y2="18" stroke="rgba(100,116,139,0.28)" strokeWidth="1" />
+              )}
+            </svg>
+          )}
 
           {/* Cumulative Lifetime Total */}
           <div className="flex items-center gap-1.5 font-mono text-[10px] text-[#94A3B8] tabular-nums">

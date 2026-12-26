@@ -543,15 +543,15 @@ func (s *CoreService) GetShieldSummary() ShieldSummary {
 	s.mu.RUnlock()
 
 	lp := s.GetLeakPolicy()
-	parts := []string{"ON/OFF Guard"}
+	parts := []string{"ON/OFF"}
 	if pt.HandshakeShield {
-		parts = append(parts, "uTLS+Fragment")
+		parts = append(parts, "uTLS")
 	}
 	if pt.Anti16KBGuard {
-		parts = append(parts, "16KB Split")
+		parts = append(parts, "16KB")
 	}
 	if lp.EnforceDNSFailClosed {
-		parts = append(parts, "DNS Fail-Closed")
+		parts = append(parts, "DNS")
 	}
 	return ShieldSummary{
 		TransitionGuard:  true,

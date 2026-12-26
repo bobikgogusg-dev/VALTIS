@@ -1320,7 +1320,7 @@ export const ServerList: React.FC<ServerListProps> = ({
 
       {/* Sticky Table Column Header */}
       {filtered.length > 0 && (
-        <div className="shrink-0 px-3 lg:px-4 py-1.5 border-b border-[#262626] bg-[#0A0A0A] grid grid-cols-[minmax(0,1fr)_auto_36px] sm:grid-cols-[minmax(0,1fr)_124px_142px_44px] xl:grid-cols-[minmax(0,1fr)_148px_172px_52px] items-center gap-2 text-[10px] font-mono uppercase tracking-wider text-[#5A5A5A]">
+        <div className="shrink-0 px-3 lg:px-4 py-1.5 border-b border-[#262626] bg-[#0A0A0A] grid grid-cols-[minmax(0,1fr)_auto_36px] sm:grid-cols-[minmax(0,1fr)_minmax(110px,160px)_minmax(160px,auto)_48px] xl:grid-cols-[minmax(0,1fr)_minmax(150px,200px)_minmax(180px,auto)_52px] items-center gap-3 text-[10px] font-mono uppercase tracking-wider text-[#5A5A5A]">
           <span className="pl-1 truncate">Сервер</span>
           <span className="hidden sm:inline truncate">Протокол</span>
           <span className="text-right pr-2 truncate">Задержка</span>
@@ -1364,7 +1364,7 @@ export const ServerList: React.FC<ServerListProps> = ({
         {initialLoading && profiles.length === 0 ? (
           <div aria-busy="true" aria-label="Загрузка списка серверов" className="divide-y divide-[#262626]">
             {[0, 1, 2, 3, 4].map((idx) => (
-              <div key={idx} className="px-3 lg:px-4 py-3 grid grid-cols-[minmax(0,1fr)_auto_36px] sm:grid-cols-[minmax(0,1fr)_124px_142px_44px] xl:grid-cols-[minmax(0,1fr)_148px_172px_52px] items-center gap-2">
+              <div key={idx} className="px-3 lg:px-4 py-3 grid grid-cols-[minmax(0,1fr)_auto_36px] sm:grid-cols-[minmax(0,1fr)_minmax(110px,160px)_minmax(160px,auto)_48px] xl:grid-cols-[minmax(0,1fr)_minmax(150px,200px)_minmax(180px,auto)_52px] items-center gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div className="w-6 h-4 rounded vt-skeleton shrink-0" />
                   <div className="space-y-1.5 flex-1 min-w-0">
@@ -1623,6 +1623,22 @@ export const ServerList: React.FC<ServerListProps> = ({
                           </button>
                         </Tooltip>
                       )}
+                      {!sec.isManual && onUpdateSubscriptionTags && sec.tags.length === 0 && editingSubTagsId !== sec.id && (
+                        <Tooltip content="Добавить хештег к подписке (#VIP, #LTE и др.)">
+                          <button
+                            type="button"
+                            aria-label="Добавить хештег к подписке"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setEditingSubTagsId(sec.id)
+                              setSubTagDraft('')
+                            }}
+                            className="p-1 rounded text-[#5A5A5A] hover:text-[#EDEDED] hover:bg-[#1E1E1E] transition-colors"
+                          >
+                            <Tag className="w-3.5 h-3.5" strokeWidth={1.5} />
+                          </button>
+                        </Tooltip>
+                      )}
                       {onToggleSubPin && (
                         <Tooltip content={sec.pinned ? 'Открепить подписку' : 'Закрепить подписку вверху'}>
                           <button
@@ -1681,7 +1697,7 @@ export const ServerList: React.FC<ServerListProps> = ({
                     </div>
                   </div>
 
-                  {!sec.isManual && (sec.tags.length > 0 || onUpdateSubscriptionTags) && (
+                  {!sec.isManual && (sec.tags.length > 0 || editingSubTagsId === sec.id) && (
                     <div className="pl-6 flex flex-wrap items-center gap-1.5">
                       {sec.tags.map((tg) => (
                         <span
@@ -1902,7 +1918,7 @@ export const ServerList: React.FC<ServerListProps> = ({
                                     }
                                   : undefined
                               }
-                              className={`relative group px-3 lg:px-4 py-2 grid grid-cols-[minmax(0,1fr)_auto_36px] sm:grid-cols-[minmax(0,1fr)_124px_142px_44px] xl:grid-cols-[minmax(0,1fr)_148px_172px_52px] items-center gap-2 cursor-pointer transition-colors duration-150 ${
+                              className={`relative group px-3 lg:px-4 py-2 grid grid-cols-[minmax(0,1fr)_auto_36px] sm:grid-cols-[minmax(0,1fr)_minmax(110px,160px)_minmax(160px,auto)_48px] xl:grid-cols-[minmax(0,1fr)_minmax(150px,200px)_minmax(180px,auto)_52px] items-center gap-3 cursor-pointer transition-colors duration-150 ${
                                 isDead ? 'opacity-50' : ''
                               } ${
                                 active
@@ -1996,24 +2012,26 @@ export const ServerList: React.FC<ServerListProps> = ({
                                 </div>
                               </div>
 
-                              {/* Col 2: Protocol with rich tooltip (visible on sm+; folded inline on <640px) */}
-                              <Tooltip content={protocolDescription(p)}>
-                                <div
-                                  className={`hidden sm:flex items-center gap-1.5 min-w-0 text-[11px] font-mono ${
-                                    isAegisProfile(p) ? 'text-[#00FFFF]' : 'text-[#8A8A8A]'
-                                  }`}
-                                >
-                                  {isAegisProfile(p) ? (
-                                    <Shield className="w-3.5 h-3.5 text-[#00FFFF] shrink-0" strokeWidth={1.5} />
-                                  ) : (
-                                    <Zap className="w-3.5 h-3.5 text-[#5A5A5A] shrink-0" strokeWidth={1.5} />
-                                  )}
-                                  <span className="truncate">{formatProtocolLabel(p)}</span>
-                                </div>
-                              </Tooltip>
+                              {/* Col 2: Protocol with rich tooltip (strictly clipped inside cell so it NEVER overlaps Col 3) */}
+                              <div className="hidden sm:block min-w-0 overflow-hidden">
+                                <Tooltip content={protocolDescription(p)}>
+                                  <div
+                                    className={`flex items-center gap-1.5 min-w-0 max-w-full text-[11px] font-mono ${
+                                      isAegisProfile(p) ? 'text-[#00FFFF]' : 'text-[#8A8A8A]'
+                                    }`}
+                                  >
+                                    {isAegisProfile(p) ? (
+                                      <Shield className="w-3.5 h-3.5 text-[#00FFFF] shrink-0" strokeWidth={1.5} />
+                                    ) : (
+                                      <Zap className="w-3.5 h-3.5 text-[#5A5A5A] shrink-0" strokeWidth={1.5} />
+                                    )}
+                                    <span className="truncate">{formatProtocolLabel(p)}</span>
+                                  </div>
+                                </Tooltip>
+                              </div>
 
                               {/* Col 3: Latency + Method Label + Health Dot */}
-                              <div className="flex items-center justify-end min-w-0">
+                              <div className="flex items-center justify-end min-w-0 shrink-0">
                                 <PingTest
                                   result={probe}
                                   protocol={isAegisProfile(p) ? 'valtis-aegis' : p.protocol}

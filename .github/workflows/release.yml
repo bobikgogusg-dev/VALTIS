@@ -158,13 +158,14 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Install GTK3 + WebKit2GTK 4.1 + Packaging dependencies
+      - name: Install GTK4 + WebKitGTK 6.0 + Packaging dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
-            unzip curl file fuse libfuse2t64 || sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev unzip curl file
+            build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev libsoup-3.0-dev \
+            libayatana-appindicator3-dev unzip curl file fuse libfuse2t64 || \
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev libsoup-3.0-dev unzip curl file
 
       - name: Setup Go
         uses: actions/setup-go@v5

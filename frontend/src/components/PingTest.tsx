@@ -6,7 +6,7 @@ import type { FullProbeProgress } from '../stores/useServersStore'
 import { InfoButton } from './ui/InfoButton'
 import { Tooltip } from './ui/Tooltip'
 
-const STALE_AFTER_MS = 30_000
+const STALE_AFTER_MS = 300_000
 
 interface PingTestProps {
   result?: ProbeResult
@@ -154,7 +154,7 @@ function buildProbeTooltip(
     lines.push(`Статус: ${result.health}${result.successRatePct > 0 ? ` · успешность ${Math.round(result.successRatePct)}%` : ''}`)
   }
   if (isStale) {
-    lines.push('Данные устарели (>30с). Нажмите обновить для свежего замера.')
+    lines.push('Данные устарели (>5 мин). Нажмите обновить для свежего замера.')
   }
   if (protoFallbackWarn) {
     lines.push(`Внимание: ${code} не отвечает, доступен только TCP.`)
@@ -257,7 +257,14 @@ export const PingTest: React.FC<PingTestProps> = ({
   const isAvailOnly = Boolean(liveResult?.availabilityOnly)
   const isSlow = Boolean(isOK && !isAvailOnly && (liveResult?.slow || (liveResult && liveResult.latencyMs >= 1000)))
   const cfColo = liveResult?.cloudflareColo || ''
-  const endpointTag = liveResult?.endpointLabel && liveResult.endpointLabel !== 'native' ? liveResult.endpointLabel : ''
+  const compactEndpointTag = (() => {
+    const raw = (liveResult?.endpointLabel || '').toLowerCase()
+    if (!raw || raw === 'native') return ''
+    if (raw === 'cloudflare' || raw === 'trace') return 'CF'
+    if (raw === 'gstatic' || raw === 'google') return 'Google'
+    if (raw === 'custom' || raw === 'worker') return 'Worker'
+    return liveResult?.endpointLabel || ''
+  })()
   const hasActiveSpike = Boolean(isOK && !isAvailOnly && liveResult?.spikeDetected && !liveResult?.spikeRecovered)
   const hasSmoothedSpike = Boolean(isOK && !isAvailOnly && liveResult?.spikeDetected && liveResult?.spikeRecovered)
   const spikeInfoBody = liveResult?.spikeDetected
@@ -335,7 +342,7 @@ export const PingTest: React.FC<PingTestProps> = ({
                   {formatLatencyText(liveResult!)}{' '}
                   {isSlow && <span className="text-[10px] text-[#F59E0B]">(slow) </span>}
                   <span className="text-[10px] font-normal text-[#8A8A8A]">
-                    ({cfColo ? `CF:${cfColo}` : endpointTag || methodLabel})
+                    ({cfColo ? `CF:${cfColo}` : compactEndpointTag || methodLabel})
                   </span>
                 </>
               )

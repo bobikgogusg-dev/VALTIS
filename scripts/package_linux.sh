@@ -90,15 +90,15 @@ contents:
 overrides:
   deb:
     depends:
-      - libgtk-3-0t64 | libgtk-3-0
-      - libwebkit2gtk-4.1-0
+      - libgtk-4-1
+      - libwebkitgtk-6.0-4
     recommends:
       - libcap2-bin
       - libnotify-bin
   rpm:
     depends:
-      - gtk3
-      - webkit2gtk4.1
+      - gtk4
+      - webkitgtk6.0
 scripts:
   postinstall: ${TMP_WORK}/postinstall.sh
 EOF

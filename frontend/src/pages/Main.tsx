@@ -404,7 +404,7 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
                   strokeWidth={1.6}
                 />
                 <span className="text-[11px] font-mono text-[#CBD5E1] truncate">
-                  {shield?.summaryText || 'ON/OFF Guard · uTLS+Fragment · 16KB Split'}
+                  {shield?.summaryText || 'ON/OFF · uTLS · 16KB · DNS'}
                 </span>
               </div>
               <ChevronRight className="w-3.5 h-3.5 text-[#64748B] shrink-0" strokeWidth={1.6} />
