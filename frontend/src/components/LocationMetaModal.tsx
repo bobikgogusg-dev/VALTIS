@@ -2,9 +2,10 @@ import React, { useEffect, useState } from 'react'
 import { Folder, Save, Tag, X } from 'lucide-react'
 import type { Profile } from '../../wailsjs/valtis-next/backend/core/models'
 import type { LocationOverride } from '../../wailsjs/valtis-next/backend/custom/models'
+import { PRESET_LOCATION_TAGS } from '../utils/hashtags'
 import { stripFlagEmojis } from './ServerIcon'
 
-const PRESET_TAGS = ['VIP', 'Игры', '4K', 'AI']
+const PRESET_TAGS = PRESET_LOCATION_TAGS
 
 interface LocationMetaModalProps {
   open: boolean

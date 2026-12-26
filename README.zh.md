@@ -72,7 +72,7 @@
 Windows 官方安装包采用 Microsoft 原生 `msiexec.exe` (`.msi`) 打包，并通过 GitHub Actions 可复现构建。安装前请始终核对 `SHA256SUMS.txt`：
 
 ```powershell
-Get-FileHash .\VALTIS-1.4.4-x64.msi -Algorithm SHA256
+Get-FileHash .\VALTIS-1.4.5-x64.msi -Algorithm SHA256
 ```
 
 本项目基于 **GNU General Public License v3.0 (GPLv3)** 开源。详见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。

@@ -1950,7 +1950,7 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
               <div className="rounded-lg border border-[#262626] bg-[#141414] px-4 py-3 flex items-center gap-3">
                 <img src={brand.logo_url || valtisLogoPng} alt={brand.name || 'VALTIS'} className="w-8 h-8 rounded-lg object-contain" />
                 <div>
-                  <div className="text-xs font-semibold text-[#EDEDED]">{brand.name && brand.name !== 'VALTIS_NEXT' ? brand.name : 'VALTIS'} 1.4.4</div>
+                  <div className="text-xs font-semibold text-[#EDEDED]">{brand.name && brand.name !== 'VALTIS_NEXT' ? brand.name : 'VALTIS'} 1.4.5</div>
                   <div className="text-[11px] font-mono text-[#5A5A5A]">GPL-3.0 · sing-box 1.14.9 + Xray 26.11.9 · Windows / Linux / macOS</div>
                 </div>
               </div>

@@ -60,6 +60,7 @@ import { Health, QuickStatus } from '../../wailsjs/valtis-next/backend/probe/mod
 import type { FullProbeProgress } from '../stores/useServersStore'
 import { useAppearanceStore } from '../stores/useAppearanceStore'
 import { copyWithToast } from '../utils/clipboard'
+import { buildHashtagChips, tagToneClasses } from '../utils/hashtags'
 import { detectAegisGear, formatProtocolLabel, isAegisProfile } from '../utils/protocolLabel'
 import { cardFontClass, LocationDivider } from './CardStyleModal'
 import { ConfirmModal } from './ConfirmModal'
@@ -325,16 +326,10 @@ export const ServerList: React.FC<ServerListProps> = ({
   const overrides = customSnap?.overrides || {}
   const deletedList = customSnap?.deleted || []
 
-  const allTags = useMemo(() => {
-    const set = new Set<string>(['VIP', 'Игры', '4K', 'AI'])
-    for (const ov of Object.values(overrides)) {
-      for (const t of ov?.tags || []) set.add(t)
-    }
-    for (const s of subscriptions) {
-      for (const t of s.tags || []) set.add(t)
-    }
-    return Array.from(set)
-  }, [overrides, subscriptions])
+  const { chips: tagChips, tagsByProfileId } = useMemo(
+    () => buildHashtagChips(profiles, subscriptions, overrides, probeResults),
+    [profiles, subscriptions, overrides, probeResults],
+  )
 
   const filtered = useMemo(() => {
     let base =
@@ -344,34 +339,23 @@ export const ServerList: React.FC<ServerListProps> = ({
           ? profiles.filter((p) => isAegisProfile(p))
           : profiles.filter((p) => p.protocol === protocolFilter)
     if (tagFilter !== 'ALL') {
-      const subTagsById = new Map<string, string[]>()
-      for (const s of subscriptions) {
-        subTagsById.set(s.id, s.tags || [])
-      }
-      base = base.filter((p) => {
-        const locTags = overrides[p.id]?.tags || []
-        const subTags = p.subId ? subTagsById.get(p.subId) || [] : []
-        return locTags.includes(tagFilter) || subTags.includes(tagFilter)
-      })
+      base = base.filter((p) => tagsByProfileId.get(p.id)?.has(tagFilter))
     }
     const q = searchQuery.trim().toLowerCase()
     if (q) {
       const lockedSubSet = new Set(subscriptions.filter((s) => s.hideServerIp).map((s) => s.id))
-      const subTagsById = new Map<string, string>()
-      for (const s of subscriptions) {
-        subTagsById.set(s.id, (s.tags || []).join(' ').toLowerCase())
-      }
+      const qTag = q.startsWith('#') ? q.slice(1) : q
       base = base.filter((p) => {
         const ov = overrides[p.id]
         const displayName = (ov?.customName || p.name).toLowerCase()
-        const tagsStr = ((ov?.tags || []).join(' ') + ' ' + (p.subId ? subTagsById.get(p.subId) || '' : '')).toLowerCase()
+        const effTags = Array.from(tagsByProfileId.get(p.id) || []).join(' ').toLowerCase()
         const grpStr = (ov?.group || '').toLowerCase()
         const protoStr = formatProtocolLabel(p).toLowerCase()
         const allowIPSearch = !(p.subId && lockedSubSet.has(p.subId))
         return (
           displayName.includes(q) ||
           (allowIPSearch && p.address.toLowerCase().includes(q)) ||
-          tagsStr.includes(q) ||
+          effTags.includes(qTag) ||
           grpStr.includes(q) ||
           protoStr.includes(q)
         )
@@ -383,7 +367,7 @@ export const ServerList: React.FC<ServerListProps> = ({
       const bDead = probeResults[b.id]?.autoDisabled ? 1 : 0
       return aDead - bDead
     })
-  }, [profiles, subscriptions, protocolFilter, tagFilter, searchQuery, overrides, probeResults, autoDisableDead])
+  }, [profiles, subscriptions, protocolFilter, tagFilter, searchQuery, overrides, probeResults, autoDisableDead, tagsByProfileId])
 
   const handleDropOn = async (targetId: string) => {
     setDragOverId(null)
@@ -1187,18 +1171,32 @@ export const ServerList: React.FC<ServerListProps> = ({
           </div>
 
           <div className="flex items-center gap-1 flex-wrap">
-            {allTags.map((t) => (
+            {tagFilter !== 'ALL' && (
               <button
-                key={t}
                 type="button"
-                onClick={() => setTagFilter(tagFilter === t ? 'ALL' : t)}
-                className={`vt-btn px-2 py-1 text-[11px] font-mono rounded-md ${
-                  tagFilter === t ? 'vt-btn-accent-soft' : 'vt-btn-secondary text-[#94A3B8]'
-                }`}
+                onClick={() => setTagFilter('ALL')}
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-mono rounded-md border border-white/15 bg-white/[0.06] text-[#CBD5E1] hover:text-white transition-colors"
               >
-                #{t}
+                Все теги
               </button>
-            ))}
+            )}
+            {tagChips.map((chip) => {
+              const active = tagFilter === chip.tag
+              return (
+                <Tooltip key={chip.tag} content={chip.tooltip}>
+                  <button
+                    type="button"
+                    onClick={() => setTagFilter(active ? 'ALL' : chip.tag)}
+                    className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-mono rounded-md border transition-colors ${tagToneClasses(chip.tone, active)}`}
+                  >
+                    <span>#{chip.tag}</span>
+                    <span className={`text-[10px] tabular-nums ${active ? 'opacity-90' : 'opacity-60'}`}>
+                      {chip.count}
+                    </span>
+                  </button>
+                </Tooltip>
+              )
+            })}
 
             {deletedList.length > 0 && onRestoreDeleted && (
               <Tooltip content="Показать удаленные локации (доступно восстановление в течение 7 дней)">

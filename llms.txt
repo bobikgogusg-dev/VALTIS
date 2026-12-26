@@ -1,4 +1,4 @@
-# VALTIS (v1.4.4)
+# VALTIS (v1.4.5)
 
 > Open-source cross-platform desktop VPN client (Windows 10/11 x64/ARM64/x86, Linux x64/ARM64 incl. Astra Linux / ALT Linux / RED OS / ChromeOS Crostini, macOS 12+ Apple Silicon/Intel/Universal + 13-target Headless CLI incl. Linux RISC-V/32-bit/ARMv7, FreeBSD x64/ARM64, OpenBSD x64) built on Wails v3 + Go + React/TypeScript with embedded sing-box 1.14, bundled Xray-core sidecar, native OS proxy/TUN engines, realistic Natural Earth 3D/2D map, strict proxy-only & per-location traffic accounting, 9-mode honest Ping 2.0 (`smart_universal` Top #1 default + owner custom ping + strict modes + Exit IP + 2-probe spike auto-recheck), per-subscription isolated settings & owner locks (`sub_policy.go`, adding Key #2 never resets Key #1), custom sounds & notifications (5 presets + `.wav`/`.mp3`/`.ogg` upload <= 2 MB + DND + templates), UI appearance customization (`appearance.go`), interactive Beginner Tour & FAQ, tolerant URI + Xray JSON parser, MSI in-place upgrade, and VALTIS-Aegis 5-gear protocol.
 
