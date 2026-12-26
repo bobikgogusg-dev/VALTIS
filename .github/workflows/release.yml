@@ -450,46 +450,53 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.publish_release == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VER: ${{ needs.build-windows.outputs.version }}
+          REPO: ${{ github.repository }}
         run: |
-          VER="${{ needs.build-windows.outputs.version }}"
+          set -euo pipefail
           TAG="v${VER}"
-          SHA_BLOCK="$(cat release-assets/SHA256SUMS.txt)"
-          cat > release_notes.md <<EOF
-          # VALTIS ${TAG} (Fix: Fast & Accurate Ping, VPN On/Off Resilience, Honest Timeout Statuses)
+          python3 - <<'PY'
+          import os, pathlib
+          ver = os.environ["VER"]
+          tag = f"v{ver}"
+          sha_block = pathlib.Path("release-assets/SHA256SUMS.txt").read_text(encoding="utf-8").strip()
+          notes = f"""# VALTIS {tag} (Windows, Linux, macOS & Headless CLI)
 
-          **Fix release** focused on making Ping & Availability testing 2-4x faster, strictly step-by-step top-down by default, reliable with VPN both ON and OFF, and crystal clear about server health vs measurement timeouts (`Работает (пинг н/д)` / `Таймаут замера` / `Не работает` with `(i)` explanation).
+          Cross-platform desktop VPN client built on **Wails v3 + Go + React/TypeScript** with embedded **sing-box 1.14** (native AnyTLS), bundled **Xray-core** sidecar (XHTTP + ML-KEM-768 + full multi-outbound JSON balancers), WFP Kill Switch, 9-mode Ping 2.0, per-subscription isolated settings, and the 5-gear wave-adaptive **VALTIS-Aegis** protocol.
 
-          ### Key Fixes in ${TAG}
-          - **Faster ping (2-4x):** unified 48-node shared Xray batch (10 concurrent workers), 2-slot shared-bridge pacer, 12-worker sing-box pool, and crisp 3s / 4.5s (active VPN) timeouts.
-          - **VPN ON & OFF reliability:** automatic physical NIC binding (`default_interface`) with safe fallback + active-VPN headroom so testing while connected does not loop or drop your active tunnel.
-          - **Honest timeout vs dead classification:** backend TCP/TLS reachability fallback now runs even when server IPs are owner-hidden (IP never leaves Go backend), labeling live servers whose HTTP probe timed out as `Работает (пинг н/д)` + `(i)` info instead of fake dead/timeout.
-          - **Step-by-step top-down order:** strict `top_down` default emission with balanced 700ms head-of-line pacing.
+          ### Highlights in {tag}
+          - **Native AUTO & LTE-AUTO Xray JSON Balancers:** full support for Happ/INCY JSON arrays (`balancers`, `burstObservatory`, `leastLoad`) and `trojan://...?type=xhttp` with hardened loopback sidecar execution (`allowInsecure=false`, strict `masterKeyLog`/SSRF/direct-route stripping, `hide-server-ip` redaction).
+          - **VALTIS-Aegis & Tunnel Hardening:** fail-closed loopback wave autopilot probes, atomic gear shift CAS rollback, fail-closed provider policy revocation, and authenticated Windows TProxy mixed inbound.
+          - **Ping 2.0, Per-Sub Isolation & Customization:** 9 honest ping modes (`smart_universal` Top #1 default), isolated per-subscription settings and owner locks, custom notification sounds, UI appearance themes, and interactive Beginner Tour & FAQ.
+          - **3-Language Documentation (EN / RU / 中文):** complete user guides and step-by-step instructions on using enhanced protocols (`VALTIS-Aegis`, XHTTP, AnyTLS, AUTO JSON, Smart UA Router, single-port `:443`).
 
           ## Smart Auto-Installers (Auto-Detect OS, Distro, Arch + SHA-256 Verify)
           - **Windows 10/11 (PowerShell, x64 / ARM64 / x86):**
-            \`irm https://raw.githubusercontent.com/bobikgogusg-dev/VALTIS/main/scripts/install-valtis.ps1 | iex\`
-          - **Linux (Ubuntu, Debian, Mint, Astra Linux, ALT Linux, RED OS, Fedora, openSUSE, Arch) + macOS + FreeBSD:**
-            \`curl -fsSL https://raw.githubusercontent.com/bobikgogusg-dev/VALTIS/main/scripts/install-valtis.sh | bash\`
+            `irm https://raw.githubusercontent.com/bobikgogusg-dev/VALTIS/main/scripts/install-valtis.ps1 | iex`
+          - **Linux (Ubuntu, Debian, Mint, Astra Linux, ALT Linux, RED OS, Fedora, openSUSE, Arch, ChromeOS Crostini) + macOS + FreeBSD + OpenBSD:**
+            `curl -fsSL https://raw.githubusercontent.com/bobikgogusg-dev/VALTIS/main/scripts/install-valtis.sh | bash`
 
           ## Downloads by OS
-          - **Windows 10/11:** \`VALTIS-${VER}-x64.msi\`, \`VALTIS-${VER}-arm64.msi\`, \`VALTIS-${VER}-x86.msi\` (in-place upgrade preserves all keys and settings) + portable \`.zip\`
-          - **macOS:** \`VALTIS-${VER}-macos-universal.dmg\` / \`.pkg\` (Apple Silicon + Intel), plus separate \`arm64\` and \`amd64\`
-          - **Linux (x64 & ARM64):** \`.deb\` (Ubuntu/Debian/Mint/Astra Linux/ChromeOS Crostini), \`.rpm\` (Fedora/RHEL/RED OS/ALT Linux/openSUSE), \`.AppImage\` (universal desktop), \`.tar.gz\`
-          - **Headless CLI (13 targets: Linux x64/ARM64/32-bit/ARMv7/RISC-V, FreeBSD x64/ARM64, OpenBSD x64, macOS, Windows):** \`VALTIS-${VER}-cli-headless-all.tar.gz\`
-          - **Auto-Installers:** \`install-valtis.ps1\`, \`install-valtis.sh\`
+          - **Windows 10/11:** `VALTIS-{ver}-x64.msi`, `VALTIS-{ver}-arm64.msi`, `VALTIS-{ver}-x86.msi` (in-place upgrade preserves all keys and settings) + portable `.zip`
+          - **macOS:** `VALTIS-{ver}-macos-universal.dmg` / `.pkg` (Apple Silicon + Intel), plus separate `arm64` and `amd64`
+          - **Linux (x64 & ARM64):** `.deb` (Ubuntu/Debian/Mint/Astra Linux/ChromeOS Crostini), `.rpm` (Fedora/RHEL/RED OS/ALT Linux/openSUSE), `.AppImage` (universal desktop), `.tar.gz`
+          - **Headless CLI (13 targets: Linux x64/ARM64/32-bit/ARMv7/RISC-V, FreeBSD x64/ARM64, OpenBSD x64, macOS, Windows):** `VALTIS-{ver}-cli-headless-all.tar.gz`
+          - **Auto-Installers:** `install-valtis.ps1`, `install-valtis.sh`
 
-          > **Signing & Verification:** Every asset is verified against \`SHA256SUMS.txt\`. Windows Authenticode signing via SignPath Foundation is wired in CI (once SignPath approves the project, SmartScreen warnings disappear automatically; until then, verify SHA-256 and click More info -> Run anyway). On macOS without an Apple Developer ID, open via Right-Click -> Open or \`xattr -dr com.apple.quarantine /Applications/VALTIS.app\`.
+          > **Signing & Verification:** Every asset is verified against `SHA256SUMS.txt`. Windows Authenticode signing via SignPath Foundation is wired in CI (verify SHA-256 before running). On macOS without an Apple Developer ID, open via Right-Click -> Open or `xattr -dr com.apple.quarantine /Applications/VALTIS.app`.
 
           ## SHA256SUMS.txt
-          \`\`\`
-          ${SHA_BLOCK}
-          \`\`\`
-          EOF
+          ```
+          {sha_block}
+          ```
+          """
+          pathlib.Path("release_notes.md").write_text("\n".join(line[10:] if line.startswith("          ") else line for line in notes.splitlines()) + "\n", encoding="utf-8")
+          PY
 
-          REPO="${{ github.repository }}"
+          TITLE="VALTIS ${TAG} (Windows, Linux, macOS & CLI)"
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --repo "$REPO" --clobber
-            gh release edit "$TAG" --repo "$REPO" --title "VALTIS ${TAG} (Fix: Ping Speed, VPN On/Off & Honest Statuses)" --notes-file release_notes.md
+            gh release edit "$TAG" --repo "$REPO" --title "$TITLE" --notes-file release_notes.md
           else
-            gh release create "$TAG" release-assets/* --repo "$REPO" --title "VALTIS ${TAG} (Fix: Ping Speed, VPN On/Off & Honest Statuses)" --notes-file release_notes.md
+            gh release create "$TAG" release-assets/* --repo "$REPO" --title "$TITLE" --notes-file release_notes.md
           fi
