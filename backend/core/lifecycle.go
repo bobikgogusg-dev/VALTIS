@@ -191,8 +191,12 @@ func (e *SingBoxEngine) handleXrayUnexpectedExit(sc *XraySidecar, errText string
 		e.mu.Unlock()
 		return
 	}
+	keepKillSwitch := e.lastCfg.KillSwitch
 	e.appendLogLocked("ERR", "[XRAY-WATCHDOG] "+msg)
-	e.stopLocked()
+	if keepKillSwitch {
+		e.appendLogLocked("WARN", "[KILLSWITCH] Fail-closed: WFP-блокировка остается активной после сбоя Xray до переподключения или нажатия «Отключить»")
+	}
+	e.stopLockedWithOptions(keepKillSwitch)
 	e.metrics.LastError = msg
 	cb := e.onCrash
 	e.mu.Unlock()
@@ -230,6 +234,7 @@ func (e *SingBoxEngine) Start(cfg RuntimeConfig) error {
 		}
 		launchedXray = sc
 		cfg.XrayBypassHost = cfg.Profile.Address
+		cfg.XrayBypassHosts = ExtractXrayOutboundHosts(cfg.Profile)
 		cfg.XrayBinaryPath = sc.BinaryPath()
 		cfg.Profile.Outbound = map[string]any{
 			"type":        "socks",
@@ -429,6 +434,10 @@ func (e *SingBoxEngine) Stop() error {
 }
 
 func (e *SingBoxEngine) stopLocked() {
+	e.stopLockedWithOptions(false)
+}
+
+func (e *SingBoxEngine) stopLockedWithOptions(keepKillSwitch bool) {
 	e.sessionGen++
 	if e.remoteActive && e.remoteTUN != nil {
 		_ = e.remoteTUN.StopTUN()
@@ -463,8 +472,9 @@ func (e *SingBoxEngine) stopLocked() {
 	e.lastDnBytes = 0
 	e.appendLogLocked("INFO", "sing-box core stopped")
 
-	// During atomic hot-reload / autopilot gear shift, keep WFP Kill Switch armed (never drop firewall to StateIdle!).
-	if !e.reloading {
+	// During atomic hot-reload, autopilot gear shift, or unexpected Xray crash with Kill Switch ON,
+	// keep WFP Kill Switch ARMED fail-closed (never drop firewall to StateIdle until explicit Disconnect!).
+	if !e.reloading && !keepKillSwitch {
 		for _, h := range e.hooks {
 			_ = h(state.StateIdle, e.lastCfg)
 		}

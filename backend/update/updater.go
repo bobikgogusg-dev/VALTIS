@@ -12,6 +12,7 @@ import (
 	"math/rand"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -171,7 +172,7 @@ func (u *Updater) Check() (CheckResult, error) {
 	if err := VerifyManifest(m, pub); err != nil {
 		return CheckResult{CurrentVersion: cur, Verified: false, Message: err.Error()}, err
 	}
-	avail := m.Version != "" && m.Version != cur
+	avail := compareSemver(m.Version, cur) > 0
 	msg := "Установлена актуальная версия"
 	if avail {
 		msg = fmt.Sprintf("Доступно подписанное обновление %s", m.Version)
@@ -184,6 +185,34 @@ func (u *Updater) Check() (CheckResult, error) {
 		Manifest:        &m,
 		Message:         msg,
 	}, nil
+}
+
+func compareSemver(a, b string) int {
+	parse := func(v string) [4]int {
+		v = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(v, "v"), "V"))
+		if idx := strings.IndexAny(v, "-+"); idx >= 0 {
+			v = v[:idx]
+		}
+		var parts [4]int
+		for i, seg := range strings.Split(v, ".") {
+			if i >= 4 {
+				break
+			}
+			n, _ := strconv.Atoi(strings.TrimSpace(seg))
+			parts[i] = n
+		}
+		return parts
+	}
+	pa, pb := parse(a), parse(b)
+	for i := 0; i < 4; i++ {
+		if pa[i] > pb[i] {
+			return 1
+		}
+		if pa[i] < pb[i] {
+			return -1
+		}
+	}
+	return 0
 }
 
 // Apply downloads the binary referenced in manifest, verifies Ed25519 signature + SHA-256 hash,

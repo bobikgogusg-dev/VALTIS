@@ -201,10 +201,15 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
     return () => window.removeEventListener('focus', onFocus)
   }, [])
 
-  const activeProfile = useMemo(
-    () => profiles.find((p) => p.id === activeProfileId) || profiles[0] || null,
-    [profiles, activeProfileId],
-  )
+  const isLTEName = (name: string) =>
+    /(?:^|[^a-zа-яё0-9])(lte|лте|4g|5g|моб|mobile)(?:[^a-zа-яё0-9]|$)|белые списки|белый список|whitelist|cellular/i.test(
+      name || '',
+    )
+  const activeProfile = useMemo(() => {
+    const exact = profiles.find((p) => p.id === activeProfileId)
+    if (exact) return exact
+    return profiles.find((p) => !isLTEName(p.name)) || null
+  }, [profiles, activeProfileId])
   const activeSubLockedIP = useMemo(() => {
     if (!activeProfile?.subId) return false
     const sub = subscriptions.find((s) => s.id === activeProfile.subId)

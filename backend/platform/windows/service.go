@@ -93,7 +93,29 @@ func (pm *PlatformManager) onCoreStateChange(st state.ConnectionState, cfg core.
 					break
 				}
 			}
-			if err := pm.killSwitch.Enable(serverAddr, tunIface); err != nil {
+			var allowList []string
+			seenAllow := map[string]bool{}
+			addAllow := func(h string) {
+				h = strings.TrimSpace(h)
+				if h == "" {
+					return
+				}
+				k := strings.ToLower(h)
+				if seenAllow[k] {
+					return
+				}
+				seenAllow[k] = true
+				allowList = append(allowList, h)
+			}
+			addAllow(serverAddr)
+			if cfg.ChainEntryOutbound == nil {
+				addAllow(cfg.XrayBypassHost)
+				for _, bh := range cfg.XrayBypassHosts {
+					addAllow(bh)
+				}
+			}
+			allowedEndpoints := strings.Join(allowList, ",")
+			if err := pm.killSwitch.Enable(allowedEndpoints, tunIface); err != nil {
 				return err
 			}
 		}

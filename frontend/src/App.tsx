@@ -146,10 +146,15 @@ function AppShell() {
   const isConnected = status?.state === 'CONNECTED'
   const isConnecting = status?.state === 'CONNECTING' || status?.state === 'RECONNECTING'
 
-  const activeProfile = useMemo(
-    () => profiles.find((p) => p.id === activeProfileId) || profiles[0] || null,
-    [profiles, activeProfileId],
-  )
+  const isLTEName = (name: string) =>
+    /(?:^|[^a-zа-яё0-9])(lte|лте|4g|5g|моб|mobile)(?:[^a-zа-яё0-9]|$)|белые списки|белый список|whitelist|cellular/i.test(
+      name || '',
+    )
+  const activeProfile = useMemo(() => {
+    const exact = profiles.find((p) => p.id === activeProfileId)
+    if (exact) return exact
+    return profiles.find((p) => !isLTEName(p.name)) || null
+  }, [profiles, activeProfileId])
   const activeProbe = activeProfile ? probeResults[activeProfile.id] : undefined
 
   const handleToggleConnect = useCallback(async () => {

@@ -476,7 +476,7 @@ func (o *Orchestrator) RecordQuickResult(qr QuickResult) ProbeResult {
 		return res
 	}
 
-	isAlive := qr.Status == QuickStatusOK || qr.Status == QuickStatusDegraded
+	isAlive := (qr.Status == QuickStatusOK || qr.Status == QuickStatusDegraded) && qr.LatencyMs >= 0
 	method := firstLayerNonEmpty(qr.Method, LayerTCP)
 	layerLatency := qr.LatencyMs
 	if !isAlive {
@@ -534,15 +534,16 @@ func (o *Orchestrator) RecordQuickResult(qr QuickResult) ProbeResult {
 			}
 		} else if qr.Status != QuickStatusUnknown {
 			if qr.TCPFallbackOK {
-				// P2 Fix 8: TCP/TLS handshake succeeded while URLTest failed -> degraded, NOT dead!
-				resLocationAlive = true
-				resQuickStatus = QuickStatusDegraded
-				resProtoDetail = "TCP OK, URLTest timeout"
+				// TCP port answered, but actual proxy URLTest failed -> NEVER mark as working/alive!
+				tr.consecutiveFails++
+				resLocationAlive = false
+				resQuickStatus = qr.Status
+				resProtoDetail = "TCP порт открыт, но прокси не ответил (таймаут)"
 				if qr.ErrorCode != "" && qr.ErrorCode != "timeout" {
-					resProtoDetail = fmt.Sprintf("TCP OK, URLTest %s", qr.ErrorCode)
+					resProtoDetail = fmt.Sprintf("TCP порт открыт, ошибка прокси: %s", qr.ErrorCode)
 				}
-				resHealth = HealthYellow
-				resReason = resProtoDetail
+				resHealth = HealthRed
+				resReason = firstNonEmpty(qr.ErrorCode, "timeout")
 				resAutoDisabled = false
 			} else {
 				tr.consecutiveFails++

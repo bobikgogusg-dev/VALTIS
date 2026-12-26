@@ -591,10 +591,10 @@ func parseOwnerUpdatesMetadata(pickMeta func(keys ...string) string, sub *Subscr
 	}
 	var parsed []SubscriptionUpdateCard
 
-	// Format A: JSON array or single JSON object in `valtis-updates` / `x-valtis-updates` / `sub-updates` / `changelog`
-	rawUpdates := strings.TrimSpace(pickMeta("valtis-updates", "x-valtis-updates", "sub-updates", "profile-updates", "x-valtis-changelog", "changelog"))
+	// Format A: JSON array or single JSON object in `valtis-updates` / `x-valtis-updates` / `sub-updates` / `changelog` / `valtis-announce`
+	// Parse JSON BEFORE converting literal `\n` so valid JSON string escapes are never corrupted!
+	rawUpdates := strings.TrimSpace(pickMeta("valtis-updates", "x-valtis-updates", "sub-updates", "profile-updates", "x-valtis-changelog", "changelog", "valtis-announce", "x-valtis-announce"))
 	if rawUpdates != "" {
-		rawUpdates = strings.ReplaceAll(rawUpdates, `\n`, "\n")
 		if strings.HasPrefix(rawUpdates, "[") {
 			var arr []SubscriptionUpdateCard
 			if json.Unmarshal([]byte(rawUpdates), &arr) == nil {
@@ -607,9 +607,10 @@ func parseOwnerUpdatesMetadata(pickMeta func(keys ...string) string, sub *Subscr
 			}
 		} else {
 			// Plain text fallback: "Title | Body" or multiline text
-			title := "Обновление ключа"
-			body := rawUpdates
-			if parts := strings.SplitN(rawUpdates, "|", 2); len(parts) == 2 && strings.TrimSpace(parts[0]) != "" && strings.TrimSpace(parts[1]) != "" {
+			plain := strings.ReplaceAll(rawUpdates, `\n`, "\n")
+			title := "Объявление"
+			body := plain
+			if parts := strings.SplitN(plain, "|", 2); len(parts) == 2 && strings.TrimSpace(parts[0]) != "" && strings.TrimSpace(parts[1]) != "" {
 				title = strings.TrimSpace(parts[0])
 				body = strings.TrimSpace(parts[1])
 			}
@@ -623,17 +624,17 @@ func parseOwnerUpdatesMetadata(pickMeta func(keys ...string) string, sub *Subscr
 	}
 
 	// Format B: Simple individual headers (`valtis-update-title` + `valtis-update-body` + optional badge/tone/date/url)
-	uTitle := strings.TrimSpace(pickMeta("valtis-update-title", "x-valtis-update-title", "update-title"))
-	uBody := strings.TrimSpace(pickMeta("valtis-update-body", "x-valtis-update-body", "update-body"))
+	uTitle := strings.TrimSpace(pickMeta("valtis-update-title", "x-valtis-update-title", "update-title", "announce-title"))
+	uBody := strings.TrimSpace(pickMeta("valtis-update-body", "x-valtis-update-body", "update-body", "announce-body"))
 	if uTitle != "" || uBody != "" {
 		uBody = strings.ReplaceAll(uBody, `\n`, "\n")
 		parsed = append(parsed, SubscriptionUpdateCard{
-			Title: firstNonEmpty(uTitle, "Обновление ключа"),
+			Title: firstNonEmpty(uTitle, "Объявление"),
 			Body:  uBody,
 			Badge: strings.TrimSpace(pickMeta("valtis-update-badge", "x-valtis-update-badge")),
 			Tone:  strings.TrimSpace(pickMeta("valtis-update-tone", "x-valtis-update-tone")),
 			Date:  strings.TrimSpace(pickMeta("valtis-update-date", "x-valtis-update-date")),
-			URL:   strings.TrimSpace(pickMeta("valtis-update-url", "x-valtis-update-url")),
+			URL:   strings.TrimSpace(pickMeta("valtis-update-url", "x-valtis-update-url", "announce-url")),
 		})
 	}
 
@@ -654,7 +655,7 @@ func parseOwnerUpdatesMetadata(pickMeta func(keys ...string) string, sub *Subscr
 			continue
 		}
 		if title == "" {
-			title = fmt.Sprintf("Обновление #%d", i+1)
+			title = fmt.Sprintf("Объявление #%d", i+1)
 		}
 		badge := sanitizeMetadataText(c.Badge, 24)
 		dateStr := sanitizeMetadataText(c.Date, 32)
@@ -674,13 +675,20 @@ func parseOwnerUpdatesMetadata(pickMeta func(keys ...string) string, sub *Subscr
 			URL:   safeURL,
 		}
 		clean = append(clean, card)
+		// Hash ALL rendered fields so badge, tone, or URL updates also trigger the unread bell!
 		hashBuf.WriteString(card.ID)
 		hashBuf.WriteByte('|')
 		hashBuf.WriteString(card.Title)
 		hashBuf.WriteByte('|')
 		hashBuf.WriteString(card.Body)
 		hashBuf.WriteByte('|')
+		hashBuf.WriteString(card.Badge)
+		hashBuf.WriteByte('|')
+		hashBuf.WriteString(card.Tone)
+		hashBuf.WriteByte('|')
 		hashBuf.WriteString(card.Date)
+		hashBuf.WriteByte('|')
+		hashBuf.WriteString(card.URL)
 		hashBuf.WriteByte('\n')
 	}
 	if len(clean) > 0 {
@@ -1329,7 +1337,8 @@ func parseTrojanURI(raw string) (Profile, error) {
 		"tls": map[string]any{
 			"enabled":     true,
 			"server_name": firstNonEmpty(q.Get("sni"), host),
-			"insecure":    q.Get("allowInsecure") == "1" || q.Get("insecure") == "1",
+			// Hardened: ignore untrusted allowInsecure=1 / insecure=1 from imported URIs to prevent MITM downgrade.
+			"insecure": false,
 		},
 	}
 	switch strings.ToLower(strings.TrimSpace(q.Get("type"))) {

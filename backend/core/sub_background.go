@@ -319,23 +319,25 @@ func (s *CoreService) activeLocalSubscriptionProxyURL() string {
 	}
 	s.mu.RLock()
 	tEng := s.tunnelEng
+	runMode := strings.ToLower(strings.TrimSpace(s.runningTunnelMode))
 	s.mu.RUnlock()
 
 	if tEng != nil {
 		st := tEng.Status()
-		if st.ActiveMode == "tun" || st.Config.UsesTUN() {
-			// In TUN mode the OS routing table already routes traffic cleanly through TUN.
-			return ""
-		}
 		authPrefix := ""
 		if u := strings.TrimSpace(st.Config.Username); u != "" {
 			authPrefix = url.UserPassword(u, st.Config.Password).String() + "@"
 		}
+		// Prefer an active local HTTP/SOCKS5 inbound whenever listening (including Mixed mode and split routing)
+		// so subscription refreshes ALWAYS exit through the VPN tunnel even if split routing defaults to direct!
 		if hp := st.ActivePorts["http"]; hp > 0 {
 			return fmt.Sprintf("http://%s127.0.0.1:%d", authPrefix, hp)
 		}
 		if sp := st.ActivePorts["socks5"]; sp > 0 {
 			return fmt.Sprintf("socks5://%s127.0.0.1:%d", authPrefix, sp)
+		}
+		if runMode == "tun" || st.ActiveMode == "tun" {
+			return ""
 		}
 	}
 	return ""

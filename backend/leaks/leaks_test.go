@@ -15,14 +15,14 @@ func TestLeakGuardDNSFailClosedIPv6AndWebRTC(t *testing.T) {
 	pol.WebRTCProbeURL = srv.URL
 	g := NewGuard(pol)
 
-	// 1. Default DoH + blocked untunneled IPv6 => safe
+	// 1. Default DoH + blocked untunneled IPv6 without live DNS probe => DNS is honest "unverified" (never fake "safe")
 	g.SetHostIPv6Detector(func() bool { return true })
 	rep, err := g.Evaluate(context.Background(), true)
 	if err != nil {
 		t.Fatalf("expected no error under DoH + blocked IPv6, got %v", err)
 	}
-	if rep.DNS.Status != "safe" || rep.IPv6.Status != "safe" || rep.WebRTC.Guidance == "" {
-		t.Fatalf("unexpected safe report: %+v", rep)
+	if rep.DNS.Status != "unverified" || rep.IPv6.Status != "safe" || rep.WebRTC.Guidance == "" {
+		t.Fatalf("unexpected unverified/safe report: %+v", rep)
 	}
 
 	// 2. Simulated DNS query bypassing tunnel => FAIL-CLOSED!

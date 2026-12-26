@@ -24,6 +24,12 @@ Set-Location $RepoRoot
 $tags = "production,with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,wv2runtime.browser,badlinkname"
 $testTags = "with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,badlinkname"
 $appVersion = $Version
+$buildRev = 2
+try {
+    $cnt = [int](git rev-list --count HEAD 2>$null)
+    if ($cnt -gt 0) { $buildRev = [Math]::Min(65534, $cnt) }
+} catch {}
+$peVersion = "$appVersion.$buildRev"
 $gitCommit = (git rev-parse --short HEAD 2>$null)
 if ([string]::IsNullOrWhiteSpace($gitCommit)) { $gitCommit = "dev" }
 $gitCommitUnix = (git show -s --format=%ct HEAD 2>$null)
@@ -99,7 +105,7 @@ foreach ($a in $archList) {
     Remove-Item -Force -ErrorAction SilentlyContinue "$RepoRoot\rsrc_windows_*.syso"
 
     try {
-        & $goWinres.Source make --in "$RepoRoot\winres\winres.json" --arch $a --out "$RepoRoot\rsrc"
+        & $goWinres.Source make --in "$RepoRoot\winres\winres.json" --arch $a --file-version $peVersion --product-version $peVersion --out "$RepoRoot\rsrc"
         if ($LASTEXITCODE -ne 0) { throw "go-winres failed for $a" }
 
         $env:GOOS = "windows"

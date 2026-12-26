@@ -29,6 +29,7 @@ export class DeletedLocation {
     "address": string;
     "port": number;
     "rawUri": string;
+    "rawXrayJson"?: string;
     "country": string;
     "deletedAt": string;
 

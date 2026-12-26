@@ -298,8 +298,9 @@ func TestWFPFailClosedWhenTUNAdapterMissing(t *testing.T) {
 	if sawBlockAll {
 		t.Fatal("FAIL-CLOSED VIOLATION: BLOCK-ALL filter was installed without permitting TUN adapter")
 	}
-	if !closed || len(deleted) != len(added) || w.ActiveFilterCount() != 0 {
-		t.Fatalf("expected full rollback on missing TUN LUID: added=%d deleted=%d closed=%v active=%d",
+	// Pre-resolving TUN LUID before touching WFP means zero filters added and zero sessions opened (or full rollback if opened).
+	if (len(added) > 0 && (!closed || len(deleted) != len(added))) || w.ActiveFilterCount() != 0 {
+		t.Fatalf("expected clean fail-closed abort on missing TUN LUID: added=%d deleted=%d closed=%v active=%d",
 			len(added), len(deleted), closed, w.ActiveFilterCount())
 	}
 }

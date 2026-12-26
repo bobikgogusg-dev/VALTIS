@@ -108,6 +108,7 @@ type RuntimeConfig struct {
 	SplitProcs           []string                       `json:"splitProcs"`
 	PacketTuning         *packet.TuningConfig           `json:"packetTuning,omitempty"`
 	XrayBypassHost       string                         `json:"xrayBypassHost,omitempty"`
+	XrayBypassHosts      []string                       `json:"xrayBypassHosts,omitempty"`
 	XrayBinaryPath       string                         `json:"xrayBinaryPath,omitempty"`
 	ChainEntryOutbound   map[string]any                 `json:"chainEntryOutbound,omitempty"`
 	SRSCacheDir          string                         `json:"srsCacheDir,omitempty"`
@@ -343,42 +344,68 @@ func BuildSingBoxJSON(cfg RuntimeConfig) ([]byte, error) {
 	}
 
 	// Prevent TUN routing loops when sing-box chains into our bundled Xray-core sidecar process:
-	// prefer exact canonical process_path (prevents basename spoofing by spyware renamed xray.exe).
+	// prefer exact canonical process_path (prevents basename spoofing by spyware renamed xray.exe),
+	// and exclude ALL physical transport endpoints (including multi-outbound JSON balancer servers).
+	var allXrayBypassHosts []string
+	seenBypassHost := map[string]bool{}
+	addBypassHost := func(h string) {
+		h = strings.TrimSpace(h)
+		if h == "" {
+			return
+		}
+		k := strings.ToLower(h)
+		if seenBypassHost[k] {
+			return
+		}
+		seenBypassHost[k] = true
+		allXrayBypassHosts = append(allXrayBypassHosts, h)
+	}
+	addBypassHost(cfg.XrayBypassHost)
+	for _, h := range cfg.XrayBypassHosts {
+		addBypassHost(h)
+	}
+
 	var xrayDirectRules []map[string]any
-	if bypassHost := strings.TrimSpace(cfg.XrayBypassHost); bypassHost != "" {
+	var xrayBypassDomains []string
+	if len(allXrayBypassHosts) > 0 || strings.TrimSpace(cfg.XrayBinaryPath) != "" {
 		if xp := strings.TrimSpace(cfg.XrayBinaryPath); xp != "" {
 			xrayDirectRules = append(xrayDirectRules, map[string]any{"process_path": []string{xp}, "outbound": "direct"})
 		} else {
 			xrayDirectRules = append(xrayDirectRules, map[string]any{"process_name": []string{"xray.exe", "xray"}, "outbound": "direct"})
 		}
 		var excludeCIDRs []string
-		if ip := net.ParseIP(bypassHost); ip != nil {
-			if ip4 := ip.To4(); ip4 != nil {
-				cidr := ip4.String() + "/32"
-				excludeCIDRs = append(excludeCIDRs, cidr)
-				xrayDirectRules = append(xrayDirectRules, map[string]any{"ip_cidr": []string{cidr}, "outbound": "direct"})
-			} else {
-				cidr := ip.String() + "/128"
-				excludeCIDRs = append(excludeCIDRs, cidr)
-				xrayDirectRules = append(xrayDirectRules, map[string]any{"ip_cidr": []string{cidr}, "outbound": "direct"})
+		seenCIDR := map[string]bool{}
+		addCIDR := func(c string) {
+			if c != "" && !seenCIDR[c] {
+				seenCIDR[c] = true
+				excludeCIDRs = append(excludeCIDRs, c)
 			}
-		} else {
-			xrayDirectRules = append(xrayDirectRules, map[string]any{"domain": []string{bypassHost}, "outbound": "direct"})
-			if ips, err := net.LookupIP(bypassHost); err == nil {
-				for _, ip := range ips {
-					if ip4 := ip.To4(); ip4 != nil {
-						cidr := ip4.String() + "/32"
-						excludeCIDRs = append(excludeCIDRs, cidr)
-						xrayDirectRules = append(xrayDirectRules, map[string]any{"ip_cidr": []string{cidr}, "outbound": "direct"})
-					} else if len(ip) == net.IPv6len {
-						cidr := ip.String() + "/128"
-						excludeCIDRs = append(excludeCIDRs, cidr)
-						xrayDirectRules = append(xrayDirectRules, map[string]any{"ip_cidr": []string{cidr}, "outbound": "direct"})
+		}
+		for _, bypassHost := range allXrayBypassHosts {
+			if ip := net.ParseIP(bypassHost); ip != nil {
+				if ip4 := ip.To4(); ip4 != nil {
+					addCIDR(ip4.String() + "/32")
+				} else {
+					addCIDR(ip.String() + "/128")
+				}
+			} else {
+				xrayBypassDomains = append(xrayBypassDomains, bypassHost)
+				if ips, err := net.LookupIP(bypassHost); err == nil {
+					for _, ip := range ips {
+						if ip4 := ip.To4(); ip4 != nil {
+							addCIDR(ip4.String() + "/32")
+						} else if len(ip) == net.IPv6len {
+							addCIDR(ip.String() + "/128")
+						}
 					}
 				}
 			}
 		}
+		if len(xrayBypassDomains) > 0 {
+			xrayDirectRules = append(xrayDirectRules, map[string]any{"domain": xrayBypassDomains, "outbound": "direct"})
+		}
 		if len(excludeCIDRs) > 0 {
+			xrayDirectRules = append(xrayDirectRules, map[string]any{"ip_cidr": excludeCIDRs, "outbound": "direct"})
 			for i := range inbounds {
 				if typ, _ := inbounds[i]["type"].(string); strings.EqualFold(typ, "tun") {
 					existing, _ := inbounds[i]["route_exclude_address"].([]string)
@@ -408,7 +435,7 @@ func BuildSingBoxJSON(cfg RuntimeConfig) ([]byte, error) {
 	cleanRules = orderedRules
 
 	var xrayDNSProcs []string
-	if strings.TrimSpace(cfg.XrayBypassHost) != "" {
+	if len(allXrayBypassHosts) > 0 || strings.TrimSpace(cfg.XrayBinaryPath) != "" {
 		xrayDNSProcs = []string{"xray.exe", "xray"}
 	}
 	effSplitMode := strings.ToLower(strings.TrimSpace(cfg.SplitMode))
@@ -436,12 +463,12 @@ func BuildSingBoxJSON(cfg RuntimeConfig) ([]byte, error) {
 		effDNSCfg.RUDirectDNS = false
 	}
 	dnsBlock := dnsconfig.BuildSingBoxDNSWithMode(effDNSCfg, effSplitMode, cfg.SplitProcs, xrayDNSProcs)
-	// If Xray sidecar connects to a domain-based server, resolve that host via dns-direct
+	// If Xray sidecar connects to any domain-based server(s), resolve ALL of them via dns-direct
 	// to prevent DNS bootstrap deadlock when TUN intercepts system DNS queries.
-	if bypassHost := strings.TrimSpace(cfg.XrayBypassHost); bypassHost != "" && net.ParseIP(bypassHost) == nil {
+	if len(xrayBypassDomains) > 0 {
 		existingRules, _ := dnsBlock["rules"].([]map[string]any)
 		dnsBlock["rules"] = append([]map[string]any{
-			{"domain": []string{bypassHost}, "server": "dns-direct"},
+			{"domain": xrayBypassDomains, "server": "dns-direct"},
 		}, existingRules...)
 	}
 

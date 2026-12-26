@@ -8,12 +8,20 @@
 param(
     [ValidateSet("x64", "arm64", "x86", "all")]
     [string]$Arch = "all",
-    [string]$Version = "1.3.0",
+    [string]$Version = "1.5.0",
+    [int]$BuildRev = 0,
     [string]$BuildsRoot = "..\VALTIS_Builds"
 )
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = (Resolve-Path "$PSScriptRoot\..").Path
+if ($BuildRev -le 0) {
+    try {
+        $cnt = [int](git -C $RepoRoot rev-list --count HEAD 2>$null)
+        if ($cnt -gt 0) { $BuildRev = [Math]::Min(65534, $cnt) }
+    } catch {}
+    if ($BuildRev -le 0) { $BuildRev = 2 }
+}
 if (-not [System.IO.Path]::IsPathRooted($BuildsRoot)) {
     $BuildsAbs = [System.IO.Path]::GetFullPath((Join-Path $RepoRoot $BuildsRoot))
 } else {
@@ -77,6 +85,7 @@ foreach ($a in $archList) {
             -ext WixToolset.UI.wixext `
             -culture ru-RU `
             -d "AppVersion=$Version" `
+            -d "BuildRev=$BuildRev" `
             -d "SourceExe=$srcExe" `
             -d "SourceWintun=$srcWintun" `
             -d "SourceXray=$srcXray" `

@@ -1249,6 +1249,15 @@ export function ResetAppearanceSettings(): $CancellablePromise<$models.Appearanc
 }
 
 /**
+ * ResetProfileOrder clears saved custom drag-and-drop ordering so locations follow the exact subscription key order.
+ */
+export function ResetProfileOrder(): $CancellablePromise<$models.Profile[]> {
+    return $Call.ByID(1481000159).then(($result: any) => {
+        return $$createType10($result);
+    });
+}
+
+/**
  * ResetProviderConfig clears Provider Mode and restores vanilla VALTIS_NEXT.
  */
 export function ResetProviderConfig(): $CancellablePromise<provider$0.ActiveState> {
@@ -1286,7 +1295,7 @@ export function ResetSubscriptionTSPU(subID: string): $CancellablePromise<$model
 }
 
 /**
- * ResetToSafeDefaults restores safe out-of-the-box defaults (Smart routing, DoH+AdBlock, Auto-switch push, Split off, Kill Switch off for split compatibility, 12h sub refresh).
+ * ResetToSafeDefaults restores safe out-of-the-box defaults (Smart routing, DoH+AdBlock, Auto-switch push, Split off, Kill Switch ON, 12h sub refresh).
  */
 export function ResetToSafeDefaults(): $CancellablePromise<void> {
     return $Call.ByID(3985520222);

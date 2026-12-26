@@ -286,7 +286,9 @@ export const useServersStore = create<ServersStore>((set, get) => ({
           changed = true
           const id = qr.locationId
           const method = qr.method || LayerName.LayerTCP
-          const isAlive = qr.status === QuickStatus.QuickStatusOK || qr.status === QuickStatus.QuickStatusDegraded
+          const isAlive =
+            (qr.status === QuickStatus.QuickStatusOK || qr.status === QuickStatus.QuickStatusDegraded) &&
+            qr.latencyMs >= 0
           const latencyVal = isAlive ? qr.latencyMs : -1
           const prev = nextResults[id]
           delete nextRefreshing[id]
@@ -358,7 +360,7 @@ export const useServersStore = create<ServersStore>((set, get) => ({
           } else {
             const tcpFallback = Boolean(qr.tcpFallbackOk)
             const prevFails = prev?.consecutiveFails || 0
-            const nextFails = isAlive || tcpFallback ? 0 : prevFails + 1
+            const nextFails = isAlive ? 0 : prevFails + 1
             const tcpLayer: LayerResult = {
               layer: method,
               success: isAlive,
@@ -373,7 +375,7 @@ export const useServersStore = create<ServersStore>((set, get) => ({
                   ? `${methodLabel}${qr.endpointLabel ? ` (${qr.endpointLabel})` : ''} OK`
                   : `quick ${method} ok`
                 : tcpFallback
-                  ? 'TCP OK, URLTest timeout'
+                  ? 'TCP порт открыт, но прокси не ответил'
                   : qr.errorCode || '',
             }
             const protoHealth = isProtoURLTest
@@ -381,9 +383,7 @@ export const useServersStore = create<ServersStore>((set, get) => ({
                 ? latencyVal >= 0 && latencyVal < 250
                   ? Health.HealthGreen
                   : Health.HealthYellow
-                : tcpFallback
-                  ? Health.HealthYellow
-                  : Health.HealthRed
+                : Health.HealthRed
               : ('' as Health)
             nextRes = {
               locationId: id,
@@ -391,7 +391,7 @@ export const useServersStore = create<ServersStore>((set, get) => ({
               protocol: qr.protocol || '',
               target: qr.target || '',
               mode: ProbeMode.ModeQuick,
-              quickStatus: !isAlive && tcpFallback ? QuickStatus.QuickStatusDegraded : qr.status,
+              quickStatus: qr.status,
               layers: [tcpLayer],
               latencyMs: latencyVal,
               subMs: Boolean(qr.subMs && isAlive),
@@ -418,27 +418,25 @@ export const useServersStore = create<ServersStore>((set, get) => ({
               hostKind: qr.hostKind,
               suspicious: Boolean(qr.suspicious),
               cacheSource: qr.cacheSource || CacheSource.CacheSourceLive,
-              locationAlive: isAlive || tcpFallback,
+              locationAlive: isAlive,
               protocolWorking: isProtoURLTest && isAlive,
               protocolTested: isProtoURLTest,
               protocolDetail: isProtoURLTest
                 ? isAlive
                   ? `${methodLabel}${qr.endpointLabel ? ` (${qr.endpointLabel})` : ''} OK`
                   : tcpFallback
-                    ? 'TCP OK, URLTest timeout'
+                    ? 'TCP порт открыт, но прокси не ответил'
                     : qr.errorCode || 'proxy failed'
                 : '',
               health: protoHealth,
               healthReason: isProtoURLTest
                 ? isAlive
                   ? 'proxy ok'
-                  : tcpFallback
-                    ? 'TCP OK, URLTest timeout'
-                    : qr.errorCode || 'proxy unreachable'
+                  : qr.errorCode || 'proxy unreachable'
                 : '',
               successRatePct: isProtoURLTest ? (isAlive ? 100 : 0) : 0,
               consecutiveFails: isProtoURLTest ? nextFails : 0,
-              autoDisabled: isProtoURLTest && !isAlive && !tcpFallback && nextFails >= 3,
+              autoDisabled: false,
               fromCache: Boolean(qr.fromCache),
               timestamp: qr.timestamp || '',
               timestampUnixMs: Date.now(),
@@ -746,9 +744,10 @@ export const useServersStore = create<ServersStore>((set, get) => ({
     set({ busySubId: subId, error: '', notice: '' })
     try {
       const profiles = await RefreshSingleSubscription(subId)
-      const [subs, activeProfileId] = await Promise.all([
+      const [subs, activeProfileId, autoCfg] = await Promise.all([
         GetSubscriptions().catch(() => [] as Subscription[]),
         GetActiveProfileID(),
+        GetAutomationConfig().catch(() => null),
       ])
       const list = Array.isArray(profiles) ? profiles : []
       set({
@@ -758,8 +757,8 @@ export const useServersStore = create<ServersStore>((set, get) => ({
         busySubId: '',
         notice: `Подписка обновлена (${list.length} локаций всего)`,
       })
-      if (list.length > 0) {
-        void get().startQuickPingAll(true)
+      if (list.length > 0 && (autoCfg ? Boolean(autoCfg.autoPingAfterRefresh) : true)) {
+        void get().startQuickPingForSubscription(subId, true)
       }
     } catch (e: unknown) {
       set({ busySubId: '', error: e instanceof Error ? e.message : String(e) })

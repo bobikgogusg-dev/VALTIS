@@ -22,7 +22,7 @@ import (
 func TestP2DeadRequiresThreeConsecutiveTimeoutsAndTCPFallbackIsDegraded(t *testing.T) {
 	orch := NewOrchestrator(DefaultSettings())
 
-	// 1. URLTest timeout with TCPFallbackOK=true => degraded (NOT dead, NOT auto-disabled)
+	// 1. URLTest timeout with TCPFallbackOK=true => NOT falsely alive/working, NOT auto-disabled
 	degraded := orch.RecordQuickResult(QuickResult{
 		LocationID:    "tcp-ok-urltest-fail",
 		Name:          "Whitelist-3",
@@ -40,11 +40,11 @@ func TestP2DeadRequiresThreeConsecutiveTimeoutsAndTCPFallbackIsDegraded(t *testi
 		CacheSource:   CacheSourceLive,
 		Timestamp:     time.Now(),
 	})
-	if !degraded.LocationAlive || degraded.QuickStatus != QuickStatusDegraded || degraded.AutoDisabled {
-		t.Fatalf("TCP OK + URLTest timeout must be degraded (not dead), got %+v", degraded)
+	if degraded.LocationAlive || degraded.ProtocolWorking || degraded.QuickStatus != QuickStatusTimeout || degraded.AutoDisabled {
+		t.Fatalf("TCP OK + URLTest timeout must NOT be marked alive/working or auto-disabled, got %+v", degraded)
 	}
-	if !strings.Contains(degraded.HealthReason, "TCP OK") {
-		t.Fatalf("expected 'TCP OK' in health reason, got %q", degraded.HealthReason)
+	if !strings.Contains(degraded.ProtocolDetail, "TCP") {
+		t.Fatalf("expected TCP diagnostic detail, got %q", degraded.ProtocolDetail)
 	}
 
 	// 2. Real unreachable host: fail #1 and #2 => NOT AutoDisabled; fail #3 => AutoDisabled

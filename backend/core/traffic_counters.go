@@ -147,7 +147,11 @@ func (s *CoreService) accumulateTrafficDelta(sessionUp, sessionDown, upBps, down
 			s.trafficStore.Custom[i].UploadBytes += deltaUp
 			s.trafficStore.Custom[i].DownloadBytes += deltaDown
 		}
-		if locID := strings.TrimSpace(s.activeProfileID); locID != "" {
+		locID := strings.TrimSpace(s.runningProfileID)
+		if locID == "" {
+			locID = strings.TrimSpace(s.activeProfileID)
+		}
+		if locID != "" {
 			st := s.trafficStore.PerLocation[locID]
 			st.ProfileID = locID
 			if st.Name == "" {

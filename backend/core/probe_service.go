@@ -334,17 +334,26 @@ func (s *CoreService) startQuickPingScoped(subID, modeRaw string, force bool, ru
 		okCount := 0
 
 		handleResult := func(qr probe.QuickResult) {
+			// Check batch generation BEFORE mutating orchestrator/profile state so superseded runs never overwrite newer results!
+			s.mu.RLock()
+			if s.quickBatchSeq != batchID {
+				s.mu.RUnlock()
+				return
+			}
+			s.mu.RUnlock()
+
 			_ = s.probeOrch.RecordQuickResult(qr)
 			s.applyQuickLatency(qr)
+			isOK := (qr.Status == probe.QuickStatusOK || qr.Status == probe.QuickStatusDegraded) && qr.LatencyMs >= 0
 			if s.diagStats != nil && qr.Status != probe.QuickStatusUnknown {
-				s.diagStats.RecordLatency(qr.LatencyMs, qr.Status == probe.QuickStatusOK)
+				s.diagStats.RecordLatency(qr.LatencyMs, isOK)
 			}
-			if s.workingCache != nil && qr.Status == probe.QuickStatusOK {
+			if s.workingCache != nil && isOK {
 				s.workingCache.MarkWorked("default", qr.LocationID)
 			}
 			doneMu.Lock()
 			done++
-			if qr.Status == probe.QuickStatusOK || qr.Status == probe.QuickStatusDegraded {
+			if isOK {
 				okCount++
 			}
 			curDone := done
@@ -534,7 +543,11 @@ func (s *CoreService) StartFullProbe(profileID string, force bool) error {
 		s.quickPinger.InvalidateAll()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s.fullCancels[profileID] = cancel
+	// Track unique cancel ownership via closure identity pointer so an older finished goroutine
+	// NEVER deletes a newer FullProbe cancel entry for the same profileID!
+	var ownCancel context.CancelFunc
+	ownCancel = cancel
+	s.fullCancels[profileID] = ownCancel
 	reg := s.protoRegistry
 	includeICMP := s.probeOrch.Settings().HasLayer(probe.LayerBitICMP)
 	s.mu.Unlock()
@@ -571,7 +584,9 @@ func (s *CoreService) StartFullProbe(profileID string, force bool) error {
 
 		cancelled := ctx.Err() != nil
 		s.mu.Lock()
-		delete(s.fullCancels, profileID)
+		if cur, ok := s.fullCancels[profileID]; ok && fmt.Sprintf("%p", cur) == fmt.Sprintf("%p", ownCancel) {
+			delete(s.fullCancels, profileID)
+		}
 		s.mu.Unlock()
 
 		if cancelled {

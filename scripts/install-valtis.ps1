@@ -94,9 +94,10 @@ try {
     }
     Write-Ok "SHA-256 verified OK ($($actualSha.Substring(0, 16))...)"
 
-    # 5. Gracefully close running ValtisNext.exe from the installed path (never force-kill unrelated binaries!)
+    # 5. Gracefully close running desktop GUI ValtisNext.exe (ignore Session 0 Windows SCM service!)
     $expectedExe = if ($existingPath) { Join-Path $existingPath "ValtisNext.exe" } else { $null }
     $running = @(Get-Process -Name "ValtisNext" -ErrorAction SilentlyContinue | Where-Object {
+        if ($_.SessionId -eq 0) { return $false }
         if (-not $expectedExe) { return $true }
         try { return ($_.Path -and ($_.Path.ToLower() -eq $expectedExe.ToLower())) } catch { return $false }
     })
@@ -125,8 +126,10 @@ try {
     }
     Write-Info "Launching Windows Installer ($msiName)..."
     $proc = Start-Process -FilePath $msiexecPath -ArgumentList $msiArgs -Wait -PassThru
-    if ($proc.ExitCode -eq 0 -or $proc.ExitCode -eq 3010) {
+    if ($proc.ExitCode -eq 0) {
         Write-Ok "VALTIS $tag installed/upgraded cleanly! All keys and settings preserved."
+    } elseif ($proc.ExitCode -eq 3010) {
+        Write-Ok "VALTIS $tag installed/upgraded (reboot recommended to finish updating the Windows TUN service). All keys and settings preserved."
     } else {
         throw "Windows Installer exited with code $($proc.ExitCode)."
     }

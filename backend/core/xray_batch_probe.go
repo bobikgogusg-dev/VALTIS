@@ -504,10 +504,120 @@ func runHTTPProbeOverDialer(
 		return httpProbeOutcome{LatencyMs: avg, EndpointLabel: "cf+google"}, nil
 	}
 
-	// Shared bounded deadline across all endpoints in the chain (prevents 18-27s multi-endpoint stalls).
+	// Shared bounded deadline across all endpoints in the chain (prevents multi-endpoint stalls).
 	budgetCtx, budgetCancel := context.WithTimeout(ctx, timeout)
 	defer budgetCancel()
 	eps := buildModeEndpoints(mode, customURL, providerEP)
+
+	// Staggered Happy-Eyeballs hedge for SmartUniversal, HappProxy, and Availability:
+	// Start primary endpoint immediately; if primary errors OR has not answered within hedgeDelay (~950ms),
+	// launch fallback endpoint(s) IN PARALLEL so slow/throttled Cloudflare NEVER starves gstatic 204!
+	if (mode == probe.QuickModeSmartUniversal || mode == probe.QuickModeHappProxy || mode == probe.QuickModeAvailability) && len(eps) > 1 {
+		hedgeDelay := timeout / 4
+		if hedgeDelay < 450*time.Millisecond {
+			hedgeDelay = 450 * time.Millisecond
+		}
+		if hedgeDelay > 1100*time.Millisecond {
+			hedgeDelay = 1100 * time.Millisecond
+		}
+		type epRes struct {
+			idx int
+			out httpProbeOutcome
+			err error
+		}
+		resCh := make(chan epRes, len(eps))
+		launched := 0
+		completed := 0
+		var lastErr error
+
+		launch := func(idx int) {
+			ep := eps[idx]
+			exp := endpointStatusExpectation(mode, ep)
+			launched++
+			go func() {
+				rem := time.Until(deadlineOr(budgetCtx, time.Now().Add(timeout)))
+				if rem < 200*time.Millisecond {
+					resCh <- epRes{idx: idx, err: context.DeadlineExceeded}
+					return
+				}
+				ms, colo, exitIP, err := runSingleHTTPProbe(budgetCtx, dialFn, ep.url, rem, exp)
+				if err != nil {
+					resCh <- epRes{idx: idx, err: err}
+					return
+				}
+				epLabel := ep.label
+				if idx > 0 && (mode == probe.QuickModeSmartUniversal || mode == probe.QuickModeAvailability) {
+					epLabel = ep.label + " (резерв)"
+				}
+				resCh <- epRes{
+					idx: idx,
+					out: httpProbeOutcome{
+						LatencyMs:      ms,
+						EndpointLabel:  epLabel,
+						EndpointURL:    ep.url,
+						Expectation:    exp,
+						CloudflareColo: colo,
+						ExitIP:         exitIP,
+					},
+				}
+			}()
+		}
+
+		launch(0)
+		var hedgeTimer *time.Timer
+		armHedge := func() {
+			if launched < len(eps) {
+				if hedgeTimer != nil {
+					hedgeTimer.Stop()
+				}
+				hedgeTimer = time.NewTimer(hedgeDelay)
+			}
+		}
+		armHedge()
+		defer func() {
+			if hedgeTimer != nil {
+				hedgeTimer.Stop()
+			}
+		}()
+
+		for completed < len(eps) {
+			var timerCh <-chan time.Time
+			if hedgeTimer != nil && launched < len(eps) {
+				timerCh = hedgeTimer.C
+			}
+			select {
+			case r := <-resCh:
+				completed++
+				if r.err == nil && r.out.LatencyMs > 0 {
+					return r.out, nil
+				}
+				lastErr = r.err
+				if isHardProtocolError(classifyURLTestError(r.err)) {
+					return httpProbeOutcome{}, lastErr
+				}
+				// Primary failed quickly -> immediately fire next fallback without waiting for hedgeTimer!
+				if launched < len(eps) {
+					launch(launched)
+					armHedge()
+				}
+			case <-timerCh:
+				if launched < len(eps) {
+					launch(launched)
+					armHedge()
+				}
+			case <-budgetCtx.Done():
+				if lastErr == nil {
+					lastErr = budgetCtx.Err()
+				}
+				return httpProbeOutcome{}, lastErr
+			}
+		}
+		if lastErr == nil {
+			lastErr = context.DeadlineExceeded
+		}
+		return httpProbeOutcome{}, lastErr
+	}
+
 	var lastErr error
 	for i, ep := range eps {
 		if budgetCtx.Err() != nil {
@@ -519,8 +629,7 @@ func runHTTPProbeOverDialer(
 		}
 		stepTimeout := rem
 		if len(eps) > 1 && i < len(eps)-1 {
-			// Reserve part of the shared budget for fallback endpoint(s) so backup check always gets a fair shot.
-			share := (rem * 65) / 100
+			share := (rem * 55) / 100
 			if share >= 750*time.Millisecond {
 				stepTimeout = share
 			}
@@ -791,7 +900,9 @@ func runXrayGroupsShared(
 		}
 	}
 
-	// Probe full Xray JSON multi-outbound / balancer profiles (e.g. AUTO / LTE-AUTO) via their complete balancer config
+	// Launch heavy multi-outbound JSON balancers (AUTO / LTE-AUTO) concurrently in the background
+	// so lightweight single-outbound XHTTP nodes NEVER wait behind fwg.Wait()!
+	var fwg sync.WaitGroup
 	if len(fullJSONGroups) > 0 {
 		maxConc := 3
 		if vpnRunning {
@@ -807,7 +918,6 @@ func runXrayGroupsShared(
 			jobs <- g
 		}
 		close(jobs)
-		var fwg sync.WaitGroup
 		for w := 0; w < maxConc && w < len(fullJSONGroups); w++ {
 			fwg.Add(1)
 			go func() {
@@ -831,8 +941,8 @@ func runXrayGroupsShared(
 				}
 			}()
 		}
-		fwg.Wait()
 	}
+	defer fwg.Wait()
 
 	groups = batchGroups
 	if len(groups) == 0 {
@@ -1070,11 +1180,10 @@ func runXrayGroupsShared(
 					res.EndpointKey = epKey
 					res.AvailabilityOnly = effMode == probe.QuickModeAvailability
 					// On ambiguous timeouts only (never masking hard protocol/config errors and respecting LockedIPs),
-					// verify physical-NIC TCP/TLS reachability so reachable servers show as "TCP OK · ping n/a".
+					// record physical-NIC TCP reachability strictly as diagnostic metadata (NEVER upgrade status to Degraded/working!).
 					if !opts.LockedIPs[g.rep.ID] && errCode == "timeout" && ctx.Err() == nil && probe.ClassifyHost(g.rep.Address) == probe.HostKindWAN {
 						if tcpOK, _ := probe.CheckDirectTCPReachable(ctx, g.rep.Address, g.rep.Port, extractProfileSNI(g.rep), 1200*time.Millisecond); tcpOK {
 							res.TCPFallbackOK = true
-							res.Status = probe.QuickStatusDegraded
 						}
 					}
 					emit(g, res)

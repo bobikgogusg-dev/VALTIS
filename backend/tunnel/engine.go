@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"valtis-next/backend/secretstore"
 )
 
 // ConflictError carries structured conflict metadata (port / tun / provider) for actionable UI fixes.
@@ -90,7 +92,11 @@ func (e *Engine) loadLocked() error {
 	if e.storagePath == "" {
 		return nil
 	}
-	b, err := os.ReadFile(e.storagePath)
+	raw, err := os.ReadFile(e.storagePath)
+	if err != nil {
+		return err
+	}
+	b, err := secretstore.Unprotect(raw)
 	if err != nil {
 		return err
 	}
@@ -113,6 +119,10 @@ func (e *Engine) saveLocked() {
 	if err != nil {
 		return
 	}
+	enc, err := secretstore.Protect(b)
+	if err != nil {
+		return
+	}
 	dir := filepath.Dir(e.storagePath)
 	_ = os.MkdirAll(dir, 0o700)
 	f, err := os.CreateTemp(dir, ".tunnel-cfg-*")
@@ -120,7 +130,7 @@ func (e *Engine) saveLocked() {
 		return
 	}
 	tmp := f.Name()
-	if _, err := f.Write(b); err != nil {
+	if _, err := f.Write(enc); err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmp)
 		return

@@ -205,6 +205,12 @@ func (c *TunnelConfig) NormalizeAndValidate() error {
 	} else if strings.TrimSpace(c.BindAddr) == "" || c.BindAddr == "0.0.0.0" {
 		c.BindAddr = "127.0.0.1"
 	}
+	// Security: require explicit authentication credentials whenever binding a non-loopback LAN listener.
+	bind := strings.TrimSpace(c.BindAddr)
+	isLoopback := bind == "127.0.0.1" || bind == "::1" || strings.EqualFold(bind, "localhost")
+	if (c.AllowLAN || !isLoopback) && (strings.TrimSpace(c.Username) == "" || strings.TrimSpace(c.Password) == "") {
+		return errors.New("tunnel: LAN / non-loopback proxy listener requires both username and password")
+	}
 	if c.MTU == 0 {
 		c.MTU = 1420
 	}

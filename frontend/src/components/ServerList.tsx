@@ -20,6 +20,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Gauge,
   Globe,
   GripVertical,
   History,
@@ -1194,7 +1195,7 @@ export const ServerList: React.FC<ServerListProps> = ({
                 content={
                   profiles.length === 0
                     ? 'Недоступно: сначала добавьте хотя бы один сервер'
-                    : 'Проверить пинг всех локаций (сверху вниз, честный URLTest через туннель)'
+                    : 'Запустить тест пинга всех локаций (честная проверка задержки через туннель)'
                 }
                 side="bottom"
               >
@@ -1203,11 +1204,11 @@ export const ServerList: React.FC<ServerListProps> = ({
                     variant="secondary"
                     size="sm"
                     disabled={profiles.length === 0}
-                    aria-label="Проверить пинг всех локаций"
+                    aria-label="Тест пинга всех локаций"
                     onClick={() => void onPingAll()}
-                    icon={<Zap className="w-3.5 h-3.5 text-[#F59E0B]" strokeWidth={1.6} />}
+                    icon={<Gauge className="w-3.5 h-3.5 text-[#F59E0B]" strokeWidth={1.8} />}
                   >
-                    <span>Пинг</span>
+                    <span>Тест пинга</span>
                   </TactileButton>
                 </span>
               </Tooltip>
@@ -2321,8 +2322,14 @@ export const ServerList: React.FC<ServerListProps> = ({
                               }
                               onClick={(e) => {
                                 e.stopPropagation()
-                                const nextHidden = !sec.updatesHidden
-                                void onSetSubUpdatesState(sec.id, nextHidden, !nextHidden || hasUnread)
+                                // If there is an unread announcement and cards are hidden, reveal & mark read;
+                                // if cards are ALREADY visible with an unread badge, mark read without hiding them!
+                                if (hasUnread) {
+                                  void onSetSubUpdatesState(sec.id, false, true)
+                                } else {
+                                  const nextHidden = !sec.updatesHidden
+                                  void onSetSubUpdatesState(sec.id, nextHidden, true)
+                                }
                               }}
                               className={`relative p-1 rounded transition-colors ${
                                 hasUnread
@@ -2341,18 +2348,19 @@ export const ServerList: React.FC<ServerListProps> = ({
                         )
                       })()}
                       {onPingSingleSub && (
-                        <Tooltip content={`Проверить пинг только ключа «${sec.title}»`}>
+                        <Tooltip content={`Тест пинга локаций ключа «${sec.title}»`}>
                           <button
                             type="button"
-                            aria-label={`Проверить пинг ключа ${sec.title}`}
+                            aria-label={`Тест пинга ключа ${sec.title}`}
                             disabled={busyPing || sec.totalCount === 0}
                             onClick={(e) => {
                               e.stopPropagation()
                               void onPingSingleSub(sec.id)
                             }}
-                            className="p-1 rounded text-[#F59E0B] hover:text-[#FCD34D] hover:bg-[#1E1E1E] transition-colors disabled:opacity-40"
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[#F59E0B]/30 bg-[#F59E0B]/10 text-[10px] font-mono text-[#FBBF24] hover:bg-[#F59E0B]/20 hover:text-[#FDE68A] transition-colors disabled:opacity-40"
                           >
-                            <Zap className="w-3.5 h-3.5" strokeWidth={1.7} />
+                            <Gauge className="w-3 h-3" strokeWidth={1.8} />
+                            <span className="hidden sm:inline">Пинг</span>
                           </button>
                         </Tooltip>
                       )}

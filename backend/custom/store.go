@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"valtis-next/backend/secretstore"
 )
 
 const DeletedRetention = 7 * 24 * time.Hour
@@ -21,14 +23,15 @@ type LocationOverride struct {
 
 // DeletedLocation caches a location removed from subscription or deleted by user for 7 days (Invariant #17).
 type DeletedLocation struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Protocol  string    `json:"protocol"`
-	Address   string    `json:"address"`
-	Port      int       `json:"port"`
-	RawURI    string    `json:"rawUri"`
-	Country   string    `json:"country"`
-	DeletedAt time.Time `json:"deletedAt"`
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	Protocol    string    `json:"protocol"`
+	Address     string    `json:"address"`
+	Port        int       `json:"port"`
+	RawURI      string    `json:"rawUri"`
+	RawXrayJSON string    `json:"rawXrayJson,omitempty"`
+	Country     string    `json:"country"`
+	DeletedAt   time.Time `json:"deletedAt"`
 }
 
 // OverridesBundle is the JSON export/import format (Windscribe-style portable renames/tags/groups/order).
@@ -303,10 +306,12 @@ func (s *Store) loadAllLocked() {
 		}
 	}
 	if raw, err := os.ReadFile(s.deletedPath()); err == nil {
-		var del map[string]DeletedLocation
-		if json.Unmarshal(raw, &del) == nil {
-			s.deleted = del
-			s.pruneExpiredDeletedLocked(s.nowFn())
+		if plain, derr := secretstore.Unprotect(raw); derr == nil {
+			var del map[string]DeletedLocation
+			if json.Unmarshal(plain, &del) == nil {
+				s.deleted = del
+				s.pruneExpiredDeletedLocked(s.nowFn())
+			}
 		}
 	}
 }
@@ -380,5 +385,9 @@ func (s *Store) saveDeletedLocked() error {
 	if err != nil {
 		return err
 	}
-	return writeAtomicCustom(s.deletedPath(), b)
+	enc, err := secretstore.Protect(b)
+	if err != nil {
+		return err
+	}
+	return writeAtomicCustom(s.deletedPath(), enc)
 }

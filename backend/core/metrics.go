@@ -171,6 +171,8 @@ type CoreService struct {
 	subscriptions      []Subscription
 	profiles           []Profile
 	activeProfileID    string
+	runningProfileID   string
+	runningTunnelMode  string
 	settings           ClientSettings
 	ruleSet            routing.RuleSet
 	routingEng         *routing.Engine
@@ -471,12 +473,15 @@ func (s *CoreService) reloadActiveProfile() error {
 		return nil
 	}
 	s.mu.RLock()
-	activeID := s.activeProfileID
+	targetID := strings.TrimSpace(s.runningProfileID)
+	if targetID == "" {
+		targetID = strings.TrimSpace(s.activeProfileID)
+	}
 	s.mu.RUnlock()
-	if strings.TrimSpace(activeID) == "" {
+	if targetID == "" {
 		return nil
 	}
-	_, err := s.startProfileLocked(activeID, true)
+	_, err := s.startProfileLocked(targetID, true)
 	return err
 }
 
@@ -681,6 +686,10 @@ func (s *CoreService) startProfileLocked(uriOrID string, silent bool) (Metrics, 
 		}
 	}
 	startedOK = true
+	s.mu.Lock()
+	s.runningProfileID = chosen.ID
+	s.runningTunnelMode = effectiveMode
+	s.mu.Unlock()
 	s.engine.AppendLog("INFO", fmt.Sprintf("[SHIELD] Active (mode=%s, handshake=%v, anti16kb=%v, fragment=%s, ks=%v)",
 		effectiveMode, tuningCopy.HandshakeShield, tuningCopy.Anti16KBGuard, tuningCopy.Fragmentation, effectiveKillSwitch))
 	s.mu.RLock()
@@ -717,13 +726,26 @@ func (s *CoreService) Stop() error {
 	wasActive := s.engine.Status().State != state.StateIdle
 	s.mu.Lock()
 	tEng := s.tunnelEng
+	s.runningProfileID = ""
+	s.runningTunnelMode = ""
 	s.mu.Unlock()
+	var stopErr error
 	if tEng != nil {
-		_ = tEng.Stop()
+		if terr := tEng.Stop(); terr != nil {
+			stopErr = terr
+			s.engine.AppendLog("WARN", "[SHIELD] Tunnel/System Proxy cleanup warning: "+terr.Error())
+		}
 	}
 	err := s.engine.Stop()
+	if err == nil {
+		err = stopErr
+	}
 	s.resetSessionTrafficBaseline()
-	s.engine.AppendLog("INFO", "[SHIELD] Clean disconnect: proxy restored, core stopped, filters cleared")
+	if err != nil {
+		s.engine.AppendLog("WARN", "[SHIELD] Disconnect finished with warning: "+err.Error())
+	} else {
+		s.engine.AppendLog("INFO", "[SHIELD] Clean disconnect: proxy restored, core stopped, filters cleared")
+	}
 	if wasActive {
 		s.NotifyUser("disconnect", "Отключено", "Туннель остановлен, системный прокси восстановлен")
 	}
@@ -1055,7 +1077,7 @@ func (s *CoreService) replaceSubscriptionProfiles(sub Subscription, incoming []P
 					removedNames = append(removedNames, rName)
 					removed = append(removed, custom.DeletedLocation{
 						ID: p.ID, Name: p.Name, Protocol: p.Protocol,
-						Address: p.Address, Port: p.Port, RawURI: p.RawURI, Country: p.Country,
+						Address: p.Address, Port: p.Port, RawURI: p.RawURI, RawXrayJSON: p.RawXrayJSON, Country: p.Country,
 					})
 				}
 			}
@@ -1118,7 +1140,7 @@ func (s *CoreService) upsertProfiles(incoming []Profile) {
 		}
 	}
 	if s.activeProfileID == "" && len(s.profiles) > 0 {
-		s.activeProfileID = s.profiles[0].ID
+		s.activeProfileID = pickFirstNonLTEProfileID(s.profiles)
 	}
 	s.saveToDiskLocked()
 }
@@ -1318,7 +1340,7 @@ func (s *CoreService) DeleteProfile(id string) []Profile {
 		} else {
 			removed = append(removed, custom.DeletedLocation{
 				ID: p.ID, Name: p.Name, Protocol: p.Protocol,
-				Address: p.Address, Port: p.Port, RawURI: p.RawURI, Country: p.Country,
+				Address: p.Address, Port: p.Port, RawURI: p.RawURI, RawXrayJSON: p.RawXrayJSON, Country: p.Country,
 			})
 		}
 	}
@@ -1328,11 +1350,7 @@ func (s *CoreService) DeleteProfile(id string) []Profile {
 	}
 	s.profiles = next
 	if s.activeProfileID == id {
-		if len(s.profiles) > 0 {
-			s.activeProfileID = s.profiles[0].ID
-		} else {
-			s.activeProfileID = ""
-		}
+		s.activeProfileID = pickFirstNonLTEProfileID(s.profiles)
 	}
 	s.saveToDiskLocked()
 	qp := s.quickPinger
@@ -1562,6 +1580,7 @@ func (s *CoreService) ResetSubscriptionCustomizations(subID string) ([]Profile, 
 		}
 	}
 	clearErr := s.customStore.ClearOverrides(idsToClear)
+	_ = s.customStore.SetOrder(nil)
 	s.saveToDiskLocked()
 	s.mu.Unlock()
 	return s.GetProfiles(), clearErr

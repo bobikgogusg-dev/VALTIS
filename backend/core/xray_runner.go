@@ -27,6 +27,77 @@ import (
 	"valtis-next/backend/protocols/aegis"
 )
 
+// ExtractXrayOutboundHosts collects every unique physical server IP/domain from a profile
+// (including all proxy outbounds inside a multi-outbound RawXrayJSON balancer config)
+// so TUN route_exclude_address, dns-direct, and Windows WFP Kill Switch allow ALL real exits.
+func ExtractXrayOutboundHosts(p Profile) []string {
+	var hosts []string
+	seen := map[string]bool{}
+	add := func(raw string) {
+		h := strings.TrimSpace(raw)
+		if h == "" {
+			return
+		}
+		if hostOnly, _, err := net.SplitHostPort(h); err == nil && hostOnly != "" {
+			h = hostOnly
+		}
+		h = strings.Trim(h, "[]")
+		if h == "" || strings.EqualFold(h, "localhost") || h == "127.0.0.1" || h == "::1" {
+			return
+		}
+		k := strings.ToLower(h)
+		if !seen[k] {
+			seen[k] = true
+			hosts = append(hosts, h)
+		}
+	}
+	add(p.Address)
+	if raw := strings.TrimSpace(p.RawXrayJSON); raw != "" {
+		var doc map[string]any
+		if json.Unmarshal([]byte(raw), &doc) == nil {
+			if obs, ok := doc["outbounds"].([]any); ok {
+				for _, it := range obs {
+					m, _ := it.(map[string]any)
+					if m == nil {
+						continue
+					}
+					proto := strings.ToLower(strings.TrimSpace(asJSONString(m["protocol"])))
+					if proto == "" || proto == "freedom" || proto == "blackhole" || proto == "dns" || proto == "loopback" {
+						continue
+					}
+					if set, ok := m["settings"].(map[string]any); ok {
+						add(asJSONString(set["address"]))
+						add(asJSONString(set["server"]))
+						if vn, ok := set["vnext"].([]any); ok {
+							for _, v := range vn {
+								if vm, ok := v.(map[string]any); ok {
+									add(asJSONString(vm["address"]))
+								}
+							}
+						}
+						if srvs, ok := set["servers"].([]any); ok {
+							for _, sv := range srvs {
+								if sm, ok := sv.(map[string]any); ok {
+									add(asJSONString(sm["address"]))
+								}
+							}
+						}
+						if peers, ok := set["peers"].([]any); ok {
+							for _, pr := range peers {
+								if pm, ok := pr.(map[string]any); ok {
+									add(asJSONString(pm["endpoint"]))
+									add(asJSONString(pm["address"]))
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return hosts
+}
+
 // isSingleProxyXrayJSON reports whether rawJSON is a single-outbound Xray JSON config
 // (no balancers/observatory, no dialerProxy/proxySettings chains) that can safely share ONE fast xray.exe batch process!
 func isSingleProxyXrayJSON(rawJSON string) bool {
@@ -63,7 +134,26 @@ func isSingleProxyXrayJSON(rawJSON string) bool {
 		if proto == "" || proto == "freedom" || proto == "blackhole" || proto == "dns" || proto == "loopback" {
 			continue
 		}
+		if proto == "hysteria" || proto == "hysteria2" {
+			return false
+		}
 		if ss, ok := m["streamSettings"].(map[string]any); ok {
+			if fm, fmOK, _ := jsonFieldCI(ss, "finalmask"); fmOK && fm != nil {
+				return false
+			}
+			if ts, tsOK, _ := jsonFieldCI(ss, "tlsSettings"); tsOK {
+				if tsm, ok := ts.(map[string]any); ok {
+					if _, p1, _ := jsonFieldCI(tsm, "pinnedPeerCertificateChainSha256"); p1 {
+						return false
+					}
+					if _, p2, _ := jsonFieldCI(tsm, "pinnedPeerCertSha256"); p2 {
+						return false
+					}
+					if _, p3, _ := jsonFieldCI(tsm, "pinnedPeerCertificatePublicKeySha256"); p3 {
+						return false
+					}
+				}
+			}
 			if so, ok := ss["sockopt"].(map[string]any); ok {
 				if dp, dpOK, _ := jsonFieldCI(so, "dialerProxy"); dpOK && hasNonEmptyJSONValue(dp) {
 					return false
@@ -633,11 +723,26 @@ func sanitizeStreamSettingsSecurity(ss map[string]any, tuning *packet.TuningConf
 }
 
 func sanitizeObservatoryURL(raw string) string {
+	// Allow valid public HTTP and HTTPS probe endpoints configured by the VPN provider
+	// (e.g. http://www.gstatic.com/generate_204 or https://cp.cloudflare.com/generate_204)
+	// while strictly blocking loopback, RFC1918 LAN, link-local metadata, and non-HTTP schemes (SSRF protection).
 	clean, err := probe.ValidateProbeURL(raw, false, false)
-	if err != nil || !strings.HasPrefix(strings.ToLower(clean), "https://") {
+	if err != nil {
+		return "https://cp.cloudflare.com/generate_204"
+	}
+	low := strings.ToLower(clean)
+	if !strings.HasPrefix(low, "https://") && !strings.HasPrefix(low, "http://") {
 		return "https://cp.cloudflare.com/generate_204"
 	}
 	return clean
+}
+
+func isClientInboundTag(ts string) bool {
+	switch ts {
+	case "socks", "socks-in", "http", "http-in", "mixed", "mixed-in", "tun", "tun-in", "proxy", "proxy-in", "redir", "tproxy":
+		return true
+	}
+	return strings.HasPrefix(ts, "in-") || strings.HasPrefix(ts, "socks") || strings.HasPrefix(ts, "mixed") || strings.HasPrefix(ts, "tun")
 }
 
 // buildHardenedFullXrayConfig takes an imported full Xray JSON profile (e.g. AUTO #1..#5, LTE-AUTO, or Happ multi-outbound
@@ -756,18 +861,55 @@ func buildHardenedFullXrayConfig(rawJSON string, socksPort int, socksUser, socks
 				if !ok || rm == nil {
 					continue
 				}
-				// Infer default balancer from any broad balancer rule (even if its original inboundTag was custom)
-				if bt := strings.TrimSpace(asJSONString(rm["balancerTag"])); bt != "" && validBalancers[bt] {
-					_, hasDom := rm["domain"]
-					_, hasDoms := rm["domains"]
-					_, hasIP := rm["ip"]
-					if !hasDom && !hasDoms && !hasIP {
-						inferredDefaultBalancer = bt
-					}
-				}
 				// Security #1: reject any untrusted routing rule targeting a freedom outbound!
 				if outTag := strings.TrimSpace(asJSONString(rm["outboundTag"])); outTag != "" && freedomTags[outTag] {
 					continue
+				}
+				// Remap client inbound tags cleanly to our hardened "socks-in" (drop rules targeting unrelated removed inbounds)
+				matchesClientInbound := true
+				if inTags, ok := rm["inboundTag"].([]any); ok && len(inTags) > 0 {
+					var newIn []string
+					seenIn := map[string]bool{}
+					for _, t := range inTags {
+						ts := strings.ToLower(strings.TrimSpace(asJSONString(t)))
+						if ts == "dns-proxy" {
+							if !seenIn["dns-proxy"] {
+								seenIn["dns-proxy"] = true
+								newIn = append(newIn, "dns-proxy")
+							}
+						} else if isClientInboundTag(ts) {
+							if !seenIn["socks-in"] {
+								seenIn["socks-in"] = true
+								newIn = append(newIn, "socks-in")
+							}
+						}
+					}
+					if len(newIn) == 0 {
+						matchesClientInbound = false
+						continue
+					}
+					rm["inboundTag"] = newIn
+				}
+				// Infer authoritative default balancer from the FIRST broad client-scoped balancer rule
+				// (honoring Xray's top-to-bottom rule precedence; NEVER overwrite with a later restricted rule!).
+				if inferredDefaultBalancer == "" && matchesClientInbound {
+					if bt := strings.TrimSpace(asJSONString(rm["balancerTag"])); bt != "" && validBalancers[bt] {
+						_, hasDom := rm["domain"]
+						_, hasDoms := rm["domains"]
+						_, hasIP := rm["ip"]
+						_, hasPort := rm["port"]
+						_, hasSrc := rm["source"]
+						_, hasSrcIP := rm["sourceIP"]
+						_, hasLocalIP := rm["localIP"]
+						_, hasProto := rm["protocol"]
+						_, hasUser := rm["user"]
+						_, hasAttrs := rm["attrs"]
+						netStr := strings.ToLower(strings.TrimSpace(asJSONString(rm["network"])))
+						isBroadNet := netStr == "" || strings.Contains(netStr, "tcp")
+						if !hasDom && !hasDoms && !hasIP && !hasPort && !hasSrc && !hasSrcIP && !hasLocalIP && !hasProto && !hasUser && !hasAttrs && isBroadNet {
+							inferredDefaultBalancer = bt
+						}
+					}
 				}
 				// Security #6: strip geosite:/geoip:/ext: across all domain and IP rule fields
 				dropRule := false
@@ -783,29 +925,6 @@ func buildHardenedFullXrayConfig(rawJSON string, socksPort int, socksUser, socks
 				}
 				if dropRule {
 					continue
-				}
-				// Remap client inbound tags cleanly to our hardened "socks-in" (drop rules targeting unrelated removed inbounds)
-				if inTags, ok := rm["inboundTag"].([]any); ok && len(inTags) > 0 {
-					var newIn []string
-					seenIn := map[string]bool{}
-					for _, t := range inTags {
-						ts := strings.ToLower(strings.TrimSpace(asJSONString(t)))
-						if ts == "dns-proxy" {
-							if !seenIn["dns-proxy"] {
-								seenIn["dns-proxy"] = true
-								newIn = append(newIn, "dns-proxy")
-							}
-						} else if ts == "socks" || ts == "socks-in" || ts == "http" || ts == "mixed" || ts == "tun" || strings.HasPrefix(ts, "in-") {
-							if !seenIn["socks-in"] {
-								seenIn["socks-in"] = true
-								newIn = append(newIn, "socks-in")
-							}
-						}
-					}
-					if len(newIn) == 0 {
-						continue
-					}
-					rm["inboundTag"] = newIn
 				}
 				cleanRules = append(cleanRules, rm)
 			}

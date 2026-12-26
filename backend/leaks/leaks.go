@@ -156,10 +156,18 @@ func (g *Guard) Evaluate(ctx context.Context, tunnelActive bool) (Report, error)
 		}
 	} else {
 		if strings.HasPrefix(strings.ToLower(pol.TunnelDNSServer), "https://") || strings.HasPrefix(strings.ToLower(pol.TunnelDNSServer), "tls://") {
-			rep.DNS = CheckStatus{
-				Vector: "dns",
-				Status: "safe",
-				Detail: fmt.Sprintf("DoH/DoT inside tunnel active (%s)", pol.TunnelDNSServer),
+			if tunnelActive {
+				rep.DNS = CheckStatus{
+					Vector: "dns",
+					Status: "unverified",
+					Detail: fmt.Sprintf("DoH/DoT настроен (%s), но живой DNS-тест не выполнен", pol.TunnelDNSServer),
+				}
+			} else {
+				rep.DNS = CheckStatus{
+					Vector: "dns",
+					Status: "unverified",
+					Detail: fmt.Sprintf("Туннель отключен (DoH/DoT %s готов к запуску)", pol.TunnelDNSServer),
+				}
 			}
 		} else if tunnelActive {
 			rep.DNS = CheckStatus{

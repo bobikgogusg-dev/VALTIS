@@ -148,7 +148,7 @@ export const CustomizationTab: React.FC = () => {
     setMsg('')
     try {
       await ResetToSafeDefaults()
-      setMsg('Применены безопасные дефолты: Smart routing, DoH+AdBlock, Auto-Switch, Kill Switch ON, Split OFF, Sub 12ч.')
+      setMsg('Применены безопасные дефолты: Smart routing, DoH+AdBlock, Auto-Switch, Kill Switch OFF (для Smart/RU-Direct), Split OFF, Sub 12ч.')
     } catch (e: unknown) {
       setMsg(e instanceof Error ? e.message : String(e))
     }

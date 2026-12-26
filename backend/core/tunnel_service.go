@@ -109,6 +109,10 @@ func (s *CoreService) ensureTunnelEngineLocked() {
 			dir = filepath.Dir(s.storagePath)
 		}
 		s.tunnelEng = tunnel.NewEngine(dir, nil)
+		// Restore persisted ProxyGuard preference on startup (never silently reset to enabled!)
+		if s.settings.ProxyGuard != nil {
+			s.tunnelEng.SetProxyGuardEnabled(*s.settings.ProxyGuard)
+		}
 		// Only treat tunnel engine as explicitly configured if tunnel_config.json existed on disk.
 		if s.tunnelEng.HasPersistedConfig() {
 			s.tunnelConfigured = true

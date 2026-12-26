@@ -24,6 +24,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.meta.outputs.version }}
+      build_rev: ${{ steps.meta.outputs.build_rev }}
       commit: ${{ steps.meta.outputs.commit }}
       build_date: ${{ steps.meta.outputs.build_date }}
     steps:
@@ -41,10 +42,14 @@ jobs:
             VER="${TAG#v}"
             if [[ -z "$VER" || "$VER" == "main" ]]; then VER="1.5.0"; fi
           fi
+          REV="$(git rev-list --count HEAD || echo 2)"
+          if [[ "$REV" -lt 1 ]]; then REV=2; fi
+          if [[ "$REV" -gt 65534 ]]; then REV=65534; fi
           COMMIT="$(git rev-parse --short HEAD)"
           UNIX="$(git show -s --format=%ct HEAD)"
           BDATE="$(date -u -d "@${UNIX}" +"%Y-%m-%dT%H:%M:%SZ")"
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "build_rev=${REV}" >> "$GITHUB_OUTPUT"
           echo "commit=${COMMIT}" >> "$GITHUB_OUTPUT"
           echo "build_date=${BDATE}" >> "$GITHUB_OUTPUT"
 
@@ -104,6 +109,8 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $ver = "${{ needs.prepare-meta.outputs.version }}"
+          $rev = "${{ needs.prepare-meta.outputs.build_rev }}"
+          $peVer = "$ver.$rev"
           $commit = "${{ needs.prepare-meta.outputs.commit }}"
           $bdate = "${{ needs.prepare-meta.outputs.build_date }}"
           $ldflags = "-H windowsgui -checklinkname=0 -X main.version=$ver -X main.commit=$commit -X main.buildDate=$bdate"
@@ -116,7 +123,7 @@ jobs:
             $exe = Join-Path $sub "ValtisNext.exe"
             Remove-Item -Force -ErrorAction SilentlyContinue rsrc_windows_*.syso
             try {
-              go-winres make --in winres/winres.json --arch $arch --out rsrc
+              go-winres make --in winres/winres.json --arch $arch --file-version $peVer --product-version $peVer --out rsrc
               $env:CGO_ENABLED = "0"
               $env:GOOS = "windows"
               $env:GOARCH = $arch
@@ -134,7 +141,8 @@ jobs:
           dotnet tool install --global wix --version 5.0.2
           wix extension add -g WixToolset.UI.wixext/5.0.2
           $ver = "${{ needs.prepare-meta.outputs.version }}"
-          ./scripts/build_msi.ps1 -Arch all -Version $ver -BuildsRoot dist-unsigned
+          $rev = [int]"${{ needs.prepare-meta.outputs.build_rev }}"
+          ./scripts/build_msi.ps1 -Arch all -Version $ver -BuildRev $rev -BuildsRoot dist-unsigned
 
           $wMap = @{ "windows-x64" = "x64"; "windows-arm64" = "arm64"; "windows-x86" = "x86" }
           foreach ($dirName in $wMap.Keys) {

@@ -530,38 +530,32 @@ func (hp *hostPacer) acquire(ctx context.Context, key string) (func(), error) {
 	}, nil
 }
 
-// canonicalRouteKey builds a network-route fingerprint that collapses sibling profiles differing only
-// by client-side uTLS fingerprint (firefox/chrome) or packet fragmentation while keeping distinct
-// servers, ports, UUIDs, SNIs, Reality keys, and transports strictly separate.
+// canonicalRouteKey hashes the exact canonical outbound configuration (preserving case-sensitive
+// UUIDs, paths, service names, headers, ALPN, TLS/Reality settings, and RawXrayJSON) so ONLY
+// truly equivalent network routes share a probe result.
 func canonicalRouteKey(p Profile) string {
-	ob := p.Outbound
-	if ob == nil {
-		return p.ID
+	if p.Outbound == nil && strings.TrimSpace(p.RawXrayJSON) == "" {
+		return "id:" + p.ID
 	}
-	strVal := func(m map[string]any, k string) string {
-		if m == nil {
-			return ""
-		}
-		v, _ := m[k].(string)
-		return strings.TrimSpace(v)
+	payload := struct {
+		Protocol    string         `json:"protocol"`
+		Address     string         `json:"address"`
+		Port        int            `json:"port"`
+		Outbound    map[string]any `json:"outbound,omitempty"`
+		RawXrayJSON string         `json:"rawXrayJson,omitempty"`
+	}{
+		Protocol:    strings.ToLower(strings.TrimSpace(p.Protocol)),
+		Address:     strings.TrimSpace(p.Address),
+		Port:        p.Port,
+		Outbound:    p.Outbound,
+		RawXrayJSON: strings.TrimSpace(p.RawXrayJSON),
 	}
-	cred := strVal(ob, "uuid")
-	if cred == "" {
-		cred = strVal(ob, "password")
+	raw, err := json.Marshal(payload)
+	if err != nil || len(raw) == 0 {
+		return "id:" + p.ID
 	}
-	flow := strVal(ob, "flow")
-	tlsMap, _ := ob["tls"].(map[string]any)
-	sni := strVal(tlsMap, "server_name")
-	realityMap, _ := tlsMap["reality"].(map[string]any)
-	pbk := strVal(realityMap, "public_key")
-	sid := strVal(realityMap, "short_id")
-	trMap, _ := ob["transport"].(map[string]any)
-	trType := strVal(trMap, "type")
-	trPath := strVal(trMap, "path")
-	trSvc := strVal(trMap, "service_name")
-	return strings.ToLower(fmt.Sprintf("%s|%s:%d|%s|%s|%s|%s|%s|%s|%s|%s",
-		strings.TrimSpace(p.Protocol), strings.TrimSpace(p.Address), p.Port,
-		cred, flow, sni, pbk, sid, trType, trPath, trSvc))
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 // xrayCanonicalKey hashes the exact effective Xray-core JSON config so ONLY byte-for-byte identical
@@ -1216,9 +1210,7 @@ func runXrayQuickPing(ctx context.Context, p Profile, opts URLTestOptions, tunAc
 	res.EndpointKey = epKey
 	res.AvailabilityOnly = effMode == probe.QuickModeAvailability
 	res.TCPFallbackOK = tcpOK
-	if tcpOK {
-		res.Status = probe.QuickStatusDegraded
-	}
+	// NEVER upgrade a failed proxy URLTest to QuickStatusDegraded solely because bare TCP port answered!
 	probe.LogDebug("[quick-xray] loc=%s target=%s:%d err=%v tcp_ok=%v", p.Name, p.Address, p.Port, err, tcpOK)
 	return res
 }
@@ -1917,13 +1909,10 @@ func runOneOutboundURLTest(
 			status = probe.QuickStatusTimeout
 		}
 		// Run physical-NIC TCP/TLS reachability check ONLY on ambiguous timeout errors (never masking hard protocol/DNS/HTTP errors
-		// and strictly respecting LockedIPs!).
+		// and strictly respecting LockedIPs!). Never mark a failed proxy as QuickStatusDegraded when URLTest failed!
 		tcpOK := false
 		if !opts.LockedIPs[p.ID] && code == "timeout" && ctx.Err() == nil && probe.ClassifyHost(p.Address) == probe.HostKindWAN {
 			tcpOK, _ = probe.CheckDirectTCPReachable(ctx, p.Address, p.Port, extractProfileSNI(p), 1200*time.Millisecond)
-		}
-		if tcpOK {
-			status = probe.QuickStatusDegraded
 		}
 		eps := buildModeEndpoints(mode, customURL, providerEP)
 		epLabel := "cloudflare"

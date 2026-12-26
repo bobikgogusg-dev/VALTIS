@@ -212,9 +212,11 @@ func (w *WFPFirewallBackend) ActiveFilterCount() int {
 	return len(w.filterIDs)
 }
 
-// InstallKillSwitch opens a dynamic WFP session, adds PERMIT filters for loopback (V4/V6),
-// local private DNS resolvers (RFC1918 UDP/TCP 53), the VPN server IP, and the TUN interface (if present),
-// then adds BLOCK-ALL outbound filters on V4 and V6 layers.
+// InstallKillSwitch opens (or atomically updates) a dynamic WFP session, adds PERMIT filters for loopback (V4/V6),
+// all resolved VPN server endpoints (IPv4 + IPv6 A/AAAA, supporting comma-separated multi-outbound JSON hosts),
+// and the TUN interface (if present), then adds BLOCK-ALL outbound filters on V4 and V6 layers.
+// During replacement, existing filters remain ACTIVE until every replacement filter is installed (zero leak window),
+// and any failure rolls back ONLY the new filters while preserving the prior blocking policy fail-closed.
 func (w *WFPFirewallBackend) InstallKillSwitch(allowedServerIP string, tunInterface string) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -225,117 +227,147 @@ func (w *WFPFirewallBackend) InstallKillSwitch(allowedServerIP string, tunInterf
 	if !w.api.isElevated() {
 		return ErrElevationRequired
 	}
-	if w.engineHandle != 0 {
-		w.removeLocked()
-	}
 
-	namePtr, _ := syscall.UTF16PtrFromString("VALTIS_NEXT WFP Kill Switch")
-	descPtr, _ := syscall.UTF16PtrFromString("Dynamic fail-closed outbound filter session")
-	session := fwpmSession0{
-		DisplayData: fwpmDisplayData0{Name: namePtr, Description: descPtr},
-		Flags:       fwpmSessionFlagDynamic,
-	}
-
-	handle, r1 := w.api.engineOpen(&session)
-	runtime.KeepAlive(namePtr)
-	runtime.KeepAlive(descPtr)
-	if r1 != 0 || handle == 0 {
-		return fmt.Errorf("wfp: FwpmEngineOpen0 failed with code 0x%x", r1)
-	}
-	w.engineHandle = handle
-
-	// Register dedicated VALTIS sublayer with max weight.
-	subLayer := fwpmSubLayer0{
-		SubLayerKey: valtisSubLayerKey,
-		DisplayData: fwpmDisplayData0{Name: namePtr, Description: descPtr},
-		Weight:      0xFFFF,
-	}
-	r2 := w.api.subLayerAdd(handle, &subLayer)
-	runtime.KeepAlive(namePtr)
-	runtime.KeepAlive(descPtr)
-	if r2 != 0 && r2 != fwpErrAlreadyExists {
-		w.removeLocked()
-		return fmt.Errorf("wfp: FwpmSubLayerAdd0 failed with code 0x%x", r2)
-	}
-	w.subLayerUp = true
-
-	// 1. Permit loopback traffic on V4 and V6 (IS_LOOPBACK flag + 127.0.0.0/8 + ::1/128).
-	if err := w.addPermitLoopbackFlagLocked("VALTIS Permit Loopback Flag V4", fwpmLayerALEAuthConnectV4, 15); err != nil {
-		w.removeLocked()
-		return err
-	}
-	if err := w.addPermitLoopbackFlagLocked("VALTIS Permit Loopback Flag V6", fwpmLayerALEAuthConnectV6, 15); err != nil {
-		w.removeLocked()
-		return err
-	}
-	if err := w.addPermitV4CIDRLocked("VALTIS Permit Loopback V4", 0x7f000000, 0xff000000, 15); err != nil {
-		w.removeLocked()
-		return err
-	}
-	if err := w.addPermitV6LoopbackLocked("VALTIS Permit Loopback V6", 15); err != nil {
-		w.removeLocked()
-		return err
-	}
-
-	// 2. Hardened DNS leak protection: do NOT permit blanket RFC1918 UDP/TCP port 53 to LAN routers!
-	// All DNS queries must travel exclusively inside the encrypted TUN adapter (valtis-tun0) to dns-proxy (DoH/DoT).
-
-	// 3. Permit VPN server endpoint (all resolved IPv4 and/or IPv6 records) so the tunnel handshake and transport succeed.
-	if ip := resolveIPv4Uint32(allowedServerIP); ip != 0 {
-		if err := w.addPermitV4CIDRLocked("VALTIS Permit VPN Endpoint V4", ip, 0xffffffff, 14); err != nil {
-			w.removeLocked()
-			return err
-		}
-	}
-	if v6, ok := resolveIPv6Bytes(allowedServerIP); ok {
-		if err := w.addPermitV6HostLocked("VALTIS Permit VPN Endpoint V6", v6, 14); err != nil {
-			w.removeLocked()
-			return err
-		}
-	}
-
-	// 4. Permit traffic routed through the VALTIS TUN adapter LUID.
-	// Fail closed if a TUN interface was requested but cannot be located: never install BLOCK-ALL
-	// without first permitting the TUN adapter, otherwise all tunnel traffic would be blackholed.
+	// Pre-resolve TUN interface LUID BEFORE touching any active WFP filters so a lookup failure
+	// during server switch or wake-from-sleep NEVER drops existing fail-closed protection!
+	var (
+		tunLUID uint64
+		hasTUN  bool
+	)
 	if iface := strings.TrimSpace(tunInterface); iface != "" {
-		var (
-			luid uint64
-			ok   bool
-		)
 		attempts := 1 + w.luidRetries
 		if attempts < 1 {
 			attempts = 1
 		}
 		for i := 0; i < attempts; i++ {
-			if luid, ok = w.api.lookupLUID(iface); ok {
+			if luid, ok := w.api.lookupLUID(iface); ok {
+				tunLUID = luid
+				hasTUN = true
 				break
 			}
 			if i+1 < attempts {
 				time.Sleep(150 * time.Millisecond)
 			}
 		}
-		if !ok {
-			w.removeLocked()
-			return fmt.Errorf("wfp: TUN-адаптер %q не найден, Kill Switch не включен во избежание блокировки интернета", iface)
+		if !hasTUN {
+			return fmt.Errorf("wfp: TUN-адаптер %q не найден, Kill Switch не изменен во избежание блокировки или утечки", iface)
 		}
-		if err := w.addPermitInterfaceLUIDLocked("VALTIS Permit TUN V4", fwpmLayerALEAuthConnectV4, luid, 13); err != nil {
+	}
+
+	// Pre-resolve all allowed VPN server hosts (single host or comma-separated multi-outbound JSON hosts).
+	v4Addrs, v6Addrs := resolveAllEndpoints(allowedServerIP)
+
+	openedNewSession := false
+	if w.engineHandle == 0 {
+		namePtr, _ := syscall.UTF16PtrFromString("VALTIS_NEXT WFP Kill Switch")
+		descPtr, _ := syscall.UTF16PtrFromString("Dynamic fail-closed outbound filter session")
+		session := fwpmSession0{
+			DisplayData: fwpmDisplayData0{Name: namePtr, Description: descPtr},
+			Flags:       fwpmSessionFlagDynamic,
+		}
+
+		handle, r1 := w.api.engineOpen(&session)
+		runtime.KeepAlive(namePtr)
+		runtime.KeepAlive(descPtr)
+		if r1 != 0 || handle == 0 {
+			return fmt.Errorf("wfp: FwpmEngineOpen0 failed with code 0x%x", r1)
+		}
+		w.engineHandle = handle
+		openedNewSession = true
+
+		// Register dedicated VALTIS sublayer with max weight.
+		subLayer := fwpmSubLayer0{
+			SubLayerKey: valtisSubLayerKey,
+			DisplayData: fwpmDisplayData0{Name: namePtr, Description: descPtr},
+			Weight:      0xFFFF,
+		}
+		r2 := w.api.subLayerAdd(handle, &subLayer)
+		runtime.KeepAlive(namePtr)
+		runtime.KeepAlive(descPtr)
+		if r2 != 0 && r2 != fwpErrAlreadyExists {
 			w.removeLocked()
+			return fmt.Errorf("wfp: FwpmSubLayerAdd0 failed with code 0x%x", r2)
+		}
+		w.subLayerUp = true
+	}
+
+	oldFilterIDs := append([]uint64(nil), w.filterIDs...)
+	w.filterIDs = nil
+
+	rollbackNew := func() {
+		for _, id := range w.filterIDs {
+			w.api.filterDelete(w.engineHandle, id)
+		}
+		if openedNewSession {
+			w.filterIDs = nil
+			w.removeLocked()
+		} else {
+			// Preserve previous active kill-switch filters fail-closed!
+			w.filterIDs = oldFilterIDs
+		}
+	}
+
+	// 1. Permit loopback traffic on V4 and V6 (IS_LOOPBACK flag + 127.0.0.0/8 + ::1/128).
+	if err := w.addPermitLoopbackFlagLocked("VALTIS Permit Loopback Flag V4", fwpmLayerALEAuthConnectV4, 15); err != nil {
+		rollbackNew()
+		return err
+	}
+	if err := w.addPermitLoopbackFlagLocked("VALTIS Permit Loopback Flag V6", fwpmLayerALEAuthConnectV6, 15); err != nil {
+		rollbackNew()
+		return err
+	}
+	if err := w.addPermitV4CIDRLocked("VALTIS Permit Loopback V4", 0x7f000000, 0xff000000, 15); err != nil {
+		rollbackNew()
+		return err
+	}
+	if err := w.addPermitV6LoopbackLocked("VALTIS Permit Loopback V6", 15); err != nil {
+		rollbackNew()
+		return err
+	}
+
+	// 2. Hardened DNS leak protection: do NOT permit blanket RFC1918 UDP/TCP port 53 to LAN routers!
+	// All DNS queries must travel exclusively inside the encrypted TUN adapter (valtis-tun0) to dns-proxy (DoH/DoT).
+
+	// 3. Permit ALL VPN server endpoints (IPv4 + IPv6 A/AAAA) so multi-outbound JSON balancers work under Kill Switch.
+	for _, ip := range v4Addrs {
+		if err := w.addPermitV4CIDRLocked("VALTIS Permit VPN Endpoint V4", ip, 0xffffffff, 14); err != nil {
+			rollbackNew()
 			return err
 		}
-		if err := w.addPermitInterfaceLUIDLocked("VALTIS Permit TUN V6", fwpmLayerALEAuthConnectV6, luid, 13); err != nil {
-			w.removeLocked()
+	}
+	for _, v6 := range v6Addrs {
+		if err := w.addPermitV6HostLocked("VALTIS Permit VPN Endpoint V6", v6, 14); err != nil {
+			rollbackNew()
+			return err
+		}
+	}
+
+	// 4. Permit traffic routed through the VALTIS TUN adapter LUID.
+	if hasTUN {
+		if err := w.addPermitInterfaceLUIDLocked("VALTIS Permit TUN V4", fwpmLayerALEAuthConnectV4, tunLUID, 13); err != nil {
+			rollbackNew()
+			return err
+		}
+		if err := w.addPermitInterfaceLUIDLocked("VALTIS Permit TUN V6", fwpmLayerALEAuthConnectV6, tunLUID, 13); err != nil {
+			rollbackNew()
 			return err
 		}
 	}
 
 	// 5. Block all remaining outbound IPv4 and IPv6 traffic (fail-closed kill switch).
 	if err := w.addBlockAllLocked("VALTIS Block Outbound V4", fwpmLayerALEAuthConnectV4, 1); err != nil {
-		w.removeLocked()
+		rollbackNew()
 		return err
 	}
 	if err := w.addBlockAllLocked("VALTIS Block Outbound V6", fwpmLayerALEAuthConnectV6, 1); err != nil {
-		w.removeLocked()
+		rollbackNew()
 		return err
+	}
+
+	// 6. ONLY AFTER all replacement filters (including BLOCK-ALL V4/V6) are installed and active,
+	// remove the superseded filter IDs (zero unprotected window!).
+	for _, id := range oldFilterIDs {
+		w.api.filterDelete(w.engineHandle, id)
 	}
 
 	return nil
@@ -504,31 +536,66 @@ func (w *WFPFirewallBackend) addFilterLocked(label string, layer windows.GUID, a
 	return nil
 }
 
-func resolveIPv4Uint32(host string) uint32 {
-	if ip := net.ParseIP(host); ip != nil {
-		if v4 := ip.To4(); v4 != nil {
-			return binary.BigEndian.Uint32(v4)
+func resolveAllEndpoints(raw string) ([]uint32, [][16]byte) {
+	seenV4 := make(map[uint32]bool)
+	seenV6 := make(map[[16]byte]bool)
+	var v4List []uint32
+	var v6List [][16]byte
+
+	addIP := func(ip net.IP) {
+		if ip == nil {
+			return
 		}
-		return 0
-	}
-	if ips, err := net.LookupIP(host); err == nil {
-		for _, ip := range ips {
-			if v4 := ip.To4(); v4 != nil {
-				return binary.BigEndian.Uint32(v4)
+		if v4 := ip.To4(); v4 != nil {
+			u := binary.BigEndian.Uint32(v4)
+			if u != 0 && !seenV4[u] {
+				seenV4[u] = true
+				v4List = append(v4List, u)
+			}
+			return
+		}
+		if len(ip) == net.IPv6len {
+			var b [16]byte
+			copy(b[:], ip.To16())
+			if !seenV6[b] {
+				seenV6[b] = true
+				v6List = append(v6List, b)
 			}
 		}
+	}
+
+	for _, part := range strings.Split(raw, ",") {
+		host := strings.TrimSpace(part)
+		if host == "" {
+			continue
+		}
+		if ip := net.ParseIP(host); ip != nil {
+			addIP(ip)
+			continue
+		}
+		if ips, err := net.LookupIP(host); err == nil {
+			for _, ip := range ips {
+				addIP(ip)
+			}
+		}
+	}
+	return v4List, v6List
+}
+
+func resolveIPv4Uint32(host string) uint32 {
+	v4s, _ := resolveAllEndpoints(host)
+	if len(v4s) > 0 {
+		return v4s[0]
 	}
 	return 0
 }
 
 func resolveIPv6Bytes(host string) ([16]byte, bool) {
-	var out [16]byte
-	if ip := net.ParseIP(host); ip != nil {
-		if ip.To4() == nil && len(ip) == net.IPv6len {
-			copy(out[:], ip.To16())
-			return out, true
-		}
+	_, v6s := resolveAllEndpoints(host)
+	if len(v6s) > 0 {
+		return v6s[0], true
 	}
+	var out [16]byte
 	return out, false
 }
 

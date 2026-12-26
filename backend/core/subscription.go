@@ -641,7 +641,8 @@ func parseHysteria2URI(raw string) (Profile, error) {
 		"tls": map[string]any{
 			"enabled":     true,
 			"server_name": firstNonEmpty(q.Get("sni"), host),
-			"insecure":    q.Get("insecure") == "1" || q.Get("allowInsecure") == "1",
+			// Hardened: ignore untrusted insecure=1 / allowInsecure=1 from imported URIs to prevent MITM downgrade.
+			"insecure": false,
 		},
 	}
 	if obfsType := strings.ToLower(strings.TrimSpace(q.Get("obfs"))); obfsType == "salamander" {
@@ -892,18 +893,46 @@ func parseFullXrayConfigProfile(doc map[string]any, idx int) (Profile, bool) {
 	}
 
 	// Preserve full Xray JSON whenever this profile uses multiple outbounds, balancers/observatory,
-	// internal dialerProxy/proxySettings chains, Xray-native hysteria/finalmask, or Xray-only transports (XHTTP / SplitHTTP / ML-KEM).
-	hasFinalmask := false
+	// internal dialerProxy/proxySettings chains, Xray-native hysteria/finalmask, TLS certificate pinning,
+	// custom gRPC multiMode/authority, or Xray-only transports (XHTTP / SplitHTTP / ML-KEM).
+	hasXrayNativeFeatures := false
 	for _, item := range rawObs {
 		if m, ok := item.(map[string]any); ok {
+			pName := strings.ToLower(strings.TrimSpace(asJSONString(m["protocol"])))
+			if pName == "hysteria" || pName == "hysteria2" {
+				hasXrayNativeFeatures = true
+			}
 			if ss, ok := m["streamSettings"].(map[string]any); ok {
 				if fm, fmOK, _ := jsonFieldCI(ss, "finalmask"); fmOK && fm != nil {
-					hasFinalmask = true
+					hasXrayNativeFeatures = true
+				}
+				if ts, tsOK, _ := jsonFieldCI(ss, "tlsSettings"); tsOK {
+					if tsm, ok := ts.(map[string]any); ok {
+						if _, p1, _ := jsonFieldCI(tsm, "pinnedPeerCertificateChainSha256"); p1 {
+							hasXrayNativeFeatures = true
+						}
+						if _, p2, _ := jsonFieldCI(tsm, "pinnedPeerCertSha256"); p2 {
+							hasXrayNativeFeatures = true
+						}
+						if _, p3, _ := jsonFieldCI(tsm, "pinnedPeerCertificatePublicKeySha256"); p3 {
+							hasXrayNativeFeatures = true
+						}
+					}
+				}
+				if gs, gsOK, _ := jsonFieldCI(ss, "grpcSettings"); gsOK {
+					if gsm, ok := gs.(map[string]any); ok {
+						if mm, mmOK, _ := jsonFieldCI(gsm, "multiMode"); mmOK && mm == true {
+							hasXrayNativeFeatures = true
+						}
+						if auth, authOK, _ := jsonFieldCI(gsm, "authority"); authOK && hasNonEmptyJSONValue(auth) {
+							hasXrayNativeFeatures = true
+						}
+					}
 				}
 			}
 		}
 	}
-	needsFullXray := len(proxyProfiles) > 1 || hasBalancers || hasDialerChain || hasFinalmask || RequiresXrayCore(primary)
+	needsFullXray := len(proxyProfiles) > 1 || hasBalancers || hasDialerChain || hasXrayNativeFeatures || RequiresXrayCore(primary)
 	rawDocBytes, err := json.Marshal(doc)
 	if err != nil {
 		return Profile{}, false

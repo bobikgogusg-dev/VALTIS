@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -159,16 +160,20 @@ func (s *WFPServiceServer) dispatch(req IPCRequest) IPCResponse {
 	switch req.Cmd {
 	case "enable":
 		if req.ServerIP == "" {
-			return IPCResponse{OK: false, Error: "server_ip required"}
+			return IPCResponse{OK: false, Active: s.active, FilterCount: s.filterCountLocked(), ServiceName: WindowsServiceName, Error: "server_ip required"}
 		}
 		if err := s.backend.InstallKillSwitch(req.ServerIP, req.TunInterface); err != nil {
-			return IPCResponse{OK: false, Active: s.active, ServiceName: WindowsServiceName, Error: err.Error()}
+			fc := s.filterCountLocked()
+			s.active = fc > 0
+			return IPCResponse{OK: false, Active: s.active, FilterCount: fc, ServiceName: WindowsServiceName, Error: err.Error()}
 		}
 		s.active = true
 		return IPCResponse{OK: true, Active: true, FilterCount: s.filterCountLocked(), ServiceName: WindowsServiceName}
 	case "disable":
 		if err := s.backend.RemoveKillSwitch(); err != nil {
-			return IPCResponse{OK: false, Active: s.active, ServiceName: WindowsServiceName, Error: err.Error()}
+			fc := s.filterCountLocked()
+			s.active = fc > 0
+			return IPCResponse{OK: false, Active: s.active, FilterCount: fc, ServiceName: WindowsServiceName, Error: err.Error()}
 		}
 		s.active = false
 		return IPCResponse{OK: true, Active: false, FilterCount: 0, ServiceName: WindowsServiceName}
@@ -458,9 +463,11 @@ func (r *ServiceTUNRunner) StartTUN(rawJSON []byte) (string, error) {
 
 // StopTUN instructs the LocalSystem service to stop sing-box and destroy the valtis-tun0 adapter.
 func (r *ServiceTUNRunner) StopTUN() error {
-	resp, err := r.roundTrip(IPCRequest{Cmd: "tun_stop"}, 5*time.Second)
+	// Timeout (12s) exceeds the service's 8s adapter teardown wait so normal teardown never falsely times out.
+	resp, err := r.roundTrip(IPCRequest{Cmd: "tun_stop"}, 12*time.Second)
 	if err != nil {
-		if errors.Is(err, ErrServiceUnavailable) {
+		// Only treat a genuinely absent/stopped pipe as already-stopped; propagate timeouts/I/O errors!
+		if errors.Is(err, ErrServiceUnavailable) && !strings.Contains(strings.ToLower(err.Error()), "timeout") && !strings.Contains(strings.ToLower(err.Error()), "deadline") {
 			return nil
 		}
 		return err

@@ -56,8 +56,8 @@ func TestWFPIntegration(t *testing.T) {
 		}
 	}()
 
-	if n := wfp.ActiveFilterCount(); n < 12 {
-		t.Fatalf("expected >= 12 live WFP filters installed (loopback, local DNS, server, block v4/v6), got %d", n)
+	if n := wfp.ActiveFilterCount(); n < 9 {
+		t.Fatalf("expected >= 9 live WFP filters installed (loopback, server, tun, block v4/v6), got %d", n)
 	}
 
 	// 1. Loopback 127.0.0.1 MUST remain reachable while kill switch is active.

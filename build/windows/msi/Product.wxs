@@ -3,7 +3,7 @@
 
   <Package Name="VALTIS"
            Manufacturer="VALTIS Open Source Project"
-           Version="$(var.AppVersion).0"
+           Version="$(var.AppVersion).$(var.BuildRev)"
            UpgradeCode="8C9B742E-5A3D-4F18-9A14-4F7C51B20E91"
            Scope="perMachine"
            Language="1049"
