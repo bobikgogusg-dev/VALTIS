@@ -31,8 +31,9 @@ type persistedData struct {
 	DNSConfig            *dnsconfig.Config     `json:"dnsConfig,omitempty"`
 	AutoSwitchConfig     *autoswitch.Config    `json:"autoSwitchConfig,omitempty"`
 	AutoProtocolPolicy   string                `json:"autoProtocolPolicy,omitempty"`
-	ActiveRoutingProfile string                `json:"activeRoutingProfile,omitempty"`
-	AegisConfig          *aegis.Config         `json:"aegisConfig,omitempty"`
+	ActiveRoutingProfile string                  `json:"activeRoutingProfile,omitempty"`
+	CustomRuleSets       []routing.CustomRuleSet `json:"customRuleSets,omitempty"`
+	AegisConfig          *aegis.Config           `json:"aegisConfig,omitempty"`
 	TrafficCounters      *TrafficCountersStore `json:"trafficCounters,omitempty"`
 	ProbeSettings        *probe.Settings       `json:"probeSettings,omitempty"`
 }
@@ -196,6 +197,9 @@ func (s *CoreService) loadFromDisk() error {
 			}
 		}
 	}
+	if len(d.CustomRuleSets) > 0 {
+		s.customRuleSets = append([]routing.CustomRuleSet(nil), d.CustomRuleSets...)
+	}
 	if d.AegisConfig != nil {
 		ac := *d.AegisConfig
 		s.loadedAegis = &ac
@@ -302,6 +306,7 @@ func (s *CoreService) saveToDiskLocked() {
 		AutoSwitchConfig:     asPtr,
 		AutoProtocolPolicy:   netPol,
 		ActiveRoutingProfile: routeProf,
+		CustomRuleSets:       append([]routing.CustomRuleSet(nil), s.customRuleSets...),
 		AegisConfig:          aegisPtr,
 		TrafficCounters:      &tcCopy,
 		ProbeSettings:        probePtr,

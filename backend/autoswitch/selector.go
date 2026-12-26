@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -60,13 +61,50 @@ func (c *Config) Normalize() {
 // Candidate summarizes one selectable server and its live probe telemetry.
 type Candidate struct {
 	ID             string       `json:"id"`
+	SubID          string       `json:"subId,omitempty"`
 	Name           string       `json:"name"`
 	Protocol       string       `json:"protocol"`
+	IsLTE          bool         `json:"isLte,omitempty"`
 	Health         probe.Health `json:"health"`
 	LatencyMs      int          `json:"latencyMs"`
 	JitterMs       int          `json:"jitterMs"`
 	SuccessRatePct float64      `json:"successRatePct"`
 	AutoDisabled   bool         `json:"autoDisabled"`
+}
+
+var numberedLTETokenRe = regexp.MustCompile(`^(?:lte|лте|4g|5g)[0-9+]*(?:gb|гб)?$`)
+
+// IsLTELocationName reports whether a profile name indicates an LTE / mobile-quota / whitelist-only
+// location that MUST NOT be auto-selected or auto-switched unless the user picks it manually.
+func IsLTELocationName(name string) bool {
+	low := strings.ToLower(strings.TrimSpace(name))
+	if low == "" {
+		return false
+	}
+	// Multi-word / distinctive Russian & English phrases
+	for _, phrase := range []string{
+		"lte-auto", "auto-lte", "lte auto", "белые списки", "белый список",
+		"мобильн", "whitelist", "cellular",
+	} {
+		if strings.Contains(low, phrase) {
+			return true
+		}
+	}
+	// Token-boundary check so words like "elite", "complete", "hotel", "4gb" do not falsely match,
+	// while numbered LTE labels like "LTE1", "LTE2", "LTE15GB", "4G+", "5G+" DO match!
+	tokens := strings.FieldsFunc(low, func(r rune) bool {
+		return !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || (r >= 'а' && r <= 'я') || r == 'ё' || r == '+')
+	})
+	for _, tok := range tokens {
+		switch tok {
+		case "lte", "4g", "5g", "mobile", "mob", "лте", "моб":
+			return true
+		}
+		if numberedLTETokenRe.MatchString(tok) && tok != "4gb" && tok != "5gb" {
+			return true
+		}
+	}
+	return false
 }
 
 // Decision is returned when evaluating a degraded server or network transition.
@@ -150,8 +188,10 @@ func (c *Controller) SwitchCount() int {
 }
 
 // ScoreCandidate computes a deterministic lower-is-better quality score.
+// LTE / mobile-quota / whitelist-only locations ALWAYS return math.MaxFloat64 so auto-mode
+// NEVER spends paid/limited LTE quota unless the user explicitly selects an LTE node manually.
 func ScoreCandidate(cand Candidate, networkType string) float64 {
-	if cand.AutoDisabled || cand.Health == probe.HealthRed {
+	if cand.AutoDisabled || cand.Health == probe.HealthRed || cand.IsLTE || IsLTELocationName(cand.Name) {
 		return math.MaxFloat64
 	}
 	lat := float64(cand.LatencyMs)
@@ -177,9 +217,6 @@ func ScoreCandidate(cand Candidate, networkType string) float64 {
 	if isMobile {
 		if proto == "valtis-aegis" || proto == "anytls" {
 			score -= 15.0 // VALTIS-Aegis adaptive / AnyTLS preferred for unstable mobile links
-		}
-		if strings.Contains(strings.ToLower(cand.Name), "mobile") || strings.Contains(strings.ToLower(cand.Name), "lte") {
-			score -= 25.0
 		}
 	} else {
 		if proto == "valtis-aegis" {

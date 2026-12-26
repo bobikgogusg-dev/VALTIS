@@ -105,6 +105,7 @@ func (s *CoreService) PreviewProfileFullSingBoxJSON(profileID string) (string, e
 		ChainEntryOutbound:   chainOb,
 		SRSCacheDir:          s.srsCacheDir(),
 		ServiceToggles:       &toggles,
+		CustomRuleSets:       s.GetCustomRuleSets(),
 		ActiveRoutingProfile: effProf,
 		BlockWebRTCSTUN:      blockWebRTC,
 		BlockIPv6:            blockIPv6,

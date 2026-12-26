@@ -112,6 +112,7 @@ type RuntimeConfig struct {
 	ChainEntryOutbound   map[string]any                 `json:"chainEntryOutbound,omitempty"`
 	SRSCacheDir          string                         `json:"srsCacheDir,omitempty"`
 	ServiceToggles       *routing.ServiceRoutingToggles `json:"serviceToggles,omitempty"`
+	CustomRuleSets       []routing.CustomRuleSet        `json:"customRuleSets,omitempty"`
 	ActiveRoutingProfile routing.ProfileID              `json:"activeRoutingProfile,omitempty"`
 	BlockWebRTCSTUN      bool                           `json:"blockWebRtcStun,omitempty"`
 	BlockIPv6            bool                           `json:"blockIpv6,omitempty"`
@@ -279,6 +280,21 @@ func BuildSingBoxJSON(cfg RuntimeConfig) ([]byte, error) {
 		srsRuleSets, srsRules = routing.BuildSingBoxSRSSection(cfg.SRSCacheDir, *cfg.ServiceToggles, actProf)
 		if len(srsRules) > 0 {
 			cleanRules = append(srsRules, cleanRules...)
+		}
+	}
+	// Apply user- or provider-imported Custom Routing Rule-Sets (GitHub .srs / sing-box JSON / Happ routing / domain lists)
+	// Excluded in ProfileGlobal (preserves 100% full-tunnel guarantee) and ProfileDirect / SplitMode "on".
+	// Appended AFTER explicit user rules so user rules always retain top priority.
+	if len(cfg.CustomRuleSets) > 0 && cfg.SplitMode != "on" && actProf != routing.ProfileGlobal && actProf != routing.ProfileDirect {
+		customRS, customRules, cErr := routing.BuildCustomSingBoxRuleSets(cfg.CustomRuleSets, cfg.Profile.SubID)
+		if cErr != nil {
+			return nil, cErr
+		}
+		if len(customRS) > 0 {
+			srsRuleSets = append(srsRuleSets, customRS...)
+		}
+		if len(customRules) > 0 {
+			cleanRules = append(cleanRules, customRules...)
 		}
 	}
 

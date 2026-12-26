@@ -32,6 +32,20 @@ const FONT_SCALES = [
   { id: 110, label: '110% (Крупный)' },
 ]
 
+const EXPIRY_FORMATS = [
+  { id: 'date_days', label: 'Дата + дни', preview: 'до 25.01.2027 · 30 дн.' },
+  { id: 'days_only', label: 'Только дни', preview: '30 дн.' },
+  { id: 'date_only', label: 'Только дата', preview: 'до 25.01.2027' },
+  { id: 'countdown', label: 'Таймер (дни и часы)', preview: '29 дн. 18 ч.' },
+  { id: 'hidden', label: 'Скрыть из шапки', preview: 'Скрыто' },
+]
+
+const EXPIRY_STYLES = [
+  { id: 'badge', label: 'Бейдж (рамка)' },
+  { id: 'pill', label: 'Капсула (pill)' },
+  { id: 'text', label: 'Чистый текст' },
+]
+
 const MODES = [
   { id: 'full_provider', label: 'Full Provider', desc: 'Провайдер задает бренд, локации, протоколы и дефолты' },
   { id: 'partial_provider', label: 'Partial Provider', desc: 'Провайдер задает бренд и базу, пользователь настраивает локации/маршруты' },
@@ -242,6 +256,101 @@ export const CustomizationTab: React.FC = () => {
               ariaLabel="Показывать нижнюю строку статуса"
               onChange={(v) => void updateAppearance({ showStatusBar: v })}
             />
+          </div>
+        </div>
+
+        {/* Subscription Expiry Display Customization */}
+        <div className="rounded-lg border border-white/[0.07] bg-[#0B0E13] p-3.5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-[#EDEDED] font-medium">Срок действия ключа / подписки в шапке</div>
+              <div className="text-[10px] text-[#64748B]">
+                Отображается рядом с названием подписки; для отдельной подписки можно задать свой вид через ПКМ.
+              </div>
+            </div>
+            {appearance.expiryFormat !== 'hidden' && (
+              <span
+                className={
+                  appearance.expiryBadgeStyle === 'pill'
+                    ? 'inline-flex items-center px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-[10px] font-mono text-emerald-300'
+                    : appearance.expiryBadgeStyle === 'text'
+                      ? 'text-[10px] font-mono text-emerald-300'
+                      : 'inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-[10px] font-mono text-emerald-300'
+                }
+              >
+                {appearance.expiryLabel ? `${appearance.expiryLabel}: ` : ''}
+                {EXPIRY_FORMATS.find((f) => f.id === (appearance.expiryFormat || 'date_days'))?.preview || 'до 25.01.2027 · 30 дн.'}
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {EXPIRY_FORMATS.map((ef) => {
+              const active = (appearance.expiryFormat || 'date_days') === ef.id
+              return (
+                <button
+                  key={ef.id}
+                  type="button"
+                  onClick={() => void updateAppearance({ expiryFormat: ef.id })}
+                  className={`px-2.5 py-1 rounded-lg border text-[11px] transition-colors ${
+                    active
+                      ? 'bg-[var(--valtis-primary)]/15 border-[var(--valtis-primary)]/50 text-[#F8FAFC] font-medium'
+                      : 'bg-[#11161F] border-white/10 text-[#94A3B8] hover:text-[#F8FAFC]'
+                  }`}
+                >
+                  {ef.label}
+                </button>
+              )
+            })}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+            <div className="space-y-1">
+              <div className="text-[10px] text-[#94A3B8]">Стиль плашки</div>
+              <div className="flex gap-1">
+                {EXPIRY_STYLES.map((st) => {
+                  const active = (appearance.expiryBadgeStyle || 'badge') === st.id
+                  return (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => void updateAppearance({ expiryBadgeStyle: st.id })}
+                      className={`flex-1 px-2 py-1 rounded-md border text-[10px] transition-colors ${
+                        active
+                          ? 'bg-[var(--valtis-primary)]/15 border-[var(--valtis-primary)]/50 text-[#F8FAFC]'
+                          : 'bg-[#11161F] border-white/10 text-[#94A3B8]'
+                      }`}
+                    >
+                      {st.label}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <div className="text-[10px] text-[#94A3B8]">Префикс (опционально)</div>
+              <input
+                type="text"
+                maxLength={24}
+                value={appearance.expiryLabel || ''}
+                onChange={(e) => void updateAppearance({ expiryLabel: e.target.value })}
+                placeholder="Напр.: Ключ / Активен"
+                className="w-full px-2.5 py-1 rounded-md bg-[#11161F] border border-white/10 text-[11px] text-[#F8FAFC] placeholder:text-[#475569]"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <div className="text-[10px] text-[#94A3B8]">Желтое предупреждение (дней: {appearance.expiryWarnDays || 7})</div>
+              <input
+                type="range"
+                min={1}
+                max={30}
+                value={appearance.expiryWarnDays || 7}
+                onChange={(e) => void updateAppearance({ expiryWarnDays: Number(e.target.value) })}
+                className="w-full accent-[var(--valtis-primary)]"
+              />
+            </div>
           </div>
         </div>
       </section>

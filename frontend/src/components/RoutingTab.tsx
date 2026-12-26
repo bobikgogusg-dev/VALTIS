@@ -1,12 +1,17 @@
 import React, { useCallback, useEffect, useState } from 'react'
-import { Check, Download, Layers, Link2, Lock, Plus, Route, Search, Shield, Trash2 } from 'lucide-react'
+import { Check, Download, Globe, Layers, Link2, Lock, Plus, RefreshCw, Route, Search, Shield, Trash2 } from 'lucide-react'
 import {
+  DeleteCustomRuleSet,
   EvaluateRoute,
+  GetCustomRuleSetPresets,
+  GetCustomRuleSets,
   GetProfiles,
   GetRoutingState,
   GetRuleSetSnapshot,
   GetSettings,
   GetSubscriptions,
+  ImportCustomRuleSet,
+  RefreshCustomRuleSet,
   SaveUserRoutingRules,
   SetDefaultChainEntry,
   SetRoutingProfile,
@@ -14,10 +19,18 @@ import {
   SetSubscriptionRoutingProfile,
   SyncGeoDatabases,
   SyncSingBoxRuleSets,
+  ToggleCustomRuleSet,
 } from '../../wailsjs/valtis-next/backend/core/coreservice'
 import type { Profile, RoutingSnapshot, SRSSyncSnapshot, Subscription } from '../../wailsjs/valtis-next/backend/core/models'
-import type { Decision, Rule, ServiceRoutingToggles } from '../../wailsjs/valtis-next/backend/routing/models'
+import type {
+  CustomRuleSet,
+  CustomRuleSetPreset,
+  Decision,
+  Rule,
+  ServiceRoutingToggles,
+} from '../../wailsjs/valtis-next/backend/routing/models'
 import { Action, RuleType } from '../../wailsjs/valtis-next/backend/routing/models'
+import { ToggleSwitch } from './ui/Controls'
 
 export const RoutingTab: React.FC = () => {
   const [snap, setSnap] = useState<RoutingSnapshot | null>(null)
@@ -28,6 +41,15 @@ export const RoutingTab: React.FC = () => {
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
   const [busySrs, setBusySrs] = useState(false)
+
+  // Custom remote routing rule-sets (GitHub / HTTPS / Happ / .srs / JSON / domain lists)
+  const [customSets, setCustomSets] = useState<CustomRuleSet[]>([])
+  const [customPresets, setCustomPresets] = useState<CustomRuleSetPreset[]>([])
+  const [customInput, setCustomInput] = useState('')
+  const [customName, setCustomName] = useState('')
+  const [customAction, setCustomAction] = useState<Action>(Action.ActionProxy)
+  const [busyCustomImport, setBusyCustomImport] = useState(false)
+  const [busyCustomId, setBusyCustomId] = useState('')
 
   // Add user rule draft
   const [ruleType, setRuleType] = useState<RuleType>(RuleType.RuleDomainSuffix)
@@ -42,18 +64,22 @@ export const RoutingTab: React.FC = () => {
 
   const load = useCallback(async () => {
     try {
-      const [rt, srs, profs, subList, cfg] = await Promise.all([
+      const [rt, srs, profs, subList, cfg, cSets, cPresets] = await Promise.all([
         GetRoutingState(),
         GetRuleSetSnapshot().catch(() => null),
         GetProfiles().catch(() => []),
         GetSubscriptions().catch(() => []),
         GetSettings().catch(() => null),
+        GetCustomRuleSets().catch(() => []),
+        GetCustomRuleSetPresets().catch(() => []),
       ])
       setSnap(rt)
       if (srs) setSrsSnap(srs)
       setProfiles(profs || [])
       setSubs(subList || [])
       setDefaultChainId(cfg?.defaultChainEntryId || '')
+      setCustomSets(cSets || [])
+      setCustomPresets(cPresets || [])
     } catch {}
   }, [])
 
@@ -176,6 +202,66 @@ export const RoutingTab: React.FC = () => {
       setMsg('Персональный профиль маршрутизации для подписки сохранен.')
     } catch (e: unknown) {
       setMsg(String(e))
+    }
+  }
+
+  const handleImportCustomSet = async (raw?: string, nameOverride?: string, actOverride?: Action) => {
+    const src = (raw ?? customInput).trim()
+    if (!src) return
+    setBusyCustomImport(true)
+    setMsg('')
+    try {
+      const next = await ImportCustomRuleSet(src, (nameOverride ?? customName).trim(), String(actOverride ?? customAction))
+      setCustomSets(next || [])
+      if (raw === undefined) {
+        setCustomInput('')
+        setCustomName('')
+      }
+      setMsg('Список маршрутизации загружен, скомпилирован и применен в sing-box (Hot Reload).')
+    } catch (e: unknown) {
+      setMsg(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusyCustomImport(false)
+    }
+  }
+
+  const handleToggleCustomSet = async (id: string, enabled: boolean) => {
+    setBusyCustomId(id)
+    try {
+      const next = await ToggleCustomRuleSet(id, enabled)
+      setCustomSets(next || [])
+      setMsg(enabled ? 'Список маршрутизации включен (Hot Reload).' : 'Список маршрутизации выключен (Hot Reload).')
+    } catch (e: unknown) {
+      setMsg(String(e))
+    } finally {
+      setBusyCustomId('')
+    }
+  }
+
+  const handleRefreshCustomSet = async (id: string) => {
+    setBusyCustomId(id)
+    setMsg('')
+    try {
+      const next = await RefreshCustomRuleSet(id)
+      setCustomSets(next || [])
+      setMsg('Удаленный список маршрутизации обновлен (Hot Reload).')
+    } catch (e: unknown) {
+      setMsg(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusyCustomId('')
+    }
+  }
+
+  const handleDeleteCustomSet = async (id: string) => {
+    setBusyCustomId(id)
+    try {
+      const next = await DeleteCustomRuleSet(id)
+      setCustomSets(next || [])
+      setMsg('Список маршрутизации удален (Hot Reload).')
+    } catch (e: unknown) {
+      setMsg(String(e))
+    } finally {
+      setBusyCustomId('')
     }
   }
 
@@ -363,6 +449,149 @@ export const RoutingTab: React.FC = () => {
           )}
         </section>
       </div>
+
+      {/* Custom Remote Routing Rule-Sets (GitHub / HTTPS / Happ / .srs / JSON / domain lists) */}
+      <section className="vt-panel rounded-xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-sm font-semibold text-valtis-cyan">
+            <Globe className="w-4 h-4" />
+            <span>Свои списки маршрутизации (GitHub / HTTPS / Happ / .srs / JSON)</span>
+          </div>
+          <span className="text-[10px] font-mono text-slate-400">
+            Активно: {customSets.filter((c) => c.enabled).length}/{customSets.length}
+          </span>
+        </div>
+
+        <p className="text-[11px] text-slate-400 leading-relaxed">
+          Поддерживаются прямые и blob-ссылки GitHub, любые HTTPS-серверы (.srs, sing-box JSON, Clash/AdGuard/AntiFilter списки доменов и CIDR), ссылки{' '}
+          <code className="text-slate-200">happ://routing/onadd/...</code> и вставка правил текстом. Файлы кэшируются локально и работают даже оффлайн.
+        </p>
+
+        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_180px_135px_auto] gap-2 items-start">
+          <textarea
+            rows={2}
+            value={customInput}
+            onChange={(e) => setCustomInput(e.target.value)}
+            placeholder="https://github.com/.../.srs  или  happ://routing/onadd/...  или список доменов/IP построчно"
+            className="p-2 rounded-xl bg-valtis-bg border border-valtis-cyan/25 font-mono text-white text-[11px] select-text resize-y"
+          />
+          <input
+            value={customName}
+            onChange={(e) => setCustomName(e.target.value)}
+            placeholder="Название (опционально)"
+            className="p-2 rounded-xl bg-valtis-bg border border-valtis-cyan/25 text-white text-[11px]"
+          />
+          <select
+            value={customAction}
+            onChange={(e) => setCustomAction(e.target.value as Action)}
+            className="p-2 rounded-xl bg-valtis-bg border border-valtis-cyan/25 text-white text-[11px]"
+          >
+            <option value={Action.ActionProxy}>Через VPN (Proxy)</option>
+            <option value={Action.ActionDirect}>Напрямую (Direct)</option>
+            <option value={Action.ActionReject}>Блокировать (Reject)</option>
+          </select>
+          <button
+            type="button"
+            disabled={busyCustomImport || !customInput.trim()}
+            onClick={() => void handleImportCustomSet()}
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-valtis-cyan/20 hover:bg-valtis-cyan/30 border border-valtis-cyan/40 text-valtis-cyan font-medium disabled:opacity-40"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{busyCustomImport ? 'Загрузка...' : 'Загрузить'}</span>
+          </button>
+        </div>
+
+        {/* 1-Click Curated GitHub Routing Packs */}
+        {customPresets.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="text-[10px] font-mono uppercase tracking-wider text-slate-400">
+              Быстрое добавление с GitHub / Community (1 клик)
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {customPresets.map((pr) => {
+                const already = customSets.some((c) => c.url === pr.url)
+                return (
+                  <button
+                    key={pr.id}
+                    type="button"
+                    disabled={busyCustomImport}
+                    onClick={() => void handleImportCustomSet(pr.url, pr.name, pr.action)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] transition-colors disabled:opacity-40 ${
+                      already
+                        ? 'bg-valtis-mint/10 border-valtis-mint/35 text-valtis-mint'
+                        : 'bg-black/45 border-white/10 hover:border-valtis-cyan/40 text-slate-200 hover:text-valtis-cyan'
+                    }`}
+                  >
+                    {already ? <Check className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
+                    <span>{pr.name}</span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Active Imported Custom Rule-Sets List */}
+        {customSets.length > 0 && (
+          <div className="divide-y divide-white/[0.06] rounded-xl border border-white/[0.08] bg-black/35">
+            {customSets.map((cs) => (
+              <div key={cs.id} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-medium text-white truncate">{cs.name}</span>
+                    <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[10px] font-mono uppercase text-slate-300">
+                      {cs.format}
+                    </span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-mono uppercase ${
+                        cs.format === 'happ'
+                          ? 'bg-purple-500/15 text-purple-300'
+                          : cs.action === Action.ActionDirect
+                            ? 'bg-valtis-mint/15 text-valtis-mint'
+                            : cs.action === Action.ActionReject
+                              ? 'bg-rose-500/15 text-rose-300'
+                              : 'bg-valtis-cyan/15 text-valtis-cyan'
+                      }`}
+                    >
+                      {cs.format === 'happ' ? 'multi' : cs.action}
+                    </span>
+                    <span className="text-[10px] font-mono text-slate-400">
+                      {cs.format === 'srs' ? `${Math.max(1, Math.round(cs.sizeBytes / 1024))} КБ` : `${cs.ruleCount} правил`}
+                    </span>
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-500 truncate mt-0.5">{cs.url}</div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <ToggleSwitch
+                    checked={Boolean(cs.enabled)}
+                    disabled={busyCustomId === cs.id}
+                    ariaLabel={`Включить список ${cs.name}`}
+                    onChange={(v) => void handleToggleCustomSet(cs.id, v)}
+                  />
+                  {cs.url && cs.url !== 'inline' && !cs.url.toLowerCase().startsWith('happ://') && (
+                    <button
+                      type="button"
+                      disabled={busyCustomId === cs.id}
+                      onClick={() => void handleRefreshCustomSet(cs.id)}
+                      className="p-1.5 rounded-lg bg-white/5 hover:bg-valtis-cyan/15 border border-white/10 text-slate-300 hover:text-valtis-cyan disabled:opacity-40"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${busyCustomId === cs.id ? 'animate-spin' : ''}`} />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={busyCustomId === cs.id}
+                    onClick={() => void handleDeleteCustomSet(cs.id)}
+                    className="p-1.5 rounded-lg bg-white/5 hover:bg-rose-500/15 border border-white/10 text-slate-400 hover:text-rose-400 disabled:opacity-40"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* User rules editor */}

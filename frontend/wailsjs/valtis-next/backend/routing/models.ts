@@ -20,6 +20,151 @@ export enum Action {
 };
 
 /**
+ * CustomRuleSet represents a user- or provider-imported routing pack from GitHub, custom HTTPS URL,
+ * binary sing-box .srs, sing-box source JSON, Happ routing deep-link (`happ://routing/onadd/...`),
+ * or plain domain/IP list (.txt / .list / Clash / AdGuard).
+ */
+export class CustomRuleSet {
+    "id": string;
+
+    /**
+     * Empty = global user pack; non-empty = scoped strictly to one subscription
+     */
+    "subId"?: string;
+    "name": string;
+
+    /**
+     * Original or normalized HTTPS URL (or "inline" / "happ://routing/...")
+     */
+    "url": string;
+
+    /**
+     * "srs" | "source_json" | "happ" | "domains"
+     */
+    "format": string;
+
+    /**
+     * "proxy" | "direct" | "reject" (ignored for multi-action happ packs)
+     */
+    "action": Action;
+    "enabled": boolean;
+    "ruleCount": number;
+    "sizeBytes": number;
+    "updatedAt": number;
+
+    /**
+     * Single-action cached .srs or .json path
+     */
+    "localPath"?: string;
+
+    /**
+     * Multi-action Happ/Xray split direct .json path
+     */
+    "directPath"?: string;
+
+    /**
+     * Multi-action Happ/Xray split proxy .json path
+     */
+    "proxyPath"?: string;
+
+    /**
+     * Multi-action Happ/Xray split reject .json path
+     */
+    "rejectPath"?: string;
+
+    /**
+     * "user" | "github" | "happ_link" | "subscription"
+     */
+    "source"?: string;
+    "lastError"?: string;
+
+    /** Creates a new CustomRuleSet instance. */
+    constructor($$source: Partial<CustomRuleSet> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = "";
+        }
+        if (!("name" in $$source)) {
+            this["name"] = "";
+        }
+        if (!("url" in $$source)) {
+            this["url"] = "";
+        }
+        if (!("format" in $$source)) {
+            this["format"] = "";
+        }
+        if (!("action" in $$source)) {
+            this["action"] = Action.$zero;
+        }
+        if (!("enabled" in $$source)) {
+            this["enabled"] = false;
+        }
+        if (!("ruleCount" in $$source)) {
+            this["ruleCount"] = 0;
+        }
+        if (!("sizeBytes" in $$source)) {
+            this["sizeBytes"] = 0;
+        }
+        if (!("updatedAt" in $$source)) {
+            this["updatedAt"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new CustomRuleSet instance from a string or object.
+     */
+    static createFrom($$source: any = {}): CustomRuleSet {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new CustomRuleSet($$parsedSource as Partial<CustomRuleSet>);
+    }
+}
+
+/**
+ * CustomRuleSetPreset describes a curated 1-click GitHub routing pack users can add instantly.
+ */
+export class CustomRuleSetPreset {
+    "id": string;
+    "name": string;
+    "description": string;
+    "url": string;
+    "action": Action;
+    "category": string;
+
+    /** Creates a new CustomRuleSetPreset instance. */
+    constructor($$source: Partial<CustomRuleSetPreset> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = "";
+        }
+        if (!("name" in $$source)) {
+            this["name"] = "";
+        }
+        if (!("description" in $$source)) {
+            this["description"] = "";
+        }
+        if (!("url" in $$source)) {
+            this["url"] = "";
+        }
+        if (!("action" in $$source)) {
+            this["action"] = Action.$zero;
+        }
+        if (!("category" in $$source)) {
+            this["category"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new CustomRuleSetPreset instance from a string or object.
+     */
+    static createFrom($$source: any = {}): CustomRuleSetPreset {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new CustomRuleSetPreset($$parsedSource as Partial<CustomRuleSetPreset>);
+    }
+}
+
+/**
  * DNSConfig specifies split DNS behavior.
  */
 export class DNSConfig {

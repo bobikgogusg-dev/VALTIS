@@ -21,6 +21,7 @@ import type {
   Profile,
   ServiceCheckReport,
   ShieldSummary,
+  Subscription,
 } from '../../wailsjs/valtis-next/backend/core/models'
 import { KillSwitchSupportLevel, type TunnelStatus } from '../../wailsjs/valtis-next/backend/tunnel/models'
 import { CardStyleModal } from '../components/CardStyleModal'
@@ -112,6 +113,8 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
     selectProfile,
     deleteProfile,
     setCustomIcon,
+    setSubscriptionIcon,
+    setSubscriptionExpiryDisplay,
     setProfileStyle,
     setProtocolFilter,
   } = useServersStore()
@@ -120,6 +123,7 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
   const settings = useSettingsStore((s) => s.settings)
   const syncSettings = useSettingsStore((s) => s.sync)
   const [iconTarget, setIconTarget] = useState<Profile | null>(null)
+  const [subIconTarget, setSubIconTarget] = useState<Subscription | null>(null)
   const [styleTarget, setStyleTarget] = useState<Profile | null>(null)
   const [metaTarget, setMetaTarget] = useState<Profile | null>(null)
   const [customSnap, setCustomSnap] = useState<LocationCustomizationSnapshot | null>(null)
@@ -532,6 +536,8 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
         }}
         onFilterChange={setProtocolFilter}
         onOpenIconPicker={(p) => setIconTarget(p)}
+        onOpenSubIconPicker={(sub) => setSubIconTarget(sub)}
+        onUpdateSubExpiryDisplay={setSubscriptionExpiryDisplay}
         onOpenStylePicker={(p) => setStyleTarget(p)}
         onOpenMetaEditor={(p) => setMetaTarget(p)}
         onReorder={async (ids) => {
@@ -559,17 +565,27 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
       />
 
       <IconPickerModal
-        open={Boolean(iconTarget)}
-        heading={iconTarget?.name || ''}
-        autoCountry={iconTarget?.country || 'GL'}
-        currentIcon={iconTarget?.customIcon || ''}
+        open={Boolean(iconTarget || subIconTarget)}
+        heading={subIconTarget ? subIconTarget.name || 'Подписка' : iconTarget?.name || ''}
+        subtitle={
+          subIconTarget
+            ? 'PNG (с прозрачностью), JPG, WebP, SVG или флаг для шапки подписки'
+            : undefined
+        }
+        autoCountry={subIconTarget ? 'GL' : iconTarget?.country || 'GL'}
+        currentIcon={subIconTarget ? subIconTarget.customIcon || '' : iconTarget?.customIcon || ''}
         lang="ru"
         onSelect={async (icon) => {
-          if (iconTarget) {
+          if (subIconTarget) {
+            await setSubscriptionIcon(subIconTarget.id, icon)
+          } else if (iconTarget) {
             await setCustomIcon(iconTarget.id, icon)
           }
         }}
-        onClose={() => setIconTarget(null)}
+        onClose={() => {
+          setIconTarget(null)
+          setSubIconTarget(null)
+        }}
       />
 
       <CardStyleModal

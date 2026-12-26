@@ -57,7 +57,7 @@ func ParseSubscriptionWithStats(raw string) ([]Profile, int, error) {
 
 	if isClashYAML(trimmed) {
 		profs, err := parseClashYAMLSubscription(trimmed)
-		return profs, 0, err
+		return dedupeProfiles(profs), 0, err
 	}
 
 	// If no known scheme prefix is present, try decoding base64/base64url subscription bundle.
@@ -71,12 +71,13 @@ func ParseSubscriptionWithStats(raw string) ([]Profile, int, error) {
 
 	if isClashYAML(trimmed) {
 		profs, err := parseClashYAMLSubscription(trimmed)
-		return profs, 0, err
+		return dedupeProfiles(profs), 0, err
 	}
 
 	// Support base64url/plain JSON array or single JSON object of sing-box / Xray outbounds.
 	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
-		return parseJSONOutbounds(trimmed)
+		profs, sk, err := parseJSONOutbounds(trimmed)
+		return dedupeProfiles(profs), sk, err
 	}
 
 	lines := strings.Split(strings.ReplaceAll(trimmed, "\r\n", "\n"), "\n")
@@ -117,7 +118,44 @@ func ParseSubscriptionWithStats(raw string) ([]Profile, int, error) {
 		}
 		return nil, skipped, errors.New("subscription: no valid profiles found")
 	}
-	return profiles, skipped, nil
+	return dedupeProfiles(profiles), skipped, nil
+}
+
+// dedupeProfiles removes exact duplicate profiles while preserving first-seen order.
+func dedupeProfiles(profiles []Profile) []Profile {
+	if len(profiles) <= 1 {
+		return profiles
+	}
+	seenID := make(map[string]struct{}, len(profiles))
+	seenCanon := make(map[string]struct{}, len(profiles))
+	out := make([]Profile, 0, len(profiles))
+	for _, p := range profiles {
+		canon := ""
+		if rj := strings.TrimSpace(p.RawXrayJSON); rj != "" {
+			canon = "xj:" + strings.ToLower(strings.TrimSpace(p.Name)) + "|" + rj
+		} else if ru := strings.TrimSpace(p.RawURI); ru != "" && !strings.HasPrefix(strings.ToLower(ru), "clash:") {
+			canon = "uri:" + ru
+		} else if p.Outbound != nil {
+			if obRaw, err := json.Marshal(p.Outbound); err == nil {
+				canon = "ob:" + strings.ToLower(strings.TrimSpace(p.Name)) + "|" + string(obRaw)
+			}
+		}
+		if canon != "" {
+			if _, ok := seenCanon[canon]; ok {
+				continue
+			}
+			seenCanon[canon] = struct{}{}
+		} else if p.ID != "" {
+			if _, ok := seenID[p.ID]; ok {
+				continue
+			}
+		}
+		if p.ID != "" {
+			seenID[p.ID] = struct{}{}
+		}
+		out = append(out, p)
+	}
+	return out
 }
 
 // ParseURI parses a single supported VPN URI into a Profile with a ready sing-box outbound map
@@ -452,13 +490,28 @@ func parseVLESSURI(raw string) (Profile, error) {
 			tr["headers"] = map[string]any{"Host": h}
 		}
 		ob["transport"] = tr
-	case "httpupgrade", "xhttp", "splithttp":
+	case "httpupgrade":
 		tr := map[string]any{"type": "httpupgrade"}
 		if path := strings.TrimSpace(q.Get("path")); path != "" {
 			tr["path"] = path
 		}
 		if h := strings.TrimSpace(q.Get("host")); h != "" {
 			tr["host"] = h
+		}
+		ob["transport"] = tr
+	case "xhttp", "splithttp":
+		// Emit canonical "xhttp" transport so UI badges & hide-server-ip locked subscriptions
+		// accurately display "VLESS · Reality · XHTTP · Xray" instead of mislabeling as HTTPUpgrade.
+		// Xray-core sidecar intercepts transport.type == "xhttp" via RequiresXrayCore.
+		tr := map[string]any{"type": "xhttp"}
+		if path := strings.TrimSpace(q.Get("path")); path != "" {
+			tr["path"] = path
+		}
+		if h := strings.TrimSpace(q.Get("host")); h != "" {
+			tr["host"] = h
+		}
+		if m := strings.TrimSpace(q.Get("mode")); m != "" {
+			tr["mode"] = m
 		}
 		ob["transport"] = tr
 	case "http", "h2":
@@ -848,7 +901,7 @@ func parseFullXrayConfigProfile(doc map[string]any, idx int) (Profile, bool) {
 	if needsFullXray {
 		primary.RawXrayJSON = string(rawDocBytes)
 	}
-	primary.ID = shortID(fmt.Sprintf("xrayfull:%d:%s:%s", idx, primary.Name, string(rawDocBytes)))
+	primary.ID = shortID(fmt.Sprintf("xrayfull:%s:%s", primary.Name, string(rawDocBytes)))
 	return primary, true
 }
 

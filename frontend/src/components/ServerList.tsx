@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  CalendarClock,
   Check,
   ChevronDown,
   ChevronRight,
@@ -57,6 +58,7 @@ import type {
 import type { ProbeResult } from '../../wailsjs/valtis-next/backend/probe/models'
 import { Health, QuickStatus } from '../../wailsjs/valtis-next/backend/probe/models'
 import type { FullProbeProgress } from '../stores/useServersStore'
+import { useAppearanceStore } from '../stores/useAppearanceStore'
 import { copyWithToast } from '../utils/clipboard'
 import { detectAegisGear, formatProtocolLabel, isAegisProfile } from '../utils/protocolLabel'
 import { cardFontClass, LocationDivider } from './CardStyleModal'
@@ -119,6 +121,8 @@ interface ServerListProps {
   onDeleteSubscription?: (subId: string) => Promise<void>
   onFilterChange: (proto: string) => void
   onOpenIconPicker: (profile: Profile) => void
+  onOpenSubIconPicker?: (sub: Subscription) => void
+  onUpdateSubExpiryDisplay?: (subId: string, format: string, label: string, warnDays: number) => Promise<void>
   onOpenStylePicker: (profile: Profile) => void
   onOpenMetaEditor?: (profile: Profile) => void
   onReorder?: (orderedIds: string[]) => Promise<void>
@@ -229,6 +233,8 @@ export const ServerList: React.FC<ServerListProps> = ({
   onDeleteSubscription,
   onFilterChange,
   onOpenIconPicker,
+  onOpenSubIconPicker,
+  onUpdateSubExpiryDisplay,
   onOpenStylePicker,
   onOpenMetaEditor,
   onReorder,
@@ -403,11 +409,19 @@ export const ServerList: React.FC<ServerListProps> = ({
     return counts
   }, [profiles])
 
+  const appearance = useAppearanceStore((s) => s.appearance)
+
   interface SubSection {
     id: string
+    rawSub?: Subscription
     title: string
     subtitle: string
+    expire: number
     expireText: string
+    customIcon: string
+    expiryFormat: string
+    expiryLabel: string
+    expiryWarnDays: number
     updatedAt: number
     description: string
     quickLinks: QuickLink[]
@@ -508,7 +522,6 @@ export const ServerList: React.FC<ServerListProps> = ({
       if (s.expire && s.expire > 0) {
         const dt = new Date(s.expire * 1000)
         expireText = `до ${dt.toLocaleDateString('ru-RU')}`
-        metaParts.push(expireText)
       }
       if (s.updatedAt && s.updatedAt > 0) {
         try {
@@ -547,9 +560,15 @@ export const ServerList: React.FC<ServerListProps> = ({
       const dead = deadBySub[s.id] || 0
       return {
         id: s.id,
+        rawSub: s,
         title: s.name || metaParts[0] || 'Подписка',
         subtitle: metaParts.join(' · '),
+        expire: s.expire || 0,
         expireText,
+        customIcon: s.customIcon || '',
+        expiryFormat: s.expiryFormat || '',
+        expiryLabel: s.expiryLabel || '',
+        expiryWarnDays: s.expiryWarnDays || 0,
         updatedAt: s.updatedAt || 0,
         description: (s.description || '').trim(),
         quickLinks: Array.isArray(s.quickLinks) ? s.quickLinks : [],
@@ -581,7 +600,12 @@ export const ServerList: React.FC<ServerListProps> = ({
         id: '__manual__',
         title: 'Отдельные ключи',
         subtitle: 'Добавлены вручную',
+        expire: 0,
         expireText: '',
+        customIcon: '',
+        expiryFormat: 'hidden',
+        expiryLabel: '',
+        expiryWarnDays: 0,
         updatedAt: 0,
         description: '',
         quickLinks: [],
@@ -782,6 +806,31 @@ export const ServerList: React.FC<ServerListProps> = ({
               label: 'Обновить подписку',
               icon: <RefreshCw className="w-3.5 h-3.5 text-[#00FFFF]" strokeWidth={1.6} />,
               onSelect: () => void onRefreshSingleSub(sec.id),
+            },
+          ]
+        : []),
+      ...(!sec.isManual && sec.rawSub && onOpenSubIconPicker
+        ? [
+            {
+              id: 'sub-icon',
+              label: 'Сменить иконку (PNG/SVG/флаг)',
+              icon: <ImagePlus className="w-3.5 h-3.5 text-[#00FFFF]" strokeWidth={1.6} />,
+              onSelect: () => onOpenSubIconPicker(sec.rawSub!),
+            },
+          ]
+        : []),
+      ...(!sec.isManual && onUpdateSubExpiryDisplay
+        ? [
+            {
+              id: 'sub-expiry-cycle',
+              label: 'Сменить вид срока действия',
+              icon: <CalendarClock className="w-3.5 h-3.5 text-[#34D399]" strokeWidth={1.6} />,
+              onSelect: () => {
+                const cycle = ['date_days', 'days_only', 'countdown', 'date_only', 'hidden']
+                const cur = sec.expiryFormat || appearance.expiryFormat || 'date_days'
+                const nextFmt = cycle[(cycle.indexOf(cur) + 1) % cycle.length]
+                void onUpdateSubExpiryDisplay(sec.id, nextFmt, sec.expiryLabel, sec.expiryWarnDays)
+              },
             },
           ]
         : []),
@@ -1405,7 +1454,9 @@ export const ServerList: React.FC<ServerListProps> = ({
               <Sparkles className="w-4 h-4 text-[#00FFFF] shrink-0" strokeWidth={1.5} />
               <div className="min-w-0 flex items-center gap-2">
                 <span className="text-xs font-medium text-[#EDEDED]">Автовыбор</span>
-                <span className="text-[11px] text-[#5A5A5A] truncate">Лучший узел по пингу и стабильности</span>
+                <span className="text-[11px] text-[#5A5A5A] truncate">
+                  Лучший узел в активной подписке (без чужих ключей и авто-LTE)
+                </span>
               </div>
             </div>
             {autoMode && <Check className="w-4 h-4 text-[#00FFFF] shrink-0" strokeWidth={1.5} />}
@@ -1508,12 +1559,142 @@ export const ServerList: React.FC<ServerListProps> = ({
                         </span>
                         {sec.isManual ? (
                           <KeyRound className="w-3.5 h-3.5 shrink-0 text-[#8A8A8A]" strokeWidth={1.5} />
-                        ) : sec.pinned ? (
-                          <Pin className="w-3.5 h-3.5 shrink-0 text-[#00FFFF]" strokeWidth={1.5} />
                         ) : (
-                          <Layers className="w-3.5 h-3.5 shrink-0 text-[#8A8A8A]" strokeWidth={1.5} />
+                          <Tooltip content="Нажмите, чтобы поставить свою иконку (PNG, WebP, SVG, флаг)">
+                            <span
+                              role="button"
+                              tabIndex={0}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                if (sec.rawSub && onOpenSubIconPicker) {
+                                  onOpenSubIconPicker(sec.rawSub)
+                                }
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault()
+                                  e.stopPropagation()
+                                  if (sec.rawSub && onOpenSubIconPicker) {
+                                    onOpenSubIconPicker(sec.rawSub)
+                                  }
+                                }
+                              }}
+                              className="shrink-0 inline-flex items-center justify-center rounded hover:ring-1 hover:ring-[#00FFFF]/50 transition-all"
+                            >
+                              {sec.customIcon ? (
+                                <ServerIcon country="GL" customIcon={sec.customIcon} size="sm" />
+                              ) : sec.pinned ? (
+                                <Pin className="w-3.5 h-3.5 text-[#00FFFF]" strokeWidth={1.5} />
+                              ) : (
+                                <Layers className="w-3.5 h-3.5 text-[#8A8A8A]" strokeWidth={1.5} />
+                              )}
+                            </span>
+                          </Tooltip>
                         )}
                         <span className="text-xs font-semibold text-[#EDEDED] truncate">{sec.title}</span>
+                        {!sec.isManual && (() => {
+                          const effFmt = sec.expiryFormat || appearance.expiryFormat || 'date_days'
+                          if (effFmt === 'hidden') return null
+                          const effStyle = appearance.expiryBadgeStyle || 'badge'
+                          const effWarn = sec.expiryWarnDays > 0 ? sec.expiryWarnDays : appearance.expiryWarnDays || 7
+                          const effPrefix = (sec.expiryLabel || appearance.expiryLabel || '').trim()
+
+                          let labelText = ''
+                          let tooltipText = ''
+                          let tone: 'ok' | 'warn' | 'crit' | 'unlim' = 'unlim'
+
+                          if (!sec.expire || sec.expire <= 0) {
+                            // Only render "Бессрочный ∞" when subscription actually sent userinfo metadata
+                            // (prevents claiming unlimited on raw keys/subs with unknown expiry)
+                            const hasQuotaMeta =
+                              sec.quotaBars.length > 0 ||
+                              Boolean(sec.rawSub && ((sec.rawSub.total || 0) > 0 || (sec.rawSub.upload || 0) > 0 || (sec.rawSub.download || 0) > 0))
+                            if (!hasQuotaMeta) return null
+                            labelText = 'Бессрочный ∞'
+                            tooltipText = 'Срок действия подписки не ограничен (нажмите, чтобы сменить формат)'
+                            tone = 'unlim'
+                          } else {
+                            const expMs = sec.expire * 1000
+                            const diffSec = Math.floor((expMs - Date.now()) / 1000)
+                            const dt = new Date(expMs)
+                            const dateStr = dt.toLocaleDateString('ru-RU')
+                            const fullStr = dt.toLocaleString('ru-RU', {
+                              day: '2-digit',
+                              month: '2-digit',
+                              year: 'numeric',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })
+                            if (diffSec <= 0) {
+                              labelText = 'Истёк'
+                              tooltipText = `Срок действия истёк ${fullStr} (нажмите, чтобы сменить формат)`
+                              tone = 'crit'
+                            } else {
+                              const days = Math.floor(diffSec / 86400)
+                              const hours = Math.floor((diffSec % 86400) / 3600)
+                              const ceilDays = Math.max(1, Math.ceil(diffSec / 86400))
+                              if (ceilDays <= 2) tone = 'crit'
+                              else if (ceilDays <= effWarn) tone = 'warn'
+                              else tone = 'ok'
+
+                              if (effFmt === 'days_only') {
+                                labelText = days > 0 ? `${days} дн.` : `${Math.max(1, hours)} ч.`
+                              } else if (effFmt === 'date_only') {
+                                labelText = `до ${dateStr}`
+                              } else if (effFmt === 'countdown') {
+                                labelText = days > 0 ? `${days} дн. ${hours} ч.` : `${Math.max(1, hours)} ч.`
+                              } else {
+                                labelText = days > 0 ? `до ${dateStr} · ${days} дн.` : `до ${dateStr} · ${Math.max(1, hours)} ч.`
+                              }
+                              tooltipText = `Действует до ${fullStr} (осталось ${days} дн. ${hours} ч.) · Клик: сменить формат`
+                            }
+                          }
+
+                          const fullBadge = effPrefix ? `${effPrefix}: ${labelText}` : labelText
+                          const toneCls =
+                            tone === 'crit'
+                              ? 'text-[#FCA5A5] bg-[#EF4444]/15 border-[#EF4444]/35'
+                              : tone === 'warn'
+                                ? 'text-[#FDE68A] bg-[#F59E0B]/15 border-[#F59E0B]/35'
+                                : tone === 'ok'
+                                  ? 'text-[#6EE7B7] bg-[#10B981]/12 border-[#10B981]/30'
+                                  : 'text-[#67E8F9] bg-[#06B6D4]/10 border-[#06B6D4]/25'
+                          const shapeCls =
+                            effStyle === 'pill'
+                              ? `inline-flex items-center gap-1 px-2 py-0.5 rounded-full border ${toneCls}`
+                              : effStyle === 'text'
+                                ? `inline-flex items-center gap-1 ${tone === 'crit' ? 'text-[#FCA5A5]' : tone === 'warn' ? 'text-[#FDE68A]' : tone === 'ok' ? 'text-[#6EE7B7]' : 'text-[#67E8F9]'}`
+                                : `inline-flex items-center gap-1 px-1.5 py-0.5 rounded border ${toneCls}`
+
+                          return (
+                            <Tooltip content={tooltipText}>
+                              <span
+                                role="button"
+                                tabIndex={0}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  if (!onUpdateSubExpiryDisplay) return
+                                  const cycle = ['date_days', 'days_only', 'countdown', 'date_only']
+                                  const nextFmt = cycle[(cycle.indexOf(effFmt) + 1) % cycle.length]
+                                  void onUpdateSubExpiryDisplay(sec.id, nextFmt, sec.expiryLabel, sec.expiryWarnDays)
+                                }}
+                                onKeyDown={(e) => {
+                                  if ((e.key === 'Enter' || e.key === ' ') && onUpdateSubExpiryDisplay) {
+                                    e.preventDefault()
+                                    e.stopPropagation()
+                                    const cycle = ['date_days', 'days_only', 'countdown', 'date_only']
+                                    const nextFmt = cycle[(cycle.indexOf(effFmt) + 1) % cycle.length]
+                                    void onUpdateSubExpiryDisplay(sec.id, nextFmt, sec.expiryLabel, sec.expiryWarnDays)
+                                  }
+                                }}
+                                className={`shrink-0 text-[10px] font-mono tabular-nums cursor-pointer hover:brightness-110 transition-all ${shapeCls}`}
+                              >
+                                <CalendarClock className="w-2.5 h-2.5 shrink-0 opacity-85" strokeWidth={1.7} />
+                                <span>{fullBadge}</span>
+                              </span>
+                            </Tooltip>
+                          )
+                        })()}
                         <span className="shrink-0 text-[11px] font-mono text-[#8A8A8A] tabular-nums">
                           {sec.items.length === sec.totalCount ? `${sec.totalCount}` : `${sec.items.length}/${sec.totalCount}`}
                         </span>

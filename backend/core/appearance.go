@@ -15,9 +15,47 @@ type AppearanceSettings struct {
 	ShowTrafficBar        bool   `json:"showTrafficBar"`        // Show top traffic bar on Main
 	ShowStatusBar         bool   `json:"showStatusBar"`         // Show bottom status bar
 	BeginnerTourCompleted bool   `json:"beginnerTourCompleted"` // Tracks completion of "Я новичок" tour
+	ExpiryFormat          string `json:"expiryFormat"`          // "date_days" (default) | "days_only" | "date_only" | "countdown" | "hidden"
+	ExpiryBadgeStyle      string `json:"expiryBadgeStyle"`      // "badge" (default) | "pill" | "text"
+	ExpiryWarnDays        int    `json:"expiryWarnDays"`        // Days remaining for yellow warning (default 7, range 1..60)
+	ExpiryLabel           string `json:"expiryLabel"`           // Optional custom prefix before expiry date/days (max 24 chars)
 }
 
 var hexColorRe = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
+
+// NormalizeExpiryFormat validates subscription expiry display format.
+func NormalizeExpiryFormat(raw string, allowEmpty bool) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "date_days", "days_only", "date_only", "countdown", "hidden":
+		return strings.ToLower(strings.TrimSpace(raw))
+	case "":
+		if allowEmpty {
+			return ""
+		}
+		return "date_days"
+	default:
+		if allowEmpty {
+			return ""
+		}
+		return "date_days"
+	}
+}
+
+// SanitizeExpiryLabel trims and bounds custom expiry prefix labels.
+func SanitizeExpiryLabel(raw string) string {
+	clean := strings.TrimSpace(raw)
+	clean = strings.Map(func(r rune) rune {
+		if r < 32 || r == 127 {
+			return -1
+		}
+		return r
+	}, clean)
+	runes := []rune(clean)
+	if len(runes) > 24 {
+		clean = string(runes[:24])
+	}
+	return clean
+}
 
 // DefaultAppearanceSettings returns the clean Linear/Mullvad cyan baseline.
 func DefaultAppearanceSettings() AppearanceSettings {
@@ -29,6 +67,10 @@ func DefaultAppearanceSettings() AppearanceSettings {
 		ShowTrafficBar:        true,
 		ShowStatusBar:         true,
 		BeginnerTourCompleted: false,
+		ExpiryFormat:          "date_days",
+		ExpiryBadgeStyle:      "badge",
+		ExpiryWarnDays:        7,
+		ExpiryLabel:           "",
 	}
 }
 
@@ -49,6 +91,19 @@ func normalizeAppearanceSettings(in AppearanceSettings) AppearanceSettings {
 	default:
 		out.FontScale = 100
 	}
+	out.ExpiryFormat = NormalizeExpiryFormat(out.ExpiryFormat, false)
+	switch strings.ToLower(strings.TrimSpace(out.ExpiryBadgeStyle)) {
+	case "badge", "pill", "text":
+		out.ExpiryBadgeStyle = strings.ToLower(strings.TrimSpace(out.ExpiryBadgeStyle))
+	default:
+		out.ExpiryBadgeStyle = "badge"
+	}
+	if out.ExpiryWarnDays <= 0 {
+		out.ExpiryWarnDays = 7
+	} else if out.ExpiryWarnDays > 60 {
+		out.ExpiryWarnDays = 60
+	}
+	out.ExpiryLabel = SanitizeExpiryLabel(out.ExpiryLabel)
 	return out
 }
 

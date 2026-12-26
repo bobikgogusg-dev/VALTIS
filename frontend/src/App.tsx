@@ -432,7 +432,7 @@ function AppShell() {
               {displayBrandName}
             </span>
             <span className="px-1.5 py-0.5 rounded bg-[#141922] border border-white/[0.08] text-[10px] font-mono text-[#64748B]">
-              1.4.3
+              1.4.4
             </span>
             {providerState?.enabled && brand.show_powered_by && (
               <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#141922] text-[#94A3B8] border border-white/[0.08]">
@@ -446,7 +446,7 @@ function AppShell() {
           <Tooltip content="Пошаговый гид для новичков и ответы на частые вопросы (FAQ)" side="bottom">
             <button
               type="button"
-              aria-label="Я новичок — открыть пошаговый гид и FAQ"
+              aria-label="Я новичок: открыть пошаговый гид и FAQ"
               onClick={() => setGuideOpen(true)}
               className="vt-btn vt-btn-secondary px-2.5 py-1 text-[11px] font-medium rounded-lg text-[var(--valtis-primary)] border-[var(--valtis-primary)]/30 hover:border-[var(--valtis-primary)]/55"
             >
@@ -529,7 +529,7 @@ function AppShell() {
       {appearance.showStatusBar !== false && (
         <StatusBar
           brandLabel={displayBrandName}
-          version="1.4.3"
+          version="1.4.4"
           tunnelMode={tunnelModeUpper}
           tunnelPort={tunnelPortText}
           state={status?.state || 'IDLE'}

@@ -29,8 +29,9 @@ const (
 	DefaultURLTestTrace       = "http://1.1.1.1/cdn-cgi/trace"
 	DefaultURLTestIpify       = "http://api.ipify.org"
 	DefaultURLTestTimeout     = 3000 * time.Millisecond
-	ActiveVPNURLTestTimeout   = 4500 * time.Millisecond
+	ActiveVPNURLTestTimeout   = 6000 * time.Millisecond
 	DefaultURLTestConcurrency = 12
+	ActiveVPNMaxConcurrency   = 6
 	MaxURLTestConcurrency     = 16
 	DefaultURLTestProbes      = 2
 	DefaultURLTestRetries     = 1 // Initial attempt + 1 retry on alternate endpoint = 2 fast attempts before honest fallback
@@ -564,6 +565,11 @@ func RunRealProxyURLTestBatchWithOpts(
 	activeTUNs := tunnel.DetectActiveExternalTUNAdapters()
 	tunActive := len(activeTUNs) > 0
 	vpnRunning := opts.OwnVPNActive || tunActive
+	// When an active VPN (own or external TUN like Happ) is running, cap probe concurrency
+	// so nested TLS/XHTTP/gRPC handshakes do not flood the single active VPN tunnel and cause false timeouts.
+	if vpnRunning && opts.Concurrency > ActiveVPNMaxConcurrency {
+		opts.Concurrency = ActiveVPNMaxConcurrency
+	}
 
 	if opts.Timeout <= 0 {
 		if mode == probe.QuickModeAvailability {
@@ -1042,6 +1048,24 @@ func runXrayQuickPing(ctx context.Context, p Profile, opts URLTestOptions, tunAc
 				return dialer.Dial(network, addr)
 			}
 			out, perr := runHTTPProbeOverDialer(ctx, dialFn, effMode, effCustom, effProv, opts.Timeout)
+			if perr != nil && ctx.Err() == nil && opts.Retries > 0 && effMode != probe.QuickModeAvailability && classifyURLTestError(perr) == "timeout" {
+				rt := time.NewTimer(150 * time.Millisecond)
+				select {
+				case <-ctx.Done():
+					rt.Stop()
+					return makeURLTestCancelledResult(p, label)
+				case <-rt.C:
+				}
+				retryBudget := opts.Timeout
+				if retryBudget > 3500*time.Millisecond {
+					retryBudget = 3500 * time.Millisecond
+				}
+				if out2, err2 := runHTTPProbeOverDialer(ctx, dialFn, effMode, effCustom, effProv, retryBudget); err2 == nil && out2.LatencyMs > 0 {
+					out, perr = out2, nil
+				} else if err2 != nil {
+					perr = err2
+				}
+			}
 			if perr == nil && out.LatencyMs > 0 {
 				st := probe.QuickStatusOK
 				if effMode != probe.QuickModeAvailability && out.LatencyMs >= probe.SlowLatencyThresholdMs {
@@ -1230,6 +1254,8 @@ func runSingBoxURLTestGroup(
 	type routeGroup struct {
 		rep      Profile
 		tag      string
+		ob       map[string]any
+		isWG     bool
 		siblings []Profile
 	}
 
@@ -1278,11 +1304,11 @@ func runSingBoxURLTestGroup(
 				existing.siblings = append(existing.siblings, p)
 				continue
 			}
-			grp := &routeGroup{rep: p, tag: tag}
+			grp := &routeGroup{rep: p, tag: tag, ob: ob, isWG: isWG}
 			groupByRoute[rk] = grp
 			groups = append(groups, grp)
 		} else {
-			groups = append(groups, &routeGroup{rep: p, tag: tag})
+			groups = append(groups, &routeGroup{rep: p, tag: tag, ob: ob, isWG: isWG})
 		}
 
 		if isWG {
@@ -1421,6 +1447,17 @@ func runSingBoxURLTestGroup(
 	}
 	pacer := newHostPacer(paceDelay, heavyDelay, heavyHosts)
 
+	// When an external VPN TUN (e.g. Happ) is active (NOT VALTIS's own TUN, so zero self-loop risk),
+	// defer pass-1 timeouts for a single lightweight fallback pass with `auto_detect_interface: false`
+	// (routing cleanly via OS/active external VPN when the ISP blocks direct access to foreign node IPs).
+	externalTUNFallback := tunActive && !opts.OwnVPNActive
+	type deferredTimeout struct {
+		grp      *routeGroup
+		firstRes probe.QuickResult
+	}
+	var fallbackMu sync.Mutex
+	var deferredTimeouts []deferredTimeout
+
 	var groupWG sync.WaitGroup
 	for _, grp := range groups {
 		label := urlTestMethodLabel(grp.rep.Protocol, opts.ProviderEndpoint)
@@ -1456,7 +1493,7 @@ func runSingBoxURLTestGroup(
 
 			var res probe.QuickResult
 			if isSharedHost && pacer.isDeadHost(hostKey) {
-				// Host already verified unreachable (2 consecutive full 3-attempt timeouts + TCP unreachable)
+				// Host already verified unreachable (2 consecutive full timeouts + TCP unreachable)
 				probe.LogDebug("[quick] loc=%s target=%s:%d host_circuit_open=true status=timeout",
 					item.rep.Name, item.rep.Address, item.rep.Port)
 				res = probe.QuickResult{
@@ -1486,6 +1523,12 @@ func runSingBoxURLTestGroup(
 			if releaseHost != nil {
 				releaseHost()
 			}
+			if externalTUNFallback && res.Status == probe.QuickStatusTimeout && ctx.Err() == nil {
+				fallbackMu.Lock()
+				deferredTimeouts = append(deferredTimeouts, deferredTimeout{grp: item, firstRes: res})
+				fallbackMu.Unlock()
+				return
+			}
 			emitGroup(item, res)
 		}(grp)
 	}
@@ -1499,6 +1542,110 @@ func runSingBoxURLTestGroup(
 	select {
 	case <-closeDone:
 	case <-time.After(2 * time.Second):
+	}
+
+	// Pass 2 (External VPN TUN fallback only): re-verify external TUN is STILL active and VALTIS is NOT connected
+	// before retrying pass-1 timed-out groups using OS default route (`auto_detect_interface: false`).
+	if len(deferredTimeouts) > 0 {
+		if ctx.Err() != nil {
+			for _, dt := range deferredTimeouts {
+				emitGroup(dt.grp, makeURLTestCancelledResult(dt.grp.rep, urlTestMethodLabel(dt.grp.rep.Protocol, opts.ProviderEndpoint)))
+			}
+			return
+		}
+		if opts.OwnVPNActive || len(tunnel.DetectActiveExternalTUNAdapters()) == 0 {
+			for _, dt := range deferredTimeouts {
+				emitGroup(dt.grp, dt.firstRes)
+			}
+			return
+		}
+		probe.LogDebug("[quick] external_tun_fallback retrying=%d mode=os_default_route", len(deferredTimeouts))
+		fbOutbounds := make([]map[string]any, 0, len(deferredTimeouts)+1)
+		fbEndpoints := make([]map[string]any, 0)
+		for _, dt := range deferredTimeouts {
+			if dt.grp.isWG {
+				fbEndpoints = append(fbEndpoints, cloneMap(dt.grp.ob))
+			} else {
+				fbOutbounds = append(fbOutbounds, cloneMap(dt.grp.ob))
+			}
+		}
+		fbOutbounds = append(fbOutbounds, map[string]any{"type": "direct", "tag": "direct"})
+		fbCtx, cancelFb := context.WithCancel(BuildCoreContext(context.Background()))
+		fbDoc := map[string]any{
+			"log": map[string]any{"level": "error"},
+			"dns": map[string]any{
+				"servers": []map[string]any{
+					{"type": "local", "tag": "dns-local"},
+					{"type": "udp", "tag": "dns-cf", "server": "1.1.1.1"},
+				},
+				"final": "dns-local",
+			},
+			"inbounds":  []map[string]any{},
+			"outbounds": fbOutbounds,
+			"route": map[string]any{
+				"final":                   "direct",
+				"auto_detect_interface":   false,
+				"default_domain_resolver": "dns-local",
+			},
+		}
+		if len(fbEndpoints) > 0 {
+			fbDoc["endpoints"] = fbEndpoints
+		}
+		fbRaw, fbMarshalErr := json.Marshal(fbDoc)
+		var fbInst *box.Box
+		if fbMarshalErr == nil {
+			if fbOpts, fbParseErr := sjson.UnmarshalExtendedContext[option.Options](fbCtx, fbRaw); fbParseErr == nil {
+				fbOpts.Experimental = nil
+				if bi, biErr := box.New(box.Options{Context: fbCtx, Options: fbOpts}); biErr == nil {
+					if startErr := bi.Start(); startErr == nil {
+						fbInst = bi
+					} else {
+						_ = bi.Close()
+					}
+				}
+			}
+		}
+		if fbInst == nil {
+			cancelFb()
+			for _, dt := range deferredTimeouts {
+				emitGroup(dt.grp, dt.firstRes)
+			}
+			return
+		}
+		fbOptsRun := opts
+		fbOptsRun.Retries = 0
+		fbOptsRun.Probes = 1
+		var fbWG sync.WaitGroup
+		for _, dt := range deferredTimeouts {
+			if ctx.Err() != nil {
+				emitGroup(dt.grp, makeURLTestCancelledResult(dt.grp.rep, urlTestMethodLabel(dt.grp.rep.Protocol, opts.ProviderEndpoint)))
+				continue
+			}
+			if err := sem.Acquire(ctx, 1); err != nil {
+				emitGroup(dt.grp, makeURLTestCancelledResult(dt.grp.rep, urlTestMethodLabel(dt.grp.rep.Protocol, opts.ProviderEndpoint)))
+				continue
+			}
+			wg.Add(1)
+			fbWG.Add(1)
+			go func(item deferredTimeout) {
+				defer wg.Done()
+				defer fbWG.Done()
+				defer sem.Release(1)
+				res2 := runOneOutboundURLTest(ctx, fbInst, item.grp.rep, item.grp.tag, fbOptsRun, tunActive, false, false)
+				emitGroup(item.grp, res2)
+			}(dt)
+		}
+		fbWG.Wait()
+		cancelFb()
+		fbCloseDone := make(chan struct{})
+		go func() {
+			_ = fbInst.Close()
+			close(fbCloseDone)
+		}()
+		select {
+		case <-fbCloseDone:
+		case <-time.After(2 * time.Second):
+		}
 	}
 }
 
@@ -1598,6 +1745,35 @@ func runOneOutboundURLTest(
 		code1 := classifyURLTestError(err1)
 		probe.LogDebug("[quick] loc=%s target=%s mode=%s outbound=%s result=fail status=%s",
 			p.Name, logTarget, mode, tag, code1)
+		// Single clean retry on transient timeout (eliminates VPN-ON / burst handshake flake without slowing dead nodes)
+		if code1 == "timeout" && opts.Retries > 0 && mode != probe.QuickModeAvailability && ctx.Err() == nil {
+			retryTimer := time.NewTimer(150 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				retryTimer.Stop()
+				return makeURLTestCancelledResult(p, label)
+			case <-retryTimer.C:
+			}
+			retryBudget := opts.Timeout
+			if retryBudget > 3500*time.Millisecond {
+				retryBudget = 3500 * time.Millisecond
+			}
+			retryCtx, retryCancel := context.WithTimeout(ctx, retryBudget)
+			outR, errR := runHTTPProbeOverDialer(retryCtx, dialFn, mode, customURL, providerEP, retryBudget)
+			retryCancel()
+			if ctx.Err() != nil {
+				return makeURLTestCancelledResult(p, label)
+			}
+			if errR == nil && outR.LatencyMs > 0 {
+				samples = append(samples, outR.LatencyMs)
+				winningOut = outR
+				lastErr = nil
+				probe.LogDebug("[quick] loc=%s target=%s mode=%s endpoint=%s outbound=%s retry=1 result=%dms status=ok",
+					p.Name, logTarget, mode, outR.EndpointLabel, tag, outR.LatencyMs)
+			} else if errR != nil {
+				lastErr = errR
+			}
+		}
 	}
 
 	// Pin additional samples strictly to the winning endpoint URL under the remaining profile deadline

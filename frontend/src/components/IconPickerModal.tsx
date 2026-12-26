@@ -312,7 +312,7 @@ export const IconPickerModal: React.FC<IconPickerModalProps> = ({
               <input
                 ref={fileRef}
                 type="file"
-                accept="image/png,image/jpeg,image/webp,image/svg+xml,image/gif"
+                accept="image/png,image/jpeg,image/webp,image/svg+xml,image/x-icon,.png,.jpg,.jpeg,.webp,.svg,.ico"
                 className="hidden"
                 onChange={(e) => void handleFile(e.target.files?.[0])}
               />
@@ -343,8 +343,8 @@ export const IconPickerModal: React.FC<IconPickerModalProps> = ({
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                     {t(
-                      'PNG, JPG, WebP, SVG. Автоматически обрежется в четкую квадратную иконку 128x128 и сохранится даже после обновления подписки.',
-                      'PNG, JPG, WebP, or SVG. Automatically resized to a crisp 128x128 square icon and preserved across subscription refreshes.',
+                      'PNG (с прозрачностью), JPG, WebP, SVG, ICO. Автоматически обрежется в четкую квадратную иконку 128x128 и сохранится даже после обновления подписки.',
+                      'PNG (with transparency), JPG, WebP, SVG, or ICO. Automatically resized to a crisp 128x128 square icon and preserved across subscription refreshes.',
                     )}
                   </p>
                 </div>

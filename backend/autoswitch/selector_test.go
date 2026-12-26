@@ -13,16 +13,17 @@ func TestAutoSelectBestByHealthLatencyJitterAndProtocol(t *testing.T) {
 		{ID: "dead", Name: "Dead", Protocol: "valtis-aegis", Health: probe.HealthRed, LatencyMs: 20, SuccessRatePct: 10, AutoDisabled: true},
 		{ID: "slow", Name: "Slow", Protocol: "vless", Health: probe.HealthYellow, LatencyMs: 140, JitterMs: 20, SuccessRatePct: 85},
 		{ID: "aegis-wifi", Name: "EU Wi-Fi", Protocol: "valtis-aegis", Health: probe.HealthGreen, LatencyMs: 42, JitterMs: 2, SuccessRatePct: 100},
-		{ID: "anytls-mob", Name: "EU Mobile", Protocol: "anytls", Health: probe.HealthGreen, LatencyMs: 48, JitterMs: 1, SuccessRatePct: 100},
+		{ID: "anytls-mob", Name: "EU Mobile LTE", Protocol: "anytls", Health: probe.HealthGreen, LatencyMs: 12, JitterMs: 1, SuccessRatePct: 100},
 	}
 
 	bestWiFi, ok := ctrl.SelectBest(candidates, "", "wifi")
 	if !ok || bestWiFi.ID != "aegis-wifi" {
-		t.Fatalf("expected aegis-wifi on Wi-Fi, got %+v", bestWiFi)
+		t.Fatalf("expected aegis-wifi on Wi-Fi (must exclude LTE/Mobile), got %+v", bestWiFi)
 	}
+	// Even on cellular/LTE networks, Auto-Select MUST NEVER silently activate a paid/quota LTE node!
 	bestLTE, ok := ctrl.SelectBest(candidates, "", "lte")
-	if !ok || bestLTE.ID != "anytls-mob" {
-		t.Fatalf("expected anytls-mob on LTE, got %+v", bestLTE)
+	if !ok || bestLTE.ID != "aegis-wifi" {
+		t.Fatalf("expected non-LTE aegis-wifi even on lte networkType (LTE is manual-only), got %+v", bestLTE)
 	}
 }
 

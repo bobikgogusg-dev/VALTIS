@@ -142,6 +142,14 @@ type Subscription struct {
 	LockTSPUReason      string                   `json:"lockTspuReason,omitempty"`
 	Policy              *SubscriptionPolicy      `json:"policy,omitempty"`
 	OwnerPolicy         *SubscriptionOwnerPolicy `json:"ownerPolicy,omitempty"`
+	CustomIcon          string                   `json:"customIcon,omitempty"`
+	OwnerIcon           string                   `json:"ownerIcon,omitempty"`
+	IconUserTouched     bool                     `json:"iconUserTouched,omitempty"`
+	ExpiryFormat        string                   `json:"expiryFormat,omitempty"`
+	ExpiryLabel         string                   `json:"expiryLabel,omitempty"`
+	ExpiryWarnDays      int                      `json:"expiryWarnDays,omitempty"`
+	ExpiryUserTouched   bool                     `json:"expiryUserTouched,omitempty"`
+	RoutingLink         string                   `json:"routingLink,omitempty"`
 }
 
 // FetchOptions controls HWID, User-Agent spoofing, and optional active-tunnel proxy routing
@@ -273,7 +281,7 @@ func FetchSubscriptionContext(ctx context.Context, subURL string, opts FetchOpti
 	}
 	uaList := []string{
 		"Happ/4.7.2/Windows",
-		"Valtis/1.4.3 (sing-box; v2rayN; HiddifyNext)",
+		"Valtis/1.4.4 (sing-box; v2rayN; HiddifyNext)",
 		"v2rayN/7.10",
 		"HiddifyNext/2.5.7 (Windows)",
 	}
@@ -703,6 +711,29 @@ func parseSubMetadata(h http.Header, rawBody string, sub *Subscription) {
 
 	// 1e. Per-Subscription Owner Policies & Locks (Ping, Routing, DNS, Tunnel, AutoRefresh)
 	parseOwnerPolicyMetadata(pickMeta, sub)
+
+	// 1f. Optional Owner Subscription Icon & Expiry Display Defaults (strictly validated; zero remote HTTP tracking pixels)
+	if iconRaw := pickMeta("sub-icon", "profile-icon", "x-valtis-icon"); iconRaw != "" {
+		if validIcon, err := ValidateCustomIcon(iconRaw); err == nil && validIcon != "" {
+			sub.OwnerIcon = validIcon
+			sub.CustomIcon = validIcon
+		}
+	}
+	if expFmt := pickMeta("sub-expire-format", "x-valtis-expire-format"); expFmt != "" {
+		if norm := NormalizeExpiryFormat(expFmt, true); norm != "" {
+			sub.ExpiryFormat = norm
+		}
+	}
+	if expLbl := pickMeta("sub-expire-label", "x-valtis-expire-label"); expLbl != "" {
+		sub.ExpiryLabel = SanitizeExpiryLabel(expLbl)
+	}
+	// Optional Happ / custom remote routing rule-set link from subscription headers
+	if rLink := strings.TrimSpace(pickMeta("routing", "profile-routing-url", "x-valtis-routing-url", "routing-ruleset")); rLink != "" {
+		low := strings.ToLower(rLink)
+		if strings.HasPrefix(low, "happ://routing/") || strings.HasPrefix(low, "valtis://routing/") || strings.HasPrefix(low, "https://") {
+			sub.RoutingLink = rLink
+		}
+	}
 
 	// 2. Standard Quick Links from headers + body comments
 	seen := map[string]bool{}

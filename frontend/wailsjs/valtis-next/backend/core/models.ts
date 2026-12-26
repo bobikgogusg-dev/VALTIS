@@ -292,6 +292,26 @@ export class AppearanceSettings {
      */
     "beginnerTourCompleted": boolean;
 
+    /**
+     * "date_days" (default) | "days_only" | "date_only" | "countdown" | "hidden"
+     */
+    "expiryFormat": string;
+
+    /**
+     * "badge" (default) | "pill" | "text"
+     */
+    "expiryBadgeStyle": string;
+
+    /**
+     * Days remaining for yellow warning (default 7, range 1..60)
+     */
+    "expiryWarnDays": number;
+
+    /**
+     * Optional custom prefix before expiry date/days (max 24 chars)
+     */
+    "expiryLabel": string;
+
     /** Creates a new AppearanceSettings instance. */
     constructor($$source: Partial<AppearanceSettings> = {}) {
         if (!("accentColor" in $$source)) {
@@ -314,6 +334,18 @@ export class AppearanceSettings {
         }
         if (!("beginnerTourCompleted" in $$source)) {
             this["beginnerTourCompleted"] = false;
+        }
+        if (!("expiryFormat" in $$source)) {
+            this["expiryFormat"] = "";
+        }
+        if (!("expiryBadgeStyle" in $$source)) {
+            this["expiryBadgeStyle"] = "";
+        }
+        if (!("expiryWarnDays" in $$source)) {
+            this["expiryWarnDays"] = 0;
+        }
+        if (!("expiryLabel" in $$source)) {
+            this["expiryLabel"] = "";
         }
 
         Object.assign(this, $$source);
@@ -2081,6 +2113,14 @@ export class Subscription {
     "lockTspuReason"?: string;
     "policy"?: SubscriptionPolicy | null;
     "ownerPolicy"?: SubscriptionOwnerPolicy | null;
+    "customIcon"?: string;
+    "ownerIcon"?: string;
+    "iconUserTouched"?: boolean;
+    "expiryFormat"?: string;
+    "expiryLabel"?: string;
+    "expiryWarnDays"?: number;
+    "expiryUserTouched"?: boolean;
+    "routingLink"?: string;
 
     /** Creates a new Subscription instance. */
     constructor($$source: Partial<Subscription> = {}) {

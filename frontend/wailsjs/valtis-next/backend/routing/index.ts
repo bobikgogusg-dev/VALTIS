@@ -3,6 +3,8 @@
 
 export {
     Action,
+    CustomRuleSet,
+    CustomRuleSetPreset,
     DNSConfig,
     Decision,
     FallbackStage,

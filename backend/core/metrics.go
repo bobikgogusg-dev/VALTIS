@@ -2,8 +2,12 @@ package core
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/url"
+	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -170,6 +174,7 @@ type CoreService struct {
 	settings           ClientSettings
 	ruleSet            routing.RuleSet
 	routingEng         *routing.Engine
+	customRuleSets     []routing.CustomRuleSet
 	storagePath        string
 	killSwitchProvider KillSwitchStatusProvider
 	pingEngine         *ping.Engine
@@ -426,6 +431,7 @@ func (s *CoreService) DeleteSubscription(subID string) ([]Profile, error) {
 		_ = s.customStore.ArchiveDeleted(archived)
 	}
 	s.profiles = kept
+	removedRuleFiles := s.removeCustomRuleSetsForSubLocked(subID)
 
 	activeExists := false
 	for _, p := range s.profiles {
@@ -435,14 +441,13 @@ func (s *CoreService) DeleteSubscription(subID string) ([]Profile, error) {
 		}
 	}
 	if !activeExists {
-		if len(s.profiles) > 0 {
-			s.activeProfileID = s.profiles[0].ID
-		} else {
-			s.activeProfileID = ""
-		}
+		s.activeProfileID = pickFirstNonLTEProfileID(s.profiles)
 	}
 	s.saveToDiskLocked()
 	s.mu.Unlock()
+	for _, fp := range removedRuleFiles {
+		_ = os.Remove(fp)
+	}
 
 	s.engine.AppendLog("INFO", fmt.Sprintf("Подписка %q удалена (локаций в архиве: %d)", removedSub.Name, len(archived)))
 	return s.GetProfiles(), nil
@@ -643,6 +648,7 @@ func (s *CoreService) startProfileLocked(uriOrID string, silent bool) (Metrics, 
 		ChainEntryOutbound:   chainOb,
 		SRSCacheDir:          s.srsCacheDir(),
 		ServiceToggles:       &togglesCopy,
+		CustomRuleSets:       s.GetCustomRuleSets(),
 		ActiveRoutingProfile: effRoutingProf,
 		BlockWebRTCSTUN:      blockWebRTC,
 		BlockIPv6:            true,
@@ -757,6 +763,22 @@ func (s *CoreService) buildFetchOptions() FetchOptions {
 // OR raw VPN keys (vltis-*, vless, vmess, trojan, ss, hy2, tuic, socks, JSON, Base64),
 // fetches remote subscriptions with HWID headers, preserves custom icons, and persists to disk.
 func (s *CoreService) ImportProfiles(raw string) ([]Profile, error) {
+	// Support Happ / VALTIS routing deep links pasted directly into "+ Ключ" or "Из буфера"
+	if routing.IsCustomRoutingDeepLink(raw) {
+		sets, err := s.ImportCustomRuleSet(raw, "", string(routing.ActionProxy))
+		if err != nil {
+			s.engine.AppendLog("ERR", "Ошибка импорта маршрутизации: "+err.Error())
+			s.NotifyUser("error", "Ошибка маршрутизации", err.Error())
+			return nil, err
+		}
+		lastName := "Маршрутизация"
+		if len(sets) > 0 {
+			lastName = sets[len(sets)-1].Name
+		}
+		s.NotifyUser("info", "Маршрутизация добавлена", fmt.Sprintf("Импортирован набор правил: %s (включен в разделе Маршрутизация)", lastName))
+		return s.GetProfiles(), nil
+	}
+
 	unwrapped, err := UnwrapInput(raw)
 	if err != nil {
 		return nil, err
@@ -772,6 +794,13 @@ func (s *CoreService) ImportProfiles(raw string) ([]Profile, error) {
 			return nil, err
 		}
 		s.replaceSubscriptionProfiles(*sub, profs)
+		// Stage subscription-supplied routing rule-sets strictly scoped to this SubID, disabled by default
+		// (requires user opt-in in Routing tab; never silently bypasses VPN or deadlocks connectMu via nested reload!).
+		if sub.RoutingLink != "" {
+			if _, rerr := s.importCustomRuleSetInternal(sub.RoutingLink, sub.Name+" · Маршруты", string(routing.ActionProxy), sub.ID, false, true); rerr != nil && s.engine != nil {
+				s.engine.AppendLog("WARN", "[ROUTING] Не удалось загрузить маршрутизацию из подписки: "+rerr.Error())
+			}
+		}
 		s.InvalidateProbeCache()
 		s.NotifyUser("subscription", "Подписка обновлена", fmt.Sprintf("%s: загружено %d локаций", sub.Name, len(profs)))
 		s.engine.AppendLog("INFO", fmt.Sprintf("Подписка %q обновлена: %d локаций", sub.Name, len(profs)))
@@ -824,14 +853,45 @@ func (s *CoreService) RefreshSubscriptions() ([]Profile, error) {
 	return s.GetProfiles(), nil
 }
 
+// canonicalSubURL normalizes ONLY scheme and host (RFC 3986), preserving case-sensitive tokens in path/query.
+func canonicalSubURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil || u == nil || u.Host == "" {
+		return s
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	u.Host = strings.ToLower(u.Host)
+	return u.String()
+}
+
+func pickFirstNonLTEProfileID(list []Profile) string {
+	for _, p := range list {
+		if !autoswitch.IsLTELocationName(p.Name) {
+			return p.ID
+		}
+	}
+	return ""
+}
+
 func (s *CoreService) replaceSubscriptionProfiles(sub Subscription, incoming []Profile) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	incoming = dedupeProfiles(incoming)
+	oldSubID := ""
 	replaced := false
+	subURLNorm := canonicalSubURL(sub.URL)
 	for i := range s.subscriptions {
-		if s.subscriptions[i].ID == sub.ID || s.subscriptions[i].URL == sub.URL {
+		if s.subscriptions[i].ID == sub.ID || (subURLNorm != "" && canonicalSubURL(s.subscriptions[i].URL) == subURLNorm) {
 			prev := s.subscriptions[i]
+			oldSubID = prev.ID
+			if prev.ID != "" {
+				sub.ID = prev.ID
+			}
 			// Preserve user manual pin/order/collapse choices without silently resetting them on refresh!
 			if prev.PinUserTouched || sub.OwnerPinned == nil {
 				sub.Pinned = prev.Pinned
@@ -844,6 +904,20 @@ func (s *CoreService) replaceSubscriptionProfiles(sub Subscription, incoming []P
 			sub.Collapsed = prev.Collapsed
 			if sub.RoutingProfile == "" {
 				sub.RoutingProfile = prev.RoutingProfile
+			}
+			// Preserve user-picked subscription icon (PNG/WebP/SVG/flag/preset) across refreshes
+			if prev.IconUserTouched {
+				sub.CustomIcon = prev.CustomIcon
+				sub.IconUserTouched = true
+			} else if sub.OwnerIcon == "" && prev.CustomIcon != "" {
+				sub.CustomIcon = prev.CustomIcon
+			}
+			// Preserve per-subscription expiry customizations ONLY when explicitly user-touched
+			if prev.ExpiryUserTouched {
+				sub.ExpiryFormat = prev.ExpiryFormat
+				sub.ExpiryLabel = prev.ExpiryLabel
+				sub.ExpiryWarnDays = prev.ExpiryWarnDays
+				sub.ExpiryUserTouched = true
 			}
 			// Merge owner hashtags with user-added hashtags cleanly (zero silent tag loss on refresh)
 			if len(prev.Tags) > 0 || len(sub.OwnerTags) > 0 {
@@ -877,6 +951,7 @@ func (s *CoreService) replaceSubscriptionProfiles(sub Subscription, incoming []P
 				sub.SupportURL = prev.SupportURL
 				sub.AnnounceURL = prev.AnnounceURL
 			}
+			sub.ProfileCount = len(incoming)
 			s.subscriptions[i] = sub
 			replaced = true
 			break
@@ -886,7 +961,11 @@ func (s *CoreService) replaceSubscriptionProfiles(sub Subscription, incoming []P
 		if sub.OrderIndex == 0 {
 			sub.OrderIndex = len(s.subscriptions) + 1
 		}
+		sub.ProfileCount = len(incoming)
 		s.subscriptions = append(s.subscriptions, sub)
+	}
+	for i := range incoming {
+		incoming[i].SubID = sub.ID
 	}
 
 	iconByID := make(map[string]string, len(s.profiles))
@@ -923,7 +1002,8 @@ func (s *CoreService) replaceSubscriptionProfiles(sub Subscription, incoming []P
 	var removed []custom.DeletedLocation
 	kept := make([]Profile, 0, len(s.profiles)+len(incoming))
 	for _, p := range s.profiles {
-		if p.SubID != sub.ID {
+		sameSub := p.SubID == sub.ID || (oldSubID != "" && p.SubID == oldSubID)
+		if !sameSub {
 			kept = append(kept, p)
 		} else if !incomingIDs[p.ID] {
 			removed = append(removed, custom.DeletedLocation{
@@ -946,10 +1026,12 @@ func (s *CoreService) replaceSubscriptionProfiles(sub Subscription, incoming []P
 			break
 		}
 	}
+	// When active profile disappears on refresh, NEVER silently auto-select an LTE/mobile-quota location!
 	if !activeExists && len(incoming) > 0 {
-		s.activeProfileID = incoming[0].ID
-	} else if !activeExists && len(s.profiles) > 0 {
-		s.activeProfileID = s.profiles[0].ID
+		s.activeProfileID = pickFirstNonLTEProfileID(incoming)
+	}
+	if s.activeProfileID == "" && !activeExists && len(s.profiles) > 0 {
+		s.activeProfileID = pickFirstNonLTEProfileID(s.profiles)
 	}
 	s.saveToDiskLocked()
 }
@@ -1214,14 +1296,49 @@ func (s *CoreService) DeleteProfile(id string) []Profile {
 	return s.GetProfiles()
 }
 
+var (
+	validFlagIconRe   = regexp.MustCompile(`^flag:[A-Za-z]{2,4}$`)
+	validPresetIconRe = regexp.MustCompile(`^icon:[a-z0-9_-]{1,32}$`)
+	validImgPrefixRe  = regexp.MustCompile(`^img:data:image/(png|jpeg|jpg|webp|svg\+xml|x-icon|vnd\.microsoft\.icon);base64,([A-Za-z0-9+/=]+)$`)
+	unsafeSVGAttrRe   = regexp.MustCompile(`(?i)<script|on[a-z]+\s*=|javascript:|<foreignobject`)
+)
+
+// ValidateCustomIcon strictly validates custom flags, built-in icon presets, or inline base64 PNG/JPG/WebP/SVG/ICO images.
+// Rejects remote http(s) tracking pixels, javascript: URLs, active SVG scripts, and oversized payloads (>256 KB).
+func ValidateCustomIcon(raw string) (string, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return "", nil
+	}
+	if len(v) > 262144 {
+		return "", errors.New("core: custom icon exceeds 256 KB")
+	}
+	if validFlagIconRe.MatchString(v) {
+		return "flag:" + strings.ToUpper(strings.TrimPrefix(v, "flag:")), nil
+	}
+	if validPresetIconRe.MatchString(strings.ToLower(v)) {
+		return strings.ToLower(v), nil
+	}
+	if m := validImgPrefixRe.FindStringSubmatch(v); len(m) == 3 {
+		mimeSub := strings.ToLower(m[1])
+		b64 := m[2]
+		decoded, err := base64.StdEncoding.DecodeString(b64)
+		if err != nil || len(decoded) == 0 {
+			return "", errors.New("core: invalid base64 image payload")
+		}
+		if mimeSub == "svg+xml" && unsafeSVGAttrRe.Match(decoded) {
+			return "", errors.New("core: unsafe SVG content rejected")
+		}
+		return v, nil
+	}
+	return "", errors.New("core: unsupported custom icon format")
+}
+
 // SetProfileIcon validates and saves a custom flag/icon/image on a profile (persisted across refresh).
 func (s *CoreService) SetProfileIcon(profileID, customIcon string) ([]Profile, error) {
-	v := strings.TrimSpace(customIcon)
-	if len(v) > 262144 {
-		return nil, errors.New("core: custom icon exceeds 256 KB")
-	}
-	if v != "" && !strings.HasPrefix(v, "flag:") && !strings.HasPrefix(v, "icon:") && !strings.HasPrefix(v, "img:data:image/") {
-		return nil, errors.New("core: unsupported custom icon format")
+	v, err := ValidateCustomIcon(customIcon)
+	if err != nil {
+		return nil, err
 	}
 	s.mu.Lock()
 	found := false
@@ -1240,6 +1357,69 @@ func (s *CoreService) SetProfileIcon(profileID, customIcon string) ([]Profile, e
 		return nil, errors.New("core: profile not found")
 	}
 	return s.GetProfiles(), nil
+}
+
+// SetSubscriptionIcon validates and saves a custom PNG/WebP/SVG/flag/preset icon on a subscription (persisted across refresh).
+func (s *CoreService) SetSubscriptionIcon(subID, customIcon string) ([]Subscription, error) {
+	v, err := ValidateCustomIcon(customIcon)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	found := false
+	for i := range s.subscriptions {
+		if s.subscriptions[i].ID == subID {
+			if v == "" {
+				s.subscriptions[i].IconUserTouched = false
+				s.subscriptions[i].CustomIcon = s.subscriptions[i].OwnerIcon
+			} else {
+				s.subscriptions[i].IconUserTouched = true
+				s.subscriptions[i].CustomIcon = v
+			}
+			found = true
+			break
+		}
+	}
+	if found {
+		s.saveToDiskLocked()
+	}
+	s.mu.Unlock()
+	if !found {
+		return nil, errors.New("core: subscription not found")
+	}
+	return s.GetSubscriptions(), nil
+}
+
+// SetSubscriptionExpiryDisplay saves per-subscription expiry display overrides (format, custom prefix label, warning threshold days).
+// Passing empty format resets that subscription to inherit the global AppearanceSettings expiry format.
+func (s *CoreService) SetSubscriptionExpiryDisplay(subID, format, label string, warnDays int) ([]Subscription, error) {
+	normFmt := NormalizeExpiryFormat(format, true)
+	cleanLabel := SanitizeExpiryLabel(label)
+	if warnDays < 0 {
+		warnDays = 0
+	} else if warnDays > 60 {
+		warnDays = 60
+	}
+	s.mu.Lock()
+	found := false
+	for i := range s.subscriptions {
+		if s.subscriptions[i].ID == subID {
+			s.subscriptions[i].ExpiryFormat = normFmt
+			s.subscriptions[i].ExpiryLabel = cleanLabel
+			s.subscriptions[i].ExpiryWarnDays = warnDays
+			s.subscriptions[i].ExpiryUserTouched = normFmt != "" || cleanLabel != "" || warnDays > 0
+			found = true
+			break
+		}
+	}
+	if found {
+		s.saveToDiskLocked()
+	}
+	s.mu.Unlock()
+	if !found {
+		return nil, errors.New("core: subscription not found")
+	}
+	return s.GetSubscriptions(), nil
 }
 
 // GetSettings returns current client settings.

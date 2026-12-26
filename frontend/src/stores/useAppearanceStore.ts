@@ -14,6 +14,10 @@ const DEFAULT_APPEARANCE: AppearanceSettings = {
   showTrafficBar: true,
   showStatusBar: true,
   beginnerTourCompleted: false,
+  expiryFormat: 'date_days',
+  expiryBadgeStyle: 'badge',
+  expiryWarnDays: 7,
+  expiryLabel: '',
 }
 
 function hexToRgbTriplet(hex: string): string {

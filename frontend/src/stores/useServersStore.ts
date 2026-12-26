@@ -22,6 +22,8 @@ import {
   SetAllSubscriptionsCollapsed,
   SetProfileIcon,
   SetProfileStyle,
+  SetSubscriptionExpiryDisplay,
+  SetSubscriptionIcon,
   SetSubscriptionOrder,
   SetSubscriptionTags,
   StartFullProbe,
@@ -164,6 +166,8 @@ interface ServersStore {
   selectProfile: (id: string) => Promise<void>
   deleteProfile: (id: string) => Promise<void>
   setCustomIcon: (profileId: string, icon: string) => Promise<void>
+  setSubscriptionIcon: (subId: string, icon: string) => Promise<void>
+  setSubscriptionExpiryDisplay: (subId: string, format: string, label: string, warnDays: number) => Promise<void>
   setProfileStyle: (profileId: string, style: CardStyle) => Promise<void>
   setProtocolFilter: (proto: string) => void
   clearMessages: () => void
@@ -1008,6 +1012,16 @@ export const useServersStore = create<ServersStore>((set, get) => ({
   setCustomIcon: async (profileId: string, icon: string) => {
     const profiles = await SetProfileIcon(profileId, icon)
     set({ profiles: Array.isArray(profiles) ? profiles : [] })
+  },
+
+  setSubscriptionIcon: async (subId: string, icon: string) => {
+    const subs = await SetSubscriptionIcon(subId, icon)
+    set({ subscriptions: Array.isArray(subs) ? subs : get().subscriptions })
+  },
+
+  setSubscriptionExpiryDisplay: async (subId: string, format: string, label: string, warnDays: number) => {
+    const subs = await SetSubscriptionExpiryDisplay(subId, format, label, warnDays)
+    set({ subscriptions: Array.isArray(subs) ? subs : get().subscriptions })
   },
 
   setProfileStyle: async (profileId: string, style: CardStyle) => {

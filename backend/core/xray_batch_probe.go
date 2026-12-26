@@ -708,8 +708,13 @@ func runXrayGroupsShared(
 		}
 
 		conc := opts.Concurrency
-		if conc <= 0 || conc > 10 {
-			conc = 10
+		vpnRunning := tunActive || opts.OwnVPNActive
+		maxConc := 10
+		if vpnRunning {
+			maxConc = 5
+		}
+		if conc <= 0 || conc > maxConc {
+			conc = maxConc
 		}
 		jobs := make(chan int, len(chunk))
 		for i := range chunk {
@@ -741,6 +746,26 @@ func runXrayGroupsShared(
 					var out httpProbeOutcome
 					var err error
 					out, err = batch.probeItem(ctx, idx, effMode, effCustom, effProv, opts.Timeout)
+					// Single clean retry on transient timeout (prevents false VPN-ON XHTTP/gRPC burst timeouts)
+					if err != nil && ctx.Err() == nil && opts.Retries > 0 && effMode != probe.QuickModeAvailability && classifyURLTestError(err) == "timeout" {
+						retryTimer := time.NewTimer(150 * time.Millisecond)
+						select {
+						case <-ctx.Done():
+							retryTimer.Stop()
+							emit(g, makeURLTestCancelledResult(g.rep, label))
+							continue
+						case <-retryTimer.C:
+						}
+						retryBudget := opts.Timeout
+						if retryBudget > 3500*time.Millisecond {
+							retryBudget = 3500 * time.Millisecond
+						}
+						if out2, err2 := batch.probeItem(ctx, idx, effMode, effCustom, effProv, retryBudget); err2 == nil && out2.LatencyMs > 0 {
+							out, err = out2, nil
+						} else if err2 != nil {
+							err = err2
+						}
+					}
 					epKey := quickCacheEndpointKey(effMode, effCustom, effProv)
 					if err == nil && out.LatencyMs > 0 {
 						st := probe.QuickStatusOK

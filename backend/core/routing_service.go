@@ -174,6 +174,194 @@ func (s *CoreService) SetServiceRoutingToggles(toggles routing.ServiceRoutingTog
 	return s.GetRuleSetSnapshot(), nil
 }
 
+func (s *CoreService) customRuleSetsDir() string {
+	return filepath.Join(s.srsCacheDir(), "custom")
+}
+
+// GetCustomRuleSets returns all user/provider imported GitHub, HTTPS, Happ, and custom routing rule-sets.
+func (s *CoreService) GetCustomRuleSets() []routing.CustomRuleSet {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]routing.CustomRuleSet, len(s.customRuleSets))
+	copy(out, s.customRuleSets)
+	return out
+}
+
+// GetCustomRuleSetPresets returns curated 1-click GitHub routing rule-sets (.srs / AntiFilter).
+func (s *CoreService) GetCustomRuleSetPresets() []routing.CustomRuleSetPreset {
+	return routing.CustomRuleSetPresets()
+}
+
+// ImportCustomRuleSet downloads/parses a custom routing pack from a GitHub URL, custom HTTPS URL,
+// Happ routing deep link (`happ://routing/onadd/...`), sing-box `.srs`/`.json`, or pasted domain/IP list.
+func (s *CoreService) ImportCustomRuleSet(rawInput, name, action string) ([]routing.CustomRuleSet, error) {
+	return s.importCustomRuleSetInternal(rawInput, name, action, "", true, false)
+}
+
+func (s *CoreService) importCustomRuleSetInternal(rawInput, name, action, subID string, defaultEnabled, skipReload bool) ([]routing.CustomRuleSet, error) {
+	proxyURL := s.activeLocalSubscriptionProxyURL()
+	crs, err := routing.FetchAndCompileCustomRuleSet(
+		context.Background(),
+		rawInput,
+		name,
+		routing.Action(action),
+		s.customRuleSetsDir(),
+		proxyURL,
+	)
+	if err != nil {
+		return s.GetCustomRuleSets(), err
+	}
+	crs.SubID = strings.TrimSpace(subID)
+	if crs.SubID != "" {
+		crs.Source = "subscription"
+	}
+	crs.Enabled = defaultEnabled
+
+	s.mu.Lock()
+	prevSnapshot := append([]routing.CustomRuleSet(nil), s.customRuleSets...)
+	replaced := false
+	for i := range s.customRuleSets {
+		if s.customRuleSets[i].ID == crs.ID && s.customRuleSets[i].SubID == crs.SubID {
+			crs.Enabled = s.customRuleSets[i].Enabled
+			s.customRuleSets[i] = crs
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		if len(s.customRuleSets) >= routing.MaxCustomRuleSets {
+			s.mu.Unlock()
+			return s.GetCustomRuleSets(), fmt.Errorf("routing: достигнут лимит пользовательских списков правил (%d)", routing.MaxCustomRuleSets)
+		}
+		s.customRuleSets = append(s.customRuleSets, crs)
+	}
+	s.saveToDiskLocked()
+	s.mu.Unlock()
+
+	if !skipReload {
+		if rerr := s.reloadActiveProfile(); rerr != nil {
+			// Roll back metadata so a failed reload never leaves broken rules active!
+			s.mu.Lock()
+			s.customRuleSets = prevSnapshot
+			s.saveToDiskLocked()
+			s.mu.Unlock()
+			return s.GetCustomRuleSets(), fmt.Errorf("routing: не удалось применить правила в активном туннеле: %w", rerr)
+		}
+	}
+	if s.engine != nil {
+		s.engine.AppendLog("INFO", fmt.Sprintf("[ROUTING] Импортирован список правил %q (%s, правил: %d, вкл: %v)", crs.Name, crs.Format, crs.RuleCount, crs.Enabled))
+	}
+	return s.GetCustomRuleSets(), nil
+}
+
+// ToggleCustomRuleSet enables or disables an imported custom routing pack and hot-reloads sing-box.
+func (s *CoreService) ToggleCustomRuleSet(id string, enabled bool) ([]routing.CustomRuleSet, error) {
+	s.mu.Lock()
+	prevSnapshot := append([]routing.CustomRuleSet(nil), s.customRuleSets...)
+	found := false
+	for i := range s.customRuleSets {
+		if s.customRuleSets[i].ID == id {
+			s.customRuleSets[i].Enabled = enabled
+			found = true
+			break
+		}
+	}
+	if found {
+		s.saveToDiskLocked()
+	}
+	s.mu.Unlock()
+	if !found {
+		return s.GetCustomRuleSets(), fmt.Errorf("routing: custom rule-set %q not found", id)
+	}
+	if rerr := s.reloadActiveProfile(); rerr != nil {
+		s.mu.Lock()
+		s.customRuleSets = prevSnapshot
+		s.saveToDiskLocked()
+		s.mu.Unlock()
+		return s.GetCustomRuleSets(), fmt.Errorf("routing: не удалось переключить список правил: %w", rerr)
+	}
+	return s.GetCustomRuleSets(), nil
+}
+
+// RefreshCustomRuleSet re-downloads a remote GitHub/HTTPS custom routing rule-set cleanly.
+func (s *CoreService) RefreshCustomRuleSet(id string) ([]routing.CustomRuleSet, error) {
+	s.mu.RLock()
+	var target *routing.CustomRuleSet
+	for i := range s.customRuleSets {
+		if s.customRuleSets[i].ID == id {
+			cp := s.customRuleSets[i]
+			target = &cp
+			break
+		}
+	}
+	s.mu.RUnlock()
+	if target == nil {
+		return s.GetCustomRuleSets(), fmt.Errorf("routing: custom rule-set %q not found", id)
+	}
+	if target.URL == "" || target.URL == "inline" {
+		return s.GetCustomRuleSets(), fmt.Errorf("routing: локальный список %q не привязан к удаленной ссылке", target.Name)
+	}
+	return s.importCustomRuleSetInternal(target.URL, target.Name, string(target.Action), target.SubID, target.Enabled, false)
+}
+
+// DeleteCustomRuleSet removes an imported custom routing pack and cleans up its cached files.
+func (s *CoreService) DeleteCustomRuleSet(id string) ([]routing.CustomRuleSet, error) {
+	s.mu.Lock()
+	prevSnapshot := append([]routing.CustomRuleSet(nil), s.customRuleSets...)
+	var removed *routing.CustomRuleSet
+	kept := make([]routing.CustomRuleSet, 0, len(s.customRuleSets))
+	for _, cs := range s.customRuleSets {
+		if cs.ID == id {
+			cp := cs
+			removed = &cp
+			continue
+		}
+		kept = append(kept, cs)
+	}
+	if removed != nil {
+		s.customRuleSets = kept
+		s.saveToDiskLocked()
+	}
+	s.mu.Unlock()
+	if removed == nil {
+		return s.GetCustomRuleSets(), fmt.Errorf("routing: custom rule-set %q not found", id)
+	}
+	if rerr := s.reloadActiveProfile(); rerr != nil {
+		s.mu.Lock()
+		s.customRuleSets = prevSnapshot
+		s.saveToDiskLocked()
+		s.mu.Unlock()
+		return s.GetCustomRuleSets(), fmt.Errorf("routing: ошибка обновления туннеля после удаления списка: %w", rerr)
+	}
+	for _, p := range []string{removed.LocalPath, removed.DirectPath, removed.ProxyPath, removed.RejectPath} {
+		if strings.TrimSpace(p) != "" {
+			_ = os.Remove(p)
+		}
+	}
+	return s.GetCustomRuleSets(), nil
+}
+
+func (s *CoreService) removeCustomRuleSetsForSubLocked(subID string) []string {
+	if subID == "" || len(s.customRuleSets) == 0 {
+		return nil
+	}
+	var paths []string
+	kept := make([]routing.CustomRuleSet, 0, len(s.customRuleSets))
+	for _, cs := range s.customRuleSets {
+		if cs.SubID == subID {
+			for _, p := range []string{cs.LocalPath, cs.DirectPath, cs.ProxyPath, cs.RejectPath} {
+				if strings.TrimSpace(p) != "" {
+					paths = append(paths, p)
+				}
+			}
+			continue
+		}
+		kept = append(kept, cs)
+	}
+	s.customRuleSets = kept
+	return paths
+}
+
 // SetDefaultChainEntry configures the global Multi-Hop entry server ID (empty disables default chaining).
 func (s *CoreService) SetDefaultChainEntry(entryProfileID string) (ClientSettings, error) {
 	id := strings.TrimSpace(entryProfileID)
