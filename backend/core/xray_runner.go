@@ -888,6 +888,8 @@ func buildHardenedFullXrayConfig(rawJSON string, socksPort int, socksUser, socks
 						matchesClientInbound = false
 						continue
 					}
+					// A rule scoped strictly to dns-proxy MUST NOT qualify as the default client balancer!
+					matchesClientInbound = seenIn["socks-in"]
 					rm["inboundTag"] = newIn
 				}
 				// Infer authoritative default balancer from the FIRST broad client-scoped balancer rule
@@ -905,7 +907,7 @@ func buildHardenedFullXrayConfig(rawJSON string, socksPort int, socksUser, socks
 						_, hasUser := rm["user"]
 						_, hasAttrs := rm["attrs"]
 						netStr := strings.ToLower(strings.TrimSpace(asJSONString(rm["network"])))
-						isBroadNet := netStr == "" || strings.Contains(netStr, "tcp")
+						isBroadNet := netStr == "" || (strings.Contains(netStr, "tcp") && strings.Contains(netStr, "udp"))
 						if !hasDom && !hasDoms && !hasIP && !hasPort && !hasSrc && !hasSrcIP && !hasLocalIP && !hasProto && !hasUser && !hasAttrs && isBroadNet {
 							inferredDefaultBalancer = bt
 						}

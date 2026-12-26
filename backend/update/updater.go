@@ -188,9 +188,14 @@ func (u *Updater) Check() (CheckResult, error) {
 }
 
 func compareSemver(a, b string) int {
-	parse := func(v string) [4]int {
+	parse := func(v string) ([4]int, string) {
 		v = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(v, "v"), "V"))
-		if idx := strings.IndexAny(v, "-+"); idx >= 0 {
+		if idx := strings.IndexByte(v, '+'); idx >= 0 {
+			v = v[:idx]
+		}
+		pre := ""
+		if idx := strings.IndexByte(v, '-'); idx >= 0 {
+			pre = v[idx+1:]
 			v = v[:idx]
 		}
 		var parts [4]int
@@ -201,9 +206,10 @@ func compareSemver(a, b string) int {
 			n, _ := strconv.Atoi(strings.TrimSpace(seg))
 			parts[i] = n
 		}
-		return parts
+		return parts, pre
 	}
-	pa, pb := parse(a), parse(b)
+	pa, preA := parse(a)
+	pb, preB := parse(b)
 	for i := 0; i < 4; i++ {
 		if pa[i] > pb[i] {
 			return 1
@@ -212,7 +218,21 @@ func compareSemver(a, b string) int {
 			return -1
 		}
 	}
-	return 0
+	// SemVer 2.0.0: a prerelease version has lower precedence than a normal version (1.5.0-rc.1 < 1.5.0).
+	switch {
+	case preA == "" && preB == "":
+		return 0
+	case preA == "":
+		return 1
+	case preB == "":
+		return -1
+	case preA > preB:
+		return 1
+	case preA < preB:
+		return -1
+	default:
+		return 0
+	}
 }
 
 // Apply downloads the binary referenced in manifest, verifies Ed25519 signature + SHA-256 hash,

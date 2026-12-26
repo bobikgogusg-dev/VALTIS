@@ -101,6 +101,7 @@ func (s *CoreService) GetLocationCustomizations() LocationCustomizationSnapshot 
 			d.Name = scrubLockedProfileName(d.Name, d.Address)
 			d.Address = "IP скрыт владельцем"
 			d.RawURI = ""
+			d.RawXrayJSON = ""
 			redacted[i] = d
 		}
 		deleted = redacted

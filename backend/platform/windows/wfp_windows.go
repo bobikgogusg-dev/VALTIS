@@ -45,6 +45,9 @@ var (
 	procFwpmSubLayerDelete0  = modFwpuclnt.NewProc("FwpmSubLayerDeleteByKey0")
 	procFwpmFilterAdd0       = modFwpuclnt.NewProc("FwpmFilterAdd0")
 	procFwpmFilterDeleteById = modFwpuclnt.NewProc("FwpmFilterDeleteById0")
+	procFwpmTxnBegin0        = modFwpuclnt.NewProc("FwpmTransactionBegin0")
+	procFwpmTxnCommit0       = modFwpuclnt.NewProc("FwpmTransactionCommit0")
+	procFwpmTxnAbort0        = modFwpuclnt.NewProc("FwpmTransactionAbort0")
 	procConvertIfIdxToLuid   = modIphlpapi.NewProc("ConvertInterfaceIndexToLuid")
 
 	// Official Microsoft WFP Layer & Condition GUIDs (verified against Windows SDK / fwpmu.h)
@@ -140,6 +143,10 @@ type wfpAPI struct {
 	subLayerDelete func(handle uintptr, key *windows.GUID)
 	filterAdd      func(handle uintptr, flt *fwpmFilter0) (uint64, uint32)
 	filterDelete   func(handle uintptr, id uint64)
+	filterDeleteRC func(handle uintptr, id uint64) uint32
+	txnBegin       func(handle uintptr) uint32
+	txnCommit      func(handle uintptr) uint32
+	txnAbort       func(handle uintptr) uint32
 	lookupLUID     func(ifaceName string) (uint64, bool)
 }
 
@@ -181,6 +188,21 @@ func realWFPAPI() wfpAPI {
 		},
 		filterDelete: func(handle uintptr, id uint64) {
 			_ = callFilterDeleteByID(handle, id)
+		},
+		filterDeleteRC: func(handle uintptr, id uint64) uint32 {
+			return callFilterDeleteByID(handle, id)
+		},
+		txnBegin: func(handle uintptr) uint32 {
+			r, _, _ := procFwpmTxnBegin0.Call(handle, 0)
+			return uint32(r)
+		},
+		txnCommit: func(handle uintptr) uint32 {
+			r, _, _ := procFwpmTxnCommit0.Call(handle)
+			return uint32(r)
+		},
+		txnAbort: func(handle uintptr) uint32 {
+			r, _, _ := procFwpmTxnAbort0.Call(handle)
+			return uint32(r)
 		},
 		lookupLUID: lookupInterfaceLUID,
 	}
@@ -294,7 +316,32 @@ func (w *WFPFirewallBackend) InstallKillSwitch(allowedServerIP string, tunInterf
 	oldFilterIDs := append([]uint64(nil), w.filterIDs...)
 	w.filterIDs = nil
 
+	// Use an explicit WFP kernel transaction when available so adding replacement filters AND
+	// deleting superseded filters commit in ONE atomic kernel swap (zero coexistence, zero gap!).
+	inTxn := false
+	if w.api.txnBegin != nil && w.api.txnCommit != nil && w.api.txnAbort != nil {
+		if rc := w.api.txnBegin(w.engineHandle); rc != 0 {
+			w.filterIDs = oldFilterIDs
+			if openedNewSession {
+				w.removeLocked()
+			}
+			return fmt.Errorf("wfp: FwpmTransactionBegin0 failed with code 0x%x", rc)
+		}
+		inTxn = true
+	}
+
 	rollbackNew := func() {
+		if inTxn {
+			_ = w.api.txnAbort(w.engineHandle)
+			inTxn = false
+			if openedNewSession {
+				w.filterIDs = nil
+				w.removeLocked()
+			} else {
+				w.filterIDs = oldFilterIDs
+			}
+			return
+		}
 		for _, id := range w.filterIDs {
 			w.api.filterDelete(w.engineHandle, id)
 		}
@@ -364,10 +411,24 @@ func (w *WFPFirewallBackend) InstallKillSwitch(allowedServerIP string, tunInterf
 		return err
 	}
 
-	// 6. ONLY AFTER all replacement filters (including BLOCK-ALL V4/V6) are installed and active,
-	// remove the superseded filter IDs (zero unprotected window!).
+	// 6. ONLY AFTER all replacement filters (including BLOCK-ALL V4/V6) are staged,
+	// delete superseded filter IDs and commit the WFP transaction atomically!
 	for _, id := range oldFilterIDs {
-		w.api.filterDelete(w.engineHandle, id)
+		if w.api.filterDeleteRC != nil {
+			if rc := w.api.filterDeleteRC(w.engineHandle, id); rc != 0 {
+				rollbackNew()
+				return fmt.Errorf("wfp: FwpmFilterDeleteById0(%d) failed with code 0x%x", id, rc)
+			}
+		} else if w.api.filterDelete != nil {
+			w.api.filterDelete(w.engineHandle, id)
+		}
+	}
+	if inTxn {
+		if rc := w.api.txnCommit(w.engineHandle); rc != 0 {
+			rollbackNew()
+			return fmt.Errorf("wfp: FwpmTransactionCommit0 failed with code 0x%x", rc)
+		}
+		inTxn = false
 	}
 
 	return nil

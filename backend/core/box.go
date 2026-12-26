@@ -402,10 +402,22 @@ func BuildSingBoxJSON(cfg RuntimeConfig) ([]byte, error) {
 			}
 		}
 		if len(xrayBypassDomains) > 0 {
-			xrayDirectRules = append(xrayDirectRules, map[string]any{"domain": xrayBypassDomains, "outbound": "direct"})
+			rule := map[string]any{"domain": xrayBypassDomains, "outbound": "direct"}
+			if xp := strings.TrimSpace(cfg.XrayBinaryPath); xp != "" {
+				rule["process_path"] = []string{xp}
+			} else {
+				rule["process_name"] = []string{"xray.exe", "xray"}
+			}
+			xrayDirectRules = append(xrayDirectRules, rule)
 		}
 		if len(excludeCIDRs) > 0 {
-			xrayDirectRules = append(xrayDirectRules, map[string]any{"ip_cidr": excludeCIDRs, "outbound": "direct"})
+			rule := map[string]any{"ip_cidr": excludeCIDRs, "outbound": "direct"}
+			if xp := strings.TrimSpace(cfg.XrayBinaryPath); xp != "" {
+				rule["process_path"] = []string{xp}
+			} else {
+				rule["process_name"] = []string{"xray.exe", "xray"}
+			}
+			xrayDirectRules = append(xrayDirectRules, rule)
 			for i := range inbounds {
 				if typ, _ := inbounds[i]["type"].(string); strings.EqualFold(typ, "tun") {
 					existing, _ := inbounds[i]["route_exclude_address"].([]string)

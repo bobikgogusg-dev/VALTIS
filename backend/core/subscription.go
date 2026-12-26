@@ -778,12 +778,10 @@ func parseJSONOutbounds(raw string) ([]Profile, int, error) {
 	return profiles, skipped, nil
 }
 
-// hasFullXrayBalancerOrRemarks reports whether a single JSON config object represents one complete
-// multi-outbound Xray AUTO/balancer profile (rather than a flat {outbounds:[...]} bundle).
+// hasFullXrayBalancerOrRemarks reports whether a standalone JSON config object represents one complete
+// Xray profile (with balancers/observatory, remarks, or Xray-native features like cert pinning, finalmask,
+// hysteria2, dialerProxy, or XHTTP) rather than a flat multi-node sing-box `{outbounds:[...]}` bundle.
 func hasFullXrayBalancerOrRemarks(doc map[string]any) bool {
-	if strings.TrimSpace(asJSONString(doc["remarks"])) == "" {
-		return false
-	}
 	if _, ok := doc["burstObservatory"].(map[string]any); ok {
 		return true
 	}
@@ -794,6 +792,59 @@ func hasFullXrayBalancerOrRemarks(doc map[string]any) bool {
 		if bals, ok := rt["balancers"].([]any); ok && len(bals) > 0 {
 			return true
 		}
+	}
+	obs, ok := doc["outbounds"].([]any)
+	if !ok || len(obs) == 0 {
+		return false
+	}
+	xrayProxyCount := 0
+	hasNativeXray := false
+	for _, it := range obs {
+		m, _ := it.(map[string]any)
+		if m == nil {
+			continue
+		}
+		if _, isSingBox := m["type"].(string); isSingBox {
+			return false
+		}
+		proto := strings.ToLower(strings.TrimSpace(asJSONString(m["protocol"])))
+		if proto == "" || proto == "freedom" || proto == "blackhole" || proto == "dns" || proto == "loopback" {
+			continue
+		}
+		xrayProxyCount++
+		if proto == "hysteria" || proto == "hysteria2" {
+			hasNativeXray = true
+		}
+		if ss, ok := m["streamSettings"].(map[string]any); ok {
+			netw := strings.ToLower(strings.TrimSpace(asJSONString(ss["network"])))
+			if netw == "xhttp" || netw == "splithttp" {
+				hasNativeXray = true
+			}
+			if fm, fmOK, _ := jsonFieldCI(ss, "finalmask"); fmOK && fm != nil {
+				hasNativeXray = true
+			}
+			if ts, tsOK, _ := jsonFieldCI(ss, "tlsSettings"); tsOK {
+				if tsm, ok := ts.(map[string]any); ok {
+					if _, p1, _ := jsonFieldCI(tsm, "pinnedPeerCertificateChainSha256"); p1 {
+						hasNativeXray = true
+					}
+					if _, p2, _ := jsonFieldCI(tsm, "pinnedPeerCertSha256"); p2 {
+						hasNativeXray = true
+					}
+					if _, p3, _ := jsonFieldCI(tsm, "pinnedPeerCertificatePublicKeySha256"); p3 {
+						hasNativeXray = true
+					}
+				}
+			}
+			if so, ok := ss["sockopt"].(map[string]any); ok {
+				if dp, dpOK, _ := jsonFieldCI(so, "dialerProxy"); dpOK && hasNonEmptyJSONValue(dp) {
+					hasNativeXray = true
+				}
+			}
+		}
+	}
+	if xrayProxyCount == 1 && (hasNativeXray || strings.TrimSpace(asJSONString(doc["remarks"])) != "") {
+		return true
 	}
 	return false
 }

@@ -516,13 +516,34 @@ func (s *CoreService) startProfileLocked(uriOrID string, silent bool) (Metrics, 
 		if len(parsed) == 0 {
 			return s.GetMetrics(), errors.New("core: no valid profiles parsed from input")
 		}
-		picked := parsed[len(parsed)-1]
+		var picked Profile
+		foundPicked := false
 		if wantedID != "" {
 			for _, p := range parsed {
 				if p.ID == wantedID {
 					picked = p
+					foundPicked = true
 					break
 				}
+			}
+		}
+		// Never auto-select an LTE/mobile-quota profile when starting from a subscription URL!
+		if !foundPicked {
+			if nonLTE := pickFirstNonLTEProfileID(parsed); nonLTE != "" {
+				for _, p := range parsed {
+					if p.ID == nonLTE {
+						picked = p
+						foundPicked = true
+						break
+					}
+				}
+			}
+		}
+		if !foundPicked {
+			if len(parsed) == 1 && wantedID != "" {
+				picked = parsed[0]
+			} else {
+				return s.GetMetrics(), errors.New("core: в подписке остались только LTE-локации; выберите LTE-локацию вручную")
 			}
 		}
 		chosen = &picked
@@ -574,7 +595,9 @@ func (s *CoreService) startProfileLocked(uriOrID string, silent bool) (Metrics, 
 	}
 
 	s.mu.Lock()
-	s.activeProfileID = chosen.ID
+	if !silent {
+		s.activeProfileID = chosen.ID
+	}
 	tuningCopy := s.effectivePacketTuningForProfileLocked(*chosen)
 	subTunnelOverride, subTunnelLocked := s.effectiveTunnelModeForProfileLocked(*chosen)
 	s.saveToDiskLocked()
