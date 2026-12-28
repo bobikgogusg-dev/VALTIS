@@ -19,9 +19,19 @@ on:
         description: "Optional numeric Windows PE/MSI revision (4th version field)"
         required: false
         default: ""
+      skip_macos:
+        description: "Skip macOS build (keep existing macOS installers on release while updating Win/Linux/CLI)"
+        required: false
+        type: boolean
+        default: false
+      reuse_run_id:
+        description: "Optional finished CI run ID to publish already-built artifacts without rebuilding"
+        required: false
+        default: ""
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   prepare-meta:
@@ -63,6 +73,7 @@ jobs:
 
   build-windows:
     needs: prepare-meta
+    if: github.event.inputs.reuse_run_id == ''
     runs-on: windows-latest
     outputs:
       artifact_id: ${{ steps.upload_unsigned.outputs.artifact-id }}
@@ -176,6 +187,7 @@ jobs:
 
   build-linux:
     needs: prepare-meta
+    if: github.event.inputs.reuse_run_id == ''
     strategy:
       fail-fast: false
       matrix:
@@ -257,6 +269,7 @@ jobs:
 
   build-macos:
     needs: prepare-meta
+    if: github.event.inputs.reuse_run_id == '' && github.event.inputs.skip_macos != true
     runs-on: macos-26
     env:
       GO_TAGS: "with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,with_external_windivert,with_external_usbip_drivers,badlinkname"
@@ -335,6 +348,7 @@ jobs:
 
   build-cli:
     needs: prepare-meta
+    if: github.event.inputs.reuse_run_id == ''
     runs-on: ubuntu-24.04
     env:
       GO_TAGS: "with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,with_external_windivert,with_external_usbip_drivers,badlinkname"
@@ -391,6 +405,7 @@ jobs:
 
   sign-windows:
     needs: build-windows
+    if: github.event.inputs.reuse_run_id == ''
     runs-on: windows-latest
     outputs:
       signed: ${{ steps.check_signpath.outputs.enabled }}
@@ -431,6 +446,18 @@ jobs:
 
   publish-release:
     needs: [prepare-meta, build-windows, build-linux, build-macos, build-cli, sign-windows]
+    if: >-
+      always() &&
+      needs.prepare-meta.result == 'success' &&
+      (
+        github.event.inputs.reuse_run_id != '' ||
+        (
+          needs.build-windows.result == 'success' &&
+          needs.build-linux.result == 'success' &&
+          needs.build-cli.result == 'success' &&
+          (needs.build-macos.result == 'success' || github.event.inputs.skip_macos == true)
+        )
+      )
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository (for CHANGELOG.md & git history)
@@ -438,12 +465,35 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Download all OS build artifacts
+      - name: Download all OS build artifacts (current run)
+        if: github.event.inputs.reuse_run_id == ''
         uses: actions/download-artifact@v4
         with:
           path: all-artifacts
 
+      - name: Download already-built artifacts from reuse_run_id (datacenter fast-path)
+        if: github.event.inputs.reuse_run_id != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REUSE_ID: ${{ github.event.inputs.reuse_run_id }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p all-artifacts
+          for art in windows-unsigned smart-installers linux-amd64 linux-arm64 cli-headless; do
+            mkdir -p "all-artifacts/${art}"
+            gh run download "${REUSE_ID}" --repo "${REPO}" --name "${art}" --dir "all-artifacts/${art}"
+          done
+          for opt in windows-signed macos-installers; do
+            mkdir -p "all-artifacts/${opt}"
+            gh run download "${REUSE_ID}" --repo "${REPO}" --name "${opt}" --dir "all-artifacts/${opt}" || rm -rf "all-artifacts/${opt}"
+          done
+
       - name: Assemble release assets and unified SHA256SUMS.txt
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VER: ${{ needs.prepare-meta.outputs.version }}
+          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           mkdir -p release-assets
@@ -456,15 +506,23 @@ jobs:
           fi
           cp -f all-artifacts/linux-amd64/* release-assets/
           cp -f all-artifacts/linux-arm64/* release-assets/
-          cp -f all-artifacts/macos-installers/* release-assets/
+          HAS_MACOS="false"
+          if [[ -d all-artifacts/macos-installers ]] && compgen -G "all-artifacts/macos-installers/*" >/dev/null; then
+            cp -f all-artifacts/macos-installers/* release-assets/
+            HAS_MACOS="true"
+          fi
           if [[ -d all-artifacts/smart-installers ]]; then
             cp -f all-artifacts/smart-installers/install-valtis.ps1 release-assets/
             cp -f all-artifacts/smart-installers/install-valtis.sh release-assets/
           fi
-          tar -C all-artifacts -czf "release-assets/VALTIS-${{ needs.prepare-meta.outputs.version }}-cli-headless-all.tar.gz" cli-headless
+          tar -C all-artifacts -czf "release-assets/VALTIS-${VER}-cli-headless-all.tar.gz" cli-headless
 
           # Fail closed if any expected platform installer family is missing
-          for pattern in "VALTIS-*-x64.msi" "VALTIS-*-arm64.msi" "VALTIS-*-x86.msi" "VALTIS-*-linux-amd64.deb" "VALTIS-*-linux-arm64.deb" "VALTIS-*-macos-universal.dmg" "VALTIS-*-cli-headless-all.tar.gz"; do
+          REQUIRED_PATTERNS=("VALTIS-*-x64.msi" "VALTIS-*-arm64.msi" "VALTIS-*-x86.msi" "VALTIS-*-linux-amd64.deb" "VALTIS-*-linux-arm64.deb" "VALTIS-*-cli-headless-all.tar.gz")
+          if [[ "$HAS_MACOS" == "true" ]]; then
+            REQUIRED_PATTERNS+=("VALTIS-*-macos-universal.dmg")
+          fi
+          for pattern in "${REQUIRED_PATTERNS[@]}"; do
             if ! compgen -G "release-assets/${pattern}" >/dev/null; then
               echo "FATAL: missing required release asset matching ${pattern}" >&2
               exit 1
@@ -472,8 +530,18 @@ jobs:
           done
 
           rm -f release-assets/SHA256SUMS.txt
-          (cd release-assets && sha256sum * | sort -k2 > ../SHA256SUMS.txt)
-          mv SHA256SUMS.txt release-assets/SHA256SUMS.txt
+          (cd release-assets && sha256sum * > ../SHA256SUMS.new)
+          if [[ "$HAS_MACOS" != "true" ]]; then
+            # Preserve exact SHA-256 entries for existing macOS assets already published on v${VER}
+            TAG="v${VER}"
+            if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+              gh release download "$TAG" --repo "$REPO" --pattern "SHA256SUMS.txt" --output SHA256SUMS.prev || true
+              if [[ -f SHA256SUMS.prev ]]; then
+                grep -E "VALTIS-${VER}-macos-.*\.(dmg|pkg)$" SHA256SUMS.prev >> SHA256SUMS.new || true
+              fi
+            fi
+          fi
+          sort -k2 SHA256SUMS.new > release-assets/SHA256SUMS.txt
           cat release-assets/SHA256SUMS.txt
 
       - name: Upload unified release bundle artifact
