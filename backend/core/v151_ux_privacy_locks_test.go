@@ -1,8 +1,10 @@
 package core
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,6 +12,45 @@ import (
 	"valtis-next/backend/custom"
 	"valtis-next/backend/state"
 )
+
+func TestV151_UpgradeMigratesLegacyAutoDefaultAlwaysConnect(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), "legacy_v150_48.dat")
+	// Simulate an existing user upgrading in-place from 1.5.0.48 where "always_connect" was auto-saved as default.
+	legacy := persistedData{
+		Settings: ClientSettings{
+			ClientIdentityMode:  "valtis",
+			LocationClickAction: "always_connect",
+		},
+	}
+	raw, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatalf("marshal legacy: %v", err)
+	}
+	if err := os.WriteFile(storePath, raw, 0o600); err != nil {
+		t.Fatalf("write legacy: %v", err)
+	}
+
+	svc := NewCoreService(NewSingBoxEngine(state.NewStateService()))
+	if err := svc.AttachStorage(storePath); err != nil {
+		t.Fatalf("AttachStorage legacy: %v", err)
+	}
+	if got := svc.GetSettings().LocationClickAction; got != "switch_when_connected" {
+		t.Fatalf("expected legacy auto-saved always_connect to migrate to switch_when_connected on upgrade, got %q", got)
+	}
+
+	// Explicit user choice afterward MUST survive both UpdateSettings and full restarts.
+	svc.SetLocationClickAction("always_connect")
+	st := svc.GetSettings()
+	st.LocationClickActionExplicit = false // simulate frontend payload omitting explicit flag
+	svc.UpdateSettings(st)
+	svc2 := NewCoreService(NewSingBoxEngine(state.NewStateService()))
+	if err := svc2.AttachStorage(storePath); err != nil {
+		t.Fatalf("reload after explicit choice: %v", err)
+	}
+	if got := svc2.GetSettings().LocationClickAction; got != "always_connect" {
+		t.Fatalf("expected explicit always_connect to persist after reload, got %q", got)
+	}
+}
 
 func TestV151_DefaultValtisIdentityAndClickActionPersistence(t *testing.T) {
 	storePath := filepath.Join(t.TempDir(), "v151_click.dat")

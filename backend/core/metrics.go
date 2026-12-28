@@ -74,8 +74,9 @@ type ClientSettings struct {
 	CloseToTray         *bool                          `json:"closeToTray,omitempty"`
 	ProxyGuard          *bool                          `json:"proxyGuard,omitempty"`
 	BlockWebRTCSTUN     *bool                          `json:"blockWebRtcStun,omitempty"`
-	PrivacyMode         string                         `json:"privacyMode,omitempty"`         // "standard" | "maximum"
-	LocationClickAction string                         `json:"locationClickAction,omitempty"` // "switch_when_connected" (default) | "always_connect" | "select_only"
+	PrivacyMode                 string                         `json:"privacyMode,omitempty"`                 // "standard" | "maximum"
+	LocationClickAction         string                         `json:"locationClickAction,omitempty"`         // "switch_when_connected" (default) | "always_connect" | "select_only"
+	LocationClickActionExplicit bool                           `json:"locationClickActionExplicit,omitempty"` // True once explicitly chosen by user; migrates legacy auto-saved "always_connect" from <=1.5.0.48
 	Seed                int64                          `json:"seed"`
 	SplitProcesses      []string                       `json:"splitProcesses"`
 	MixedPort           int                            `json:"mixedPort"`
@@ -150,6 +151,7 @@ func (s *CoreService) SetLocationClickAction(action string) ClientSettings {
 	}
 	s.mu.Lock()
 	s.settings.LocationClickAction = a
+	s.settings.LocationClickActionExplicit = true
 	s.saveToDiskLocked()
 	cp := s.settings
 	s.mu.Unlock()
@@ -1986,6 +1988,11 @@ func (s *CoreService) UpdateSettings(next ClientSettings) ClientSettings {
 		} else {
 			next.LocationClickAction = "switch_when_connected"
 		}
+		next.LocationClickActionExplicit = s.settings.LocationClickActionExplicit
+	} else if next.LocationClickAction != s.settings.LocationClickAction {
+		next.LocationClickActionExplicit = true
+	} else if s.settings.LocationClickActionExplicit {
+		next.LocationClickActionExplicit = true
 	}
 	s.settings = next
 	s.saveToDiskLocked()

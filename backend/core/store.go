@@ -234,8 +234,14 @@ func (s *CoreService) loadFromDisk() error {
 	if merged.ClientIdentityMode == "" {
 		merged.ClientIdentityMode = "valtis"
 	}
+	migratedSettings := false
 	if merged.LocationClickAction == "" {
 		merged.LocationClickAction = "switch_when_connected"
+	} else if merged.LocationClickAction == "always_connect" && !merged.LocationClickActionExplicit {
+		// One-time upgrade migration from pre-v1.5.0.49 builds where "always_connect" was auto-persisted as default.
+		// Any subsequent explicit choice in Settings -> Customization sets LocationClickActionExplicit=true and persists.
+		merged.LocationClickAction = "switch_when_connected"
+		migratedSettings = true
 	}
 	s.settings = merged
 
@@ -326,7 +332,7 @@ func (s *CoreService) loadFromDisk() error {
 	}
 	// Run legacy migrations OR immediate encryption migration for legacy plaintext storage files!
 	migrated := s.migrateLegacyProfilesLocked()
-	if migrated || !wasProtected {
+	if migrated || migratedSettings || !wasProtected {
 		_ = s.saveToDiskLockedErr()
 	}
 	return nil

@@ -325,7 +325,7 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
       }
     }
     const wasAlreadyConnected = isConnected
-    const isSameRunning = wasAlreadyConnected && activeProfileId === id
+    const isSameRunning = wasAlreadyConnected && (connectedProfileId || activeProfileId) === id
     if (isSameRunning) {
       return
     }

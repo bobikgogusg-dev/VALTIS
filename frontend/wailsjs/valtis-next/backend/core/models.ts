@@ -716,6 +716,11 @@ export class ClientSettings {
      * "switch_when_connected" (default) | "always_connect" | "select_only"
      */
     "locationClickAction"?: string;
+
+    /**
+     * True once explicitly chosen by user; migrates legacy auto-saved "always_connect" from <=1.5.0.48
+     */
+    "locationClickActionExplicit"?: boolean;
     "seed": number;
     "splitProcesses": string[];
     "mixedPort": number;
@@ -768,18 +773,18 @@ export class ClientSettings {
      * Creates a new ClientSettings instance from a string or object.
      */
     static createFrom($$source: any = {}): ClientSettings {
-        const $$createField20_0 = $$createType2;
-        const $$createField25_0 = $$createType6;
-        const $$createField26_0 = $$createType8;
+        const $$createField21_0 = $$createType2;
+        const $$createField26_0 = $$createType6;
+        const $$createField27_0 = $$createType8;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("splitProcesses" in $$parsedSource) {
-            $$parsedSource["splitProcesses"] = $$createField20_0($$parsedSource["splitProcesses"]);
+            $$parsedSource["splitProcesses"] = $$createField21_0($$parsedSource["splitProcesses"]);
         }
         if ("serviceToggles" in $$parsedSource) {
-            $$parsedSource["serviceToggles"] = $$createField25_0($$parsedSource["serviceToggles"]);
+            $$parsedSource["serviceToggles"] = $$createField26_0($$parsedSource["serviceToggles"]);
         }
         if ("appearance" in $$parsedSource) {
-            $$parsedSource["appearance"] = $$createField26_0($$parsedSource["appearance"]);
+            $$parsedSource["appearance"] = $$createField27_0($$parsedSource["appearance"]);
         }
         return new ClientSettings($$parsedSource as Partial<ClientSettings>);
     }
