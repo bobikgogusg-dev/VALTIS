@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -128,6 +129,12 @@ func InspectRuleSets(cacheDir string) []SRSEntry {
 // SyncRuleSets downloads and atomically verifies all catalog sing-box .srs files in parallel.
 // Optional urlOverrides allows tests or providers to supply custom mirror URLs per tag.
 func SyncRuleSets(ctx context.Context, cacheDir string, urlOverrides map[string]string) ([]SRSEntry, error) {
+	return SyncRuleSetsWithProxy(ctx, cacheDir, urlOverrides, "")
+}
+
+// SyncRuleSetsWithProxy downloads and atomically verifies all catalog sing-box .srs files,
+// routing through the active local VPN proxy when proxyURL is provided (critical in regions blocking GitHub).
+func SyncRuleSetsWithProxy(ctx context.Context, cacheDir string, urlOverrides map[string]string, proxyURL string) ([]SRSEntry, error) {
 	if strings.TrimSpace(cacheDir) == "" {
 		return nil, errors.New("srs: empty cache directory")
 	}
@@ -135,7 +142,13 @@ func SyncRuleSets(ctx context.Context, cacheDir string, urlOverrides map[string]
 		return nil, fmt.Errorf("srs: mkdir %s: %w", cacheDir, err)
 	}
 	cat := SRSCatalog()
-	client := &http.Client{Timeout: 20 * time.Second}
+	tr := &http.Transport{}
+	if p := strings.TrimSpace(proxyURL); p != "" {
+		if pu, err := url.Parse(p); err == nil && pu != nil && pu.Host != "" {
+			tr.Proxy = http.ProxyURL(pu)
+		}
+	}
+	client := &http.Client{Timeout: 25 * time.Second, Transport: tr}
 
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -226,7 +239,7 @@ func SyncRuleSets(ctx context.Context, cacheDir string, urlOverrides map[string]
 // matching `route.rules` for enabled ServiceRoutingToggles, preferring verified local `.srs` files
 // and falling back cleanly to curated domain lists when `.srs` files have not yet been downloaded.
 func BuildSingBoxSRSSection(cacheDir string, toggles ServiceRoutingToggles, activeProfile ProfileID) ([]map[string]any, []map[string]any) {
-	if activeProfile == ProfileDirect {
+	if activeProfile == ProfileDirect || activeProfile == ProfileGlobal || activeProfile == ProfileCustom {
 		return nil, nil
 	}
 

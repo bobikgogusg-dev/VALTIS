@@ -121,10 +121,11 @@ func (pm *PlatformManager) onCoreStateChange(st state.ConnectionState, cfg core.
 		}
 	case state.StateConnected:
 		pm.wasConnected = true
-		if cfg.Profile.RawURI != "" {
-			pm.lastURI = cfg.Profile.RawURI
+		// Always remember Profile.ID first so PowerResume preserves SubID and all owner locks (hide-server-ip, TSPU, Routing, DNS).
+		if strings.TrimSpace(cfg.Profile.ID) != "" {
+			pm.lastURI = strings.TrimSpace(cfg.Profile.ID)
 		} else {
-			pm.lastURI = cfg.Profile.ID
+			pm.lastURI = cfg.Profile.RawURI
 		}
 	case state.StateIdle:
 		if !pm.killSwitch.IsSuspended() {

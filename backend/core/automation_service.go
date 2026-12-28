@@ -8,12 +8,13 @@ import (
 )
 
 func (s *CoreService) buildAutostartCmd(cfg automation.Config) string {
+	cfg.Normalize()
 	exe, _ := os.Executable()
 	if exe == "" {
 		return ""
 	}
 	args := ""
-	if cfg.AutoConnect != automation.AutoConnectOff {
+	if cfg.AutoConnect == automation.AutoConnectOnLaunch || cfg.AutoConnect == automation.AutoConnectOnOSStart {
 		args += " --auto-connect"
 	}
 	if cfg.StartMinimized {

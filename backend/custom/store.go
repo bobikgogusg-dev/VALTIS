@@ -2,6 +2,7 @@ package custom
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,15 +24,17 @@ type LocationOverride struct {
 
 // DeletedLocation caches a location removed from subscription or deleted by user for 7 days (Invariant #17).
 type DeletedLocation struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Protocol    string    `json:"protocol"`
-	Address     string    `json:"address"`
-	Port        int       `json:"port"`
-	RawURI      string    `json:"rawUri"`
-	RawXrayJSON string    `json:"rawXrayJson,omitempty"`
-	Country     string    `json:"country"`
-	DeletedAt   time.Time `json:"deletedAt"`
+	ID           string    `json:"id"`
+	SubID        string    `json:"subId,omitempty"`
+	HideServerIP bool      `json:"hideServerIp,omitempty"`
+	Name         string    `json:"name"`
+	Protocol     string    `json:"protocol"`
+	Address      string    `json:"address"`
+	Port         int       `json:"port"`
+	RawURI       string    `json:"rawUri"`
+	RawXrayJSON  string    `json:"rawXrayJson,omitempty"`
+	Country      string    `json:"country"`
+	DeletedAt    time.Time `json:"deletedAt"`
 }
 
 // OverridesBundle is the JSON export/import format (Windscribe-style portable renames/tags/groups/order).
@@ -43,13 +46,14 @@ type OverridesBundle struct {
 
 // Store manages user_overrides.json, user_order.json, and deleted_cache.json cleanly.
 type Store struct {
-	mu            sync.RWMutex
-	dir           string
-	overrides     map[string]LocationOverride
-	groups        []string
-	order         []string
-	deleted       map[string]DeletedLocation
-	nowFn         func() time.Time
+	mu              sync.RWMutex
+	dir             string
+	overrides       map[string]LocationOverride
+	groups          []string
+	order           []string
+	deleted         map[string]DeletedLocation
+	deletedReadOnly bool
+	nowFn           func() time.Time
 }
 
 // NewStore initializes the location customization store inside baseDir.
@@ -72,6 +76,39 @@ func (s *Store) overridesPath() string { return filepath.Join(s.dir, "user_overr
 func (s *Store) orderPath() string     { return filepath.Join(s.dir, "user_order.json") }
 func (s *Store) deletedPath() string   { return filepath.Join(s.dir, "deleted_cache.json") }
 
+func cloneOverridesMap(src map[string]LocationOverride) map[string]LocationOverride {
+	out := make(map[string]LocationOverride, len(src))
+	for k, v := range src {
+		v.Tags = append([]string(nil), v.Tags...)
+		out[k] = v
+	}
+	return out
+}
+
+func cloneDeletedMap(src map[string]DeletedLocation) map[string]DeletedLocation {
+	out := make(map[string]DeletedLocation, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
+}
+
+func normalizeOverride(ov LocationOverride) LocationOverride {
+	ov.CustomName = strings.TrimSpace(ov.CustomName)
+	ov.Group = strings.TrimSpace(ov.Group)
+	cleanTags := make([]string, 0, len(ov.Tags))
+	seen := map[string]bool{}
+	for _, t := range ov.Tags {
+		t = strings.TrimSpace(t)
+		if t != "" && !seen[strings.ToLower(t)] {
+			seen[strings.ToLower(t)] = true
+			cleanTags = append(cleanTags, t)
+		}
+	}
+	ov.Tags = cleanTags
+	return ov
+}
+
 // GetOverride returns the saved override for locationID if present.
 func (s *Store) GetOverride(id string) (LocationOverride, bool) {
 	s.mu.RLock()
@@ -88,30 +125,21 @@ func (s *Store) GetOverride(id string) (LocationOverride, bool) {
 func (s *Store) AllOverrides() map[string]LocationOverride {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	out := make(map[string]LocationOverride, len(s.overrides))
-	for k, v := range s.overrides {
-		v.Tags = append([]string(nil), v.Tags...)
-		out[k] = v
-	}
-	return out
+	return cloneOverridesMap(s.overrides)
 }
 
-// SetOverride updates local rename, tags, and group folder for a location and saves user_overrides.json.
+// SetOverride updates local rename, tags, and group folder for a location and saves user_overrides.json atomically.
 func (s *Store) SetOverride(id string, ov LocationOverride) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ov.CustomName = strings.TrimSpace(ov.CustomName)
-	ov.Group = strings.TrimSpace(ov.Group)
-	cleanTags := make([]string, 0, len(ov.Tags))
-	seen := map[string]bool{}
-	for _, t := range ov.Tags {
-		t = strings.TrimSpace(t)
-		if t != "" && !seen[strings.ToLower(t)] {
-			seen[strings.ToLower(t)] = true
-			cleanTags = append(cleanTags, t)
-		}
-	}
-	ov.Tags = cleanTags
+	prevOverrides := cloneOverridesMap(s.overrides)
+	prevGroups := append([]string(nil), s.groups...)
+
+	ov = normalizeOverride(ov)
 	if ov.CustomName == "" && len(ov.Tags) == 0 && ov.Group == "" {
 		delete(s.overrides, id)
 	} else {
@@ -120,7 +148,12 @@ func (s *Store) SetOverride(id string, ov LocationOverride) error {
 			s.groups = append(s.groups, ov.Group)
 		}
 	}
-	return s.saveOverridesLocked()
+	if err := s.saveOverridesLocked(); err != nil {
+		s.overrides = prevOverrides
+		s.groups = prevGroups
+		return err
+	}
+	return nil
 }
 
 // ClearOverrides removes overrides for multiple profile IDs in a single atomic disk write.
@@ -130,6 +163,7 @@ func (s *Store) ClearOverrides(ids []string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	prevOverrides := cloneOverridesMap(s.overrides)
 	changed := false
 	for _, id := range ids {
 		if _, ok := s.overrides[id]; ok {
@@ -140,7 +174,11 @@ func (s *Store) ClearOverrides(ids []string) error {
 	if !changed {
 		return nil
 	}
-	return s.saveOverridesLocked()
+	if err := s.saveOverridesLocked(); err != nil {
+		s.overrides = prevOverrides
+		return err
+	}
+	return nil
 }
 
 // Groups returns user-created group folder names.
@@ -158,10 +196,15 @@ func (s *Store) AddGroup(name string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	prevGroups := append([]string(nil), s.groups...)
 	if !slices.Contains(s.groups, n) {
 		s.groups = append(s.groups, n)
 	}
-	return s.saveOverridesLocked()
+	if err := s.saveOverridesLocked(); err != nil {
+		s.groups = prevGroups
+		return err
+	}
+	return nil
 }
 
 // Order returns the saved drag-and-drop location ID order.
@@ -175,8 +218,13 @@ func (s *Store) Order() []string {
 func (s *Store) SetOrder(ids []string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	prevOrder := append([]string(nil), s.order...)
 	s.order = append([]string(nil), ids...)
-	return s.saveOrderLocked()
+	if err := s.saveOrderLocked(); err != nil {
+		s.order = prevOrder
+		return err
+	}
+	return nil
 }
 
 // ArchiveDeleted records removed locations into deleted_cache.json for 7 days (Invariant #17).
@@ -186,6 +234,10 @@ func (s *Store) ArchiveDeleted(items []DeletedLocation) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.deletedReadOnly {
+		return fmt.Errorf("custom: deleted_cache.json is read-only after decryption error (refusing to overwrite)")
+	}
+	prevDeleted := cloneDeletedMap(s.deleted)
 	now := s.nowFn()
 	s.pruneExpiredDeletedLocked(now)
 	for _, item := range items {
@@ -197,14 +249,20 @@ func (s *Store) ArchiveDeleted(items []DeletedLocation) error {
 		}
 		s.deleted[item.ID] = item
 	}
-	return s.saveDeletedLocked()
+	if err := s.saveDeletedLocked(); err != nil {
+		s.deleted = prevDeleted
+		return err
+	}
+	return nil
 }
 
-// ListDeleted returns all restorable locations deleted within the past 7 days.
+// ListDeleted returns all restorable locations deleted within the past 7 days and purges expired entries from disk.
 func (s *Store) ListDeleted() []DeletedLocation {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.pruneExpiredDeletedLocked(s.nowFn())
+	if s.pruneExpiredDeletedLocked(s.nowFn()) && !s.deletedReadOnly {
+		_ = s.saveDeletedLocked()
+	}
 	out := make([]DeletedLocation, 0, len(s.deleted))
 	for _, d := range s.deleted {
 		out = append(out, d)
@@ -221,10 +279,31 @@ func (s *Store) ListDeleted() []DeletedLocation {
 	return out
 }
 
+// ClearDeleted wipes archived deleted locations cleanly.
+func (s *Store) ClearDeleted() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.deletedReadOnly {
+		return fmt.Errorf("custom: deleted_cache.json is read-only after decryption error")
+	}
+	prev := cloneDeletedMap(s.deleted)
+	s.deleted = make(map[string]DeletedLocation)
+	if err := s.saveDeletedLocked(); err != nil {
+		s.deleted = prev
+		return err
+	}
+	return nil
+}
+
 // Restore pops the requested IDs from deleted_cache.json and returns them for re-insertion.
+// Rolls back in-memory removal if disk persistence fails.
 func (s *Store) Restore(ids []string) ([]DeletedLocation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.deletedReadOnly {
+		return nil, fmt.Errorf("custom: deleted_cache.json is read-only after decryption error")
+	}
+	prevDeleted := cloneDeletedMap(s.deleted)
 	s.pruneExpiredDeletedLocked(s.nowFn())
 	restored := make([]DeletedLocation, 0, len(ids))
 	for _, id := range ids {
@@ -234,25 +313,26 @@ func (s *Store) Restore(ids []string) ([]DeletedLocation, error) {
 		}
 	}
 	if err := s.saveDeletedLocked(); err != nil {
-		return restored, err
+		s.deleted = prevDeleted
+		return nil, err
 	}
 	return restored, nil
 }
 
-// ExportJSON serializes renames, tags, groups, and custom order into a portable JSON string.
+// ExportJSON serializes renames, tags, groups, and custom order into a portable JSON string safely under lock.
 func (s *Store) ExportJSON() (string, error) {
 	s.mu.RLock()
 	bundle := OverridesBundle{
-		Overrides: s.overrides,
-		Groups:    s.groups,
-		Order:     s.order,
+		Overrides: cloneOverridesMap(s.overrides),
+		Groups:    append([]string(nil), s.groups...),
+		Order:     append([]string(nil), s.order...),
 	}
 	s.mu.RUnlock()
 	b, err := json.MarshalIndent(bundle, "", "  ")
 	return string(b), err
 }
 
-// ImportJSON restores renames, tags, groups, and custom order from an exported JSON string.
+// ImportJSON restores renames, tags, groups, and custom order from an exported JSON string with normalization & rollback.
 func (s *Store) ImportJSON(raw string) error {
 	var bundle OverridesBundle
 	if err := json.Unmarshal([]byte(raw), &bundle); err != nil {
@@ -260,28 +340,95 @@ func (s *Store) ImportJSON(raw string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if bundle.Overrides != nil {
-		s.overrides = bundle.Overrides
+
+	prevOverrides := cloneOverridesMap(s.overrides)
+	prevGroups := append([]string(nil), s.groups...)
+	prevOrder := append([]string(nil), s.order...)
+
+	nextGroups := []string{}
+	seenGroup := map[string]bool{}
+	addGroup := func(g string) {
+		g = strings.TrimSpace(g)
+		if g == "" || seenGroup[g] {
+			return
+		}
+		seenGroup[g] = true
+		nextGroups = append(nextGroups, g)
 	}
-	if bundle.Groups != nil {
-		s.groups = bundle.Groups
+	for _, g := range bundle.Groups {
+		addGroup(g)
+	}
+	nextOverrides := make(map[string]LocationOverride, len(bundle.Overrides))
+	for rawID, ov := range bundle.Overrides {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			continue
+		}
+		clean := normalizeOverride(ov)
+		if clean.CustomName == "" && len(clean.Tags) == 0 && clean.Group == "" {
+			continue
+		}
+		if clean.Group != "" {
+			addGroup(clean.Group)
+		}
+		nextOverrides[id] = clean
+	}
+	nextOrder := make([]string, 0, len(bundle.Order))
+	seenOrd := map[string]bool{}
+	for _, rawID := range bundle.Order {
+		id := strings.TrimSpace(rawID)
+		if id == "" || seenOrd[id] {
+			continue
+		}
+		seenOrd[id] = true
+		nextOrder = append(nextOrder, id)
+	}
+
+	if bundle.Overrides != nil {
+		s.overrides = nextOverrides
+	}
+	if bundle.Groups != nil || bundle.Overrides != nil {
+		s.groups = nextGroups
 	}
 	if bundle.Order != nil {
-		s.order = bundle.Order
+		s.order = nextOrder
 	}
+
 	if err := s.saveOverridesLocked(); err != nil {
+		s.overrides = prevOverrides
+		s.groups = prevGroups
+		s.order = prevOrder
 		return err
 	}
-	return s.saveOrderLocked()
+	if err := s.saveOrderLocked(); err != nil {
+		s.overrides = prevOverrides
+		s.groups = prevGroups
+		s.order = prevOrder
+		_ = s.saveOverridesLocked()
+		return err
+	}
+	return nil
 }
 
-func (s *Store) pruneExpiredDeletedLocked(now time.Time) {
+func (s *Store) pruneExpiredDeletedLocked(now time.Time) bool {
 	cutoff := now.Add(-DeletedRetention)
+	pruned := false
 	for id, item := range s.deleted {
 		if item.DeletedAt.Before(cutoff) {
 			delete(s.deleted, id)
+			pruned = true
 		}
 	}
+	return pruned
+}
+
+func (s *Store) backupUnreadableDeletedLocked(raw []byte) {
+	s.deletedReadOnly = true
+	if s.dir == "" || len(raw) == 0 {
+		return
+	}
+	bakPath := fmt.Sprintf("%s.unreadable-%d.bak", s.deletedPath(), s.nowFn().UTC().Unix())
+	_ = writeAtomicCustom(bakPath, raw)
 }
 
 func (s *Store) loadAllLocked() {
@@ -305,14 +452,29 @@ func (s *Store) loadAllLocked() {
 			s.order = ord
 		}
 	}
-	if raw, err := os.ReadFile(s.deletedPath()); err == nil {
-		if plain, derr := secretstore.Unprotect(raw); derr == nil {
-			var del map[string]DeletedLocation
-			if json.Unmarshal(plain, &del) == nil {
-				s.deleted = del
-				s.pruneExpiredDeletedLocked(s.nowFn())
-			}
+	if raw, err := os.ReadFile(s.deletedPath()); err == nil && len(raw) > 0 {
+		plain, derr := secretstore.Unprotect(raw)
+		if derr != nil {
+			s.backupUnreadableDeletedLocked(raw)
+			return
 		}
+		var del map[string]DeletedLocation
+		if jerr := json.Unmarshal(plain, &del); jerr != nil {
+			s.backupUnreadableDeletedLocked(raw)
+			return
+		}
+		if del == nil {
+			del = make(map[string]DeletedLocation)
+		}
+		s.deleted = del
+		pruned := s.pruneExpiredDeletedLocked(s.nowFn())
+		// Immediately migrate legacy plaintext deleted_cache.json to encrypted DPAPI/AES-GCM on startup,
+		// and persist expired secret pruning immediately so old secrets never linger on disk.
+		if !secretstore.IsProtected(raw) || pruned {
+			_ = s.saveDeletedLocked()
+		}
+	} else if err != nil && !os.IsNotExist(err) {
+		s.deletedReadOnly = true
 	}
 }
 
@@ -341,11 +503,20 @@ func writeAtomicCustom(path string, data []byte) error {
 		return err
 	}
 	_ = os.Chmod(tmp, 0o600)
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
+	var renameErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		if renameErr = os.Rename(tmp, path); renameErr == nil {
+			return nil
+		}
+		time.Sleep(time.Duration(attempt+1) * 10 * time.Millisecond)
 	}
-	return nil
+	for attempt := 0; attempt < 3; attempt++ {
+		if err := os.Remove(tmp); err == nil || os.IsNotExist(err) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return renameErr
 }
 
 func (s *Store) saveOverridesLocked() error {

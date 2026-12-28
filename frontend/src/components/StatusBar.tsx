@@ -46,7 +46,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   return (
     <footer
       role="contentinfo"
-      className="shrink-0 h-6 px-2.5 sm:px-3 border-t border-white/[0.08] bg-[#0B0E13] grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 text-[11px] font-mono text-[#64748B] select-none"
+      className="relative z-10 shrink-0 h-6 px-2.5 sm:px-3 border-t border-white/[0.08] vt-shell grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 text-[11px] font-mono text-[#B8C6D8] select-none"
     >
       {/* Left: Brand + Version + Active Mode + Port */}
       <div className="min-w-0 truncate">

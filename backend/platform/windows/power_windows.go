@@ -3,20 +3,23 @@
 package winplatform
 
 import (
+	"runtime"
 	"sync"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
 const (
-	wmPowerBroadcast       = 0x0218
-	wmDestroy              = 0x0002
-	wmQuit                 = 0x0012
-	pbtApmSuspend          = 0x0004
-	pbtApmResumeSuspend    = 0x0007
-	pbtApmResumeAutomatic  = 0x0012
-	hwndMessage            = ^uintptr(2) // HWND_MESSAGE = (HWND)-3
+	wmPowerBroadcast      = 0x0218
+	wmClose               = 0x0010
+	wmDestroy             = 0x0002
+	wmQuit                = 0x0012
+	pbtApmSuspend         = 0x0004
+	pbtApmResumeSuspend   = 0x0007
+	pbtApmResumeAutomatic = 0x0012
+	hwndMessage           = ^uintptr(2) // HWND_MESSAGE = (HWND)-3
 )
 
 var (
@@ -28,6 +31,7 @@ var (
 	procGetMessageW      = user32.NewProc("GetMessageW")
 	procDispatchMessageW = user32.NewProc("DispatchMessageW")
 	procPostMessageW     = user32.NewProc("PostMessageW")
+	procPostQuitMessage  = user32.NewProc("PostQuitMessage")
 	procDestroyWindow    = user32.NewProc("DestroyWindow")
 	procGetModuleHandleW = kernel32.NewProc("GetModuleHandleW")
 )
@@ -65,12 +69,13 @@ const (
 	PowerResume  PowerEvent = "RESUME"
 )
 
-// PowerWatcher listens for WM_POWERBROADCAST via a native message-only window (zero polling/sleep).
+// PowerWatcher listens for WM_POWERBROADCAST via a native message-only window bound to one OS thread.
 type PowerWatcher struct {
-	mu       sync.Mutex
-	hwnd     uintptr
-	running  bool
-	onEvent  func(PowerEvent)
+	mu      sync.Mutex
+	hwnd    uintptr
+	running bool
+	done    chan struct{}
+	onEvent func(PowerEvent)
 }
 
 var (
@@ -100,7 +105,8 @@ func (p *PowerWatcher) DispatchPowerEvent(wParam uintptr) {
 }
 
 func powerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
-	if msg == wmPowerBroadcast {
+	switch msg {
+	case wmPowerBroadcast:
 		activeWatcherMu.RLock()
 		w := activeWatcher
 		activeWatcherMu.RUnlock()
@@ -108,12 +114,19 @@ func powerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			w.DispatchPowerEvent(wParam)
 		}
 		return 1
+	case wmClose:
+		// Destroy the window strictly on its owning Win32 OS thread.
+		_, _, _ = procDestroyWindow.Call(hwnd)
+		return 0
+	case wmDestroy:
+		_, _, _ = procPostQuitMessage.Call(0)
+		return 0
 	}
 	ret, _, _ := procDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
 	return ret
 }
 
-// Start launches the event-driven Win32 message loop on a dedicated goroutine.
+// Start launches the event-driven Win32 message loop pinned to a dedicated OS thread via runtime.LockOSThread.
 func (p *PowerWatcher) Start() error {
 	p.mu.Lock()
 	if p.running {
@@ -121,6 +134,8 @@ func (p *PowerWatcher) Start() error {
 		return nil
 	}
 	p.running = true
+	done := make(chan struct{})
+	p.done = done
 	p.mu.Unlock()
 
 	activeWatcherMu.Lock()
@@ -129,6 +144,11 @@ func (p *PowerWatcher) Start() error {
 
 	ready := make(chan error, 1)
 	go func() {
+		// Win32 HWND message queues are strictly thread-affine.
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		defer close(done)
+
 		className, _ := windows.UTF16PtrFromString("ValtisNextPowerWatcher")
 		hInst, _, _ := procGetModuleHandleW.Call(0)
 		wc := wndClassExW{
@@ -148,7 +168,12 @@ func (p *PowerWatcher) Start() error {
 			hInst,
 			0,
 		)
+		runtime.KeepAlive(className)
+		runtime.KeepAlive(&wc)
 		if hwnd == 0 {
+			p.mu.Lock()
+			p.running = false
+			p.mu.Unlock()
 			ready <- err
 			return
 		}
@@ -159,26 +184,38 @@ func (p *PowerWatcher) Start() error {
 
 		var m winMsg
 		for {
-			r, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&m)), hwnd, 0, 0)
+			r, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
 			if int32(r) <= 0 || m.message == wmQuit {
 				break
 			}
 			_, _, _ = procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
 		}
+		p.mu.Lock()
+		if p.hwnd == hwnd {
+			p.hwnd = 0
+		}
+		p.running = false
+		p.mu.Unlock()
 	}()
 	return <-ready
 }
 
-// Stop terminates the Win32 message-only window cleanly.
+// Stop posts WM_CLOSE to the owning OS thread so DestroyWindow runs safely on the window's thread.
 func (p *PowerWatcher) Stop() {
 	p.mu.Lock()
 	hwnd := p.hwnd
+	done := p.done
 	p.hwnd = 0
 	p.running = false
 	p.mu.Unlock()
 
 	if hwnd != 0 {
-		_, _, _ = procPostMessageW.Call(hwnd, wmQuit, 0, 0)
-		_, _, _ = procDestroyWindow.Call(hwnd)
+		_, _, _ = procPostMessageW.Call(hwnd, wmClose, 0, 0)
+	}
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(1500 * time.Millisecond):
+		}
 	}
 }

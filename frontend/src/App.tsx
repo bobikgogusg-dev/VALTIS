@@ -1,6 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Events } from '@wailsio/runtime'
-import { ArrowLeft, HelpCircle, Search, Settings, ShieldCheck } from 'lucide-react'
+import { ArrowLeft, HelpCircle, Image as ImageIcon, Search, Settings, ShieldCheck } from 'lucide-react'
 import {
   GetTunnelStatus,
   RequestAppQuit,
@@ -15,6 +15,8 @@ import { ConfirmModal } from './components/ConfirmModal'
 import { stripFlagEmojis } from './components/ServerIcon'
 import { StatusBar } from './components/StatusBar'
 import { Toaster } from './components/Toaster'
+import { WallpaperStage } from './components/WallpaperStage'
+import { WALLPAPER_COUNT_2D, WALLPAPER_COUNT_3D, WALLPAPER_PRESETS } from './data/wallpapers'
 import { TactileButton } from './components/ui/Controls'
 import { Tooltip } from './components/ui/Tooltip'
 import { I18nProvider, useI18n } from './i18n'
@@ -55,7 +57,7 @@ class LazyPageErrorBoundary extends Component<LazyErrorBoundaryProps, LazyErrorB
                 this.setState({ hasError: false })
                 this.props.onRetry()
               }}
-              className="vt-btn vt-btn-accent px-3 py-1.5 text-xs rounded-lg"
+              className="vt-btn vt-btn-primary px-3 py-1.5 text-xs rounded-lg"
             >
               Повторить
             </button>
@@ -146,19 +148,28 @@ function AppShell() {
   const isConnected = status?.state === 'CONNECTED'
   const isConnecting = status?.state === 'CONNECTING' || status?.state === 'RECONNECTING'
 
-  const isLTEName = (name: string) =>
-    /(?:^|[^a-zа-яё0-9])(lte|лте|4g|5g|моб|mobile)(?:[^a-zа-яё0-9]|$)|белые списки|белый список|whitelist|cellular/i.test(
-      name || '',
+  const isLTEProfile = (p: { name?: string; tags?: string[]; isLte?: boolean }) => {
+    if (p.isLte) return true
+    if (Array.isArray(p.tags) && p.tags.some((tg) => /^(lte|лте|mobile|cellular|белые\s*списки)$/i.test((tg || '').trim()))) {
+      return true
+    }
+    return /(?:^|[^a-zа-яё0-9])(lte\d*|лте\d*|4g\+?|\d*5g\+?|моб(?:ил[а-яё]*)?|mobile|mts|мтс|билайн|beeline|мегафон|megafon|теле2|tele2|yota|йота|t2)(?:[^a-zа-яё0-9]|$)|бел(?:ые|ых|ым|ый)\s+спис(?:ки|ков|кам|ок)|whitelist|cellular/i.test(
+      p.name || '',
     )
+  }
   const activeProfile = useMemo(() => {
     const exact = profiles.find((p) => p.id === activeProfileId)
     if (exact) return exact
-    return profiles.find((p) => !isLTEName(p.name)) || null
+    const firstSubId = profiles[0]?.subId || ''
+    const inSameSub = firstSubId
+      ? profiles.find((p) => p.subId === firstSubId && !isLTEProfile(p))
+      : undefined
+    return inSameSub || profiles.find((p) => !isLTEProfile(p)) || null
   }, [profiles, activeProfileId])
   const activeProbe = activeProfile ? probeResults[activeProfile.id] : undefined
 
   const handleToggleConnect = useCallback(async () => {
-    if (isConnected || isConnecting) {
+    if (isConnected || isConnecting || metrics?.killSwitchLocked) {
       await disconnect()
       return
     }
@@ -168,7 +179,7 @@ function AppShell() {
     } else {
       pushToast({ kind: 'warn', message: 'Нет выбранного сервера. Добавьте подписку или ключ.' })
     }
-  }, [isConnected, isConnecting, disconnect, connect, activeProfile])
+  }, [isConnected, isConnecting, metrics?.killSwitchLocked, disconnect, connect, activeProfile])
 
   const handleConnectSpecific = useCallback(
     async (profileId: string) => {
@@ -182,15 +193,18 @@ function AppShell() {
 
   useEffect(() => {
     const unsub = initProbeEvents()
+    // Always load notification & settings preferences immediately even when started minimized in tray,
+    // so tray auto-connect honors user's sound/notification settings right away.
+    void syncSettings()
+    void syncNotifications()
+    void syncAppearance()
+
     let mountedSynced = false
     const runInitialSync = () => {
       if (mountedSynced) return
       mountedSynced = true
       void syncConn()
       void syncServers()
-      void syncSettings()
-      void syncAppearance()
-      void syncNotifications()
     }
     let onMountVis: (() => void) | null = null
     if (!document.hidden) {
@@ -384,7 +398,19 @@ function AppShell() {
     return brand.name && brand.name !== 'VALTIS_NEXT' ? brand.name : 'VALTIS'
   }, [brand.name, settings?.clientIdentityMode, settings?.customClientName])
 
+  useEffect(() => {
+    document.title = `${displayBrandName} 1.5.0`
+  }, [displayBrandName])
+
   const animationsOff = settings?.animationsEnabled === false
+
+  // Codex #4: Mirror vt-no-anim onto <html> so RouteMapStage MutationObserver respects disabled animations
+  useEffect(() => {
+    document.documentElement.classList.toggle('vt-no-anim', animationsOff)
+    return () => {
+      document.documentElement.classList.remove('vt-no-anim')
+    }
+  }, [animationsOff])
 
   const tunnelModeUpper = (tunnelStatus?.activeMode || status?.mode || 'mixed')
     .replace('system_proxy', 'SYSPROXY')
@@ -398,20 +424,34 @@ function AppShell() {
           ? `:${tunnelStatus.activePorts.socks5}`
           : ''
 
-  const activeName = activeProfile ? stripFlagEmojis(activeProfile.name) : ''
+  const connectedProfileId = useConnectionStore((s) => s.connectedProfileId)
+  const isConnOrConnecting =
+    status?.state === 'CONNECTED' || status?.state === 'CONNECTING' || status?.state === 'RECONNECTING'
+  const effectiveStatusProfile =
+    isConnOrConnecting && connectedProfileId
+      ? profiles.find((p) => p.id === connectedProfileId) || activeProfile
+      : activeProfile
+  const effectiveStatusProbe = effectiveStatusProfile ? probeResults[effectiveStatusProfile.id] : activeProbe
+  const activeName = effectiveStatusProfile ? stripFlagEmojis(effectiveStatusProfile.name) : ''
   const activeLatency =
-    activeProbe && activeProbe.latencyMs >= 0
-      ? activeProbe.subMs && activeProbe.latencyMs === 0
+    effectiveStatusProbe && effectiveStatusProbe.latencyMs >= 0
+      ? effectiveStatusProbe.subMs && effectiveStatusProbe.latencyMs === 0
         ? '<1ms'
-        : `${activeProbe.latencyMs}ms`
+        : `${effectiveStatusProbe.latencyMs}ms`
       : metrics?.latencyMs && metrics.latencyMs > 0
         ? `${metrics.latencyMs}ms`
         : ''
 
   return (
-    <div className={`dark h-screen w-screen overflow-hidden flex flex-col bg-[#090B0E] text-[#F1F5F9] select-none ${animationsOff ? 'vt-no-anim' : ''}`}>
+    <div className={`dark vt-app-shell h-screen w-screen overflow-hidden flex flex-col text-[#F1F5F9] select-none ${animationsOff ? 'vt-no-anim' : ''}`}>
+      {/* Single App-Level Scenic Wallpaper & Scrim Layer (L1-L3) */}
+      <WallpaperStage />
+
       {/* Precision Hardware Top Header */}
-      <header className="shrink-0 h-[50px] px-4 border-b border-white/[0.08] flex items-center justify-between bg-[#0D1016] shadow-[inset_0_-1px_0_rgba(0,0,0,0.6)]">
+      <header
+        data-blur="true"
+        className="relative z-10 shrink-0 h-[50px] px-4 border-b border-white/[0.08] flex items-center justify-between vt-shell vt-glass shadow-[inset_0_-1px_0_rgba(0,0,0,0.45)]"
+      >
         <div className="flex items-center gap-2.5 min-w-0">
           {page === 'advanced' && (
             <Tooltip content={t('nav.main')} shortcut="Esc" side="bottom">
@@ -436,7 +476,7 @@ function AppShell() {
             <span className="text-[13px] font-semibold tracking-[0.12em] text-[#F8FAFC] truncate">
               {displayBrandName}
             </span>
-            <span className="px-1.5 py-0.5 rounded bg-[#141922] border border-white/[0.08] text-[10px] font-mono text-[#64748B]">
+            <span className="px-1.5 py-0.5 rounded bg-[#141922] border border-white/[0.08] text-[10px] font-mono text-[#B8C6D8]">
               1.5.0
             </span>
             {providerState?.enabled && brand.show_powered_by && (
@@ -448,6 +488,21 @@ function AppShell() {
         </div>
 
         <div className="flex items-center gap-2">
+          <Tooltip
+            content={`Выбрать фон (${WALLPAPER_PRESETS.length}: ${WALLPAPER_COUNT_3D} в 3D и ${WALLPAPER_COUNT_2D} в 2D) и авто-подстройку темы`}
+            side="bottom"
+          >
+            <button
+              type="button"
+              aria-label="Выбрать фон и тему VALTIS"
+              onClick={() => openAdvancedTab('custom')}
+              className="vt-btn vt-btn-secondary px-2 py-1 text-[11px] font-medium rounded-lg text-[#CBD5E1] hover:text-[#F8FAFC]"
+            >
+              <ImageIcon className="w-3.5 h-3.5 text-[var(--valtis-primary)] shrink-0" strokeWidth={1.7} />
+              <span className="hidden lg:inline">Фоны</span>
+            </button>
+          </Tooltip>
+
           <Tooltip content="Пошаговый гид для новичков и ответы на частые вопросы (FAQ)" side="bottom">
             <button
               type="button"
@@ -506,29 +561,31 @@ function AppShell() {
       </header>
 
       {/* Main Content Area */}
-      {page === 'main' ? (
-        <MainPage onOpenAdvanced={openAdvancedTab} />
-      ) : (
-        <LazyPageErrorBoundary
-          onBack={() => setPage('main')}
-          onRetry={() => setAdvRetryKey((k) => k + 1)}
-        >
-          <Suspense
-            fallback={
-              <div className="flex-1 flex items-center justify-center bg-[#090B0E] text-xs font-mono text-[#64748B]">
-                Загрузка настроек...
-              </div>
-            }
+      <div className="relative z-10 flex-1 min-h-0 flex flex-col overflow-hidden">
+        {page === 'main' ? (
+          <MainPage onOpenAdvanced={openAdvancedTab} />
+        ) : (
+          <LazyPageErrorBoundary
+            onBack={() => setPage('main')}
+            onRetry={() => setAdvRetryKey((k) => k + 1)}
           >
-            <LazyAdvancedPage
-              key={advRetryKey}
-              initialTab={advancedInitialTab}
-              initialSubId={advancedInitialSubId}
-              onBack={() => setPage('main')}
-            />
-          </Suspense>
-        </LazyPageErrorBoundary>
-      )}
+            <Suspense
+              fallback={
+                <div className="flex-1 flex items-center justify-center vt-shell text-xs font-mono text-[#B8C6D8]">
+                  Загрузка настроек...
+                </div>
+              }
+            >
+              <LazyAdvancedPage
+                key={advRetryKey}
+                initialTab={advancedInitialTab}
+                initialSubId={advancedInitialSubId}
+                onBack={() => setPage('main')}
+              />
+            </Suspense>
+          </LazyPageErrorBoundary>
+        )}
+      </div>
 
       {/* V4.9 24px Persistent Status Bar */}
       {appearance.showStatusBar !== false && (
@@ -616,9 +673,13 @@ function AppShell() {
   )
 }
 
+const syncBackendLang = (lang: string) => {
+  void SetLanguage(lang).catch(() => {})
+}
+
 function App() {
   return (
-    <I18nProvider onBackendLangChange={(lang) => void SetLanguage(lang)}>
+    <I18nProvider onBackendLangChange={syncBackendLang}>
       <BrandingProvider>
         <AppShell />
       </BrandingProvider>

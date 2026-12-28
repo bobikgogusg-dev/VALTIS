@@ -49,9 +49,10 @@ type Metrics struct {
 	TotalUp       int64                 `json:"totalUp"`
 	DirectDown    int64                 `json:"directDown,omitempty"`
 	DirectUp      int64                 `json:"directUp,omitempty"`
-	ActiveConns   int                   `json:"activeConns"`
-	UptimeSec     int64                 `json:"uptimeSec"`
-	LastError     string                `json:"lastError"`
+	ActiveConns      int                   `json:"activeConns"`
+	UptimeSec        int64                 `json:"uptimeSec"`
+	KillSwitchLocked bool                  `json:"killSwitchLocked,omitempty"`
+	LastError        string                `json:"lastError"`
 }
 
 // ClientSettings holds user-configurable desktop settings stored strictly in Go backend.
@@ -73,7 +74,8 @@ type ClientSettings struct {
 	CloseToTray         *bool                          `json:"closeToTray,omitempty"`
 	ProxyGuard          *bool                          `json:"proxyGuard,omitempty"`
 	BlockWebRTCSTUN     *bool                          `json:"blockWebRtcStun,omitempty"`
-	PrivacyMode         string                         `json:"privacyMode,omitempty"` // "standard" | "maximum"
+	PrivacyMode         string                         `json:"privacyMode,omitempty"`         // "standard" | "maximum"
+	LocationClickAction string                         `json:"locationClickAction,omitempty"` // "always_connect" (default) | "switch_when_connected" | "select_only"
 	Seed                int64                          `json:"seed"`
 	SplitProcesses      []string                       `json:"splitProcesses"`
 	MixedPort           int                            `json:"mixedPort"`
@@ -106,7 +108,8 @@ func DefaultClientSettings() ClientSettings {
 		CloseToTray:        &defaultTrue1,
 		ProxyGuard:         &defaultTrue2,
 		BlockWebRTCSTUN:    &defaultTrue3,
-		PrivacyMode:        "standard",
+		PrivacyMode:         "standard",
+		LocationClickAction: "always_connect",
 		Seed:               42,
 		SplitProcesses:     []string{}, // Never leak P2P/BitTorrent or apps outside VPN by default!
 		MixedPort:          2080,
@@ -128,6 +131,25 @@ func (s *CoreService) SetCloseToTray(enabled bool) ClientSettings {
 	s.mu.Lock()
 	v := enabled
 	s.settings.CloseToTray = &v
+	s.saveToDiskLocked()
+	cp := s.settings
+	s.mu.Unlock()
+	return cp
+}
+
+// SetLocationClickAction configures what happens on single click on a location in the list:
+//   - "always_connect" (default): 1 click connects (if VPN off) or switches server immediately (if VPN on)
+//   - "switch_when_connected": 1 click switches server when VPN is on; when off only highlights
+//   - "select_only": 1 click only highlights (double click or Connect button dials)
+func (s *CoreService) SetLocationClickAction(action string) ClientSettings {
+	a := strings.ToLower(strings.TrimSpace(action))
+	switch a {
+	case "always_connect", "switch_when_connected", "select_only":
+	default:
+		a = "always_connect"
+	}
+	s.mu.Lock()
+	s.settings.LocationClickAction = a
 	s.saveToDiskLocked()
 	cp := s.settings
 	s.mu.Unlock()
@@ -166,6 +188,8 @@ type KillSwitchStatusProvider interface {
 type CoreService struct {
 	mu                 sync.RWMutex
 	connectMu          sync.Mutex
+	dnsOpMu            sync.Mutex
+	subRefreshSeq      map[string]uint64
 	engine             *SingBoxEngine
 	storageReadOnlyErr string
 	subscriptions      []Subscription
@@ -198,6 +222,7 @@ type CoreService struct {
 	diagStats          *diagnostics.StatsTracker
 	speedRunner        *speedtest.Runner
 	speedCancel        context.CancelFunc
+	speedRunSeq        uint64
 	netSel             *netselect.Selector
 	whitelistDet       *adapt.WhitelistDetector
 	workingCache       *adapt.WorkingCache
@@ -214,6 +239,8 @@ type CoreService struct {
 	quickCancel        context.CancelFunc
 	quickBatchSeq      uint64
 	fullCancels        map[string]context.CancelFunc
+	fullTokens         map[string]string
+	fullProbeSeq       map[string]uint64
 	probeProg          ProbeProgress
 	probeEvents        []probe.HealthTransitionEvent
 	notifyCfg          NotificationSettings
@@ -230,6 +257,8 @@ type CoreService struct {
 	loadedAutomation     *automation.Config
 	loadedDNS            *dnsconfig.Config
 	loadedAutoSwitch     *autoswitch.Config
+	loadedManualSelected *bool
+	loadedCrashOptIn     *bool
 	loadedNetPolicy      string
 	loadedRoutingProfile string
 	aegisCfg             aegis.Config
@@ -419,11 +448,18 @@ func (s *CoreService) DeleteSubscription(subID string) ([]Profile, error) {
 
 	kept := make([]Profile, 0, len(s.profiles))
 	var archived []custom.DeletedLocation
+	var removedIDs []string
+	wasRunning := false
 	for _, p := range s.profiles {
 		if p.SubID == subID {
+			if p.ID == s.runningProfileID {
+				wasRunning = true
+			}
+			removedIDs = append(removedIDs, p.ID)
 			archived = append(archived, custom.DeletedLocation{
-				ID: p.ID, Name: p.Name, Protocol: p.Protocol,
-				Address: p.Address, Port: p.Port, RawURI: p.RawURI, Country: p.Country,
+				ID: p.ID, SubID: subID, HideServerIP: removedSub.HideServerIP,
+				Name: p.Name, Protocol: p.Protocol,
+				Address: p.Address, Port: p.Port, RawURI: p.RawURI, RawXrayJSON: p.RawXrayJSON, Country: p.Country,
 			})
 			continue
 		}
@@ -448,6 +484,10 @@ func (s *CoreService) DeleteSubscription(subID string) ([]Profile, error) {
 	}
 	s.saveToDiskLocked()
 	s.mu.Unlock()
+	if wasRunning {
+		_ = s.Stop()
+	}
+	s.invalidateProbeCacheForProfiles(removedIDs)
 	for _, fp := range removedRuleFiles {
 		_ = os.Remove(fp)
 	}
@@ -546,11 +586,39 @@ func (s *CoreService) startProfileLocked(uriOrID string, silent bool) (Metrics, 
 				return s.GetMetrics(), errors.New("core: в подписке остались только LTE-локации; выберите LTE-локацию вручную")
 			}
 		}
-		chosen = &picked
+		// Resolve the UNREDACTED stored profile from s.profiles (ImportProfiles redacts hide-server-ip=1 profiles!).
+		s.mu.RLock()
+		for i := range s.profiles {
+			if s.profiles[i].ID == picked.ID {
+				cp := s.profiles[i]
+				chosen = &cp
+				break
+			}
+		}
+		s.mu.RUnlock()
+		if chosen == nil {
+			chosen = &picked
+		}
 	}
 
 	if !s.IsProtocolAllowedByProvider(chosen.Protocol) {
 		return s.GetMetrics(), fmt.Errorf("core: протокол %q запрещен политикой провайдера", chosen.Protocol)
+	}
+	s.mu.RLock()
+	maxAnon := s.isMaxAnonymityActiveLocked()
+	protoSubErr := s.checkSubAllowedProtocolLocked(chosen.SubID, chosen.Protocol)
+	s.mu.RUnlock()
+	if protoSubErr != nil {
+		s.NotifyUser("warning", "Запрещено владельцем ключа", protoSubErr.Error())
+		return s.GetMetrics(), protoSubErr
+	}
+	if maxAnon {
+		chk := EvaluateProfileForMaxAnonymity(*chosen)
+		if !chk.Allowed {
+			msg := chk.Reason + " Чтобы снять ограничение, перейдите: Настройки -> Безопасность -> Режим приватности: Стандартный."
+			s.NotifyUser("warning", "Заблокировано режимом Макс. анонимности", msg)
+			return s.GetMetrics(), errors.New(msg)
+		}
 	}
 
 	s.mu.Lock()
@@ -577,11 +645,12 @@ func (s *CoreService) startProfileLocked(uriOrID string, silent bool) (Metrics, 
 		defer func() {
 			s.engine.EndReload()
 			if !startedOK {
-				// HIGH #1 fix: when Kill Switch is enabled, KEEP WFP blocking armed fail-closed on failed server switch
-				// (user can retry another server or click Disconnect to disarm); when KS is off, cleanly tear down to Idle.
+				// HIGH #1 + 01g9 fix: when Kill Switch is enabled, KEEP WFP blocking armed fail-closed
+				// AND explicitly surface KillSwitchLocked=true so UI always displays emergency Disconnect!
 				if !effectiveKillSwitch {
 					_ = s.engine.Stop()
 				} else {
+					s.engine.MarkKillSwitchLocked()
 					s.engine.AppendLog("WARN", "[KILLSWITCH] Fail-closed: WFP block stays armed after failed server switch until reconnect or explicit Disconnect")
 				}
 			}
@@ -590,7 +659,11 @@ func (s *CoreService) startProfileLocked(uriOrID string, silent bool) (Metrics, 
 			_ = tEng.Stop()
 		}
 		_ = s.sampleAndAccumulateTraffic(true)
-		_ = s.engine.Stop()
+		if stopErr := s.engine.Stop(); stopErr != nil {
+			s.engine.AppendLog("ERR", "Не удалось остановить предыдущую сессию перед переключением: "+stopErr.Error())
+			s.NotifyUser("error", "Ошибка переключения", stopErr.Error())
+			return s.GetMetrics(), stopErr
+		}
 		s.resetSessionTrafficBaseline()
 	}
 
@@ -647,7 +720,7 @@ func (s *CoreService) startProfileLocked(uriOrID string, silent bool) (Metrics, 
 		s.NotifyUser("error", "Политика DNS подписки", dnsErr.Error())
 		return s.GetMetrics(), dnsErr
 	}
-	effRoutingEng, effRoutingProf, chainOb, chainName, chainErr := s.resolveProfileRoutingAndChain(*chosen)
+	effRoutingEng, effRoutingProf, chainOb, chainTuning, chainName, subRoutingLocked, chainErr := s.resolveProfileRoutingAndChain(*chosen)
 	if chainErr != nil {
 		if useTunnelEngine {
 			_ = tEng.Stop()
@@ -657,34 +730,59 @@ func (s *CoreService) startProfileLocked(uriOrID string, silent bool) (Metrics, 
 		return s.GetMetrics(), chainErr
 	}
 	togglesCopy := s.effectiveServiceToggles()
+	effSplitMode := splitCopy.Mode
+	effSplitProcs := splitCopy.Processes
+	effTogglesPtr := &togglesCopy
+	effCustomRuleSets := s.GetCustomRuleSets()
+	if subRoutingLocked {
+		// Enforce OwnerPolicy.LockRouting end-to-end: isolate locked subscription from user Split Tunneling,
+		// global 1-click toggles, and user-imported global custom rule-sets!
+		effSplitMode = "off"
+		effSplitProcs = nil
+		effTogglesPtr = nil
+		subOnly := make([]routing.CustomRuleSet, 0, len(effCustomRuleSets))
+		for _, cs := range effCustomRuleSets {
+			if cs.SubID != "" && cs.SubID == chosen.SubID {
+				subOnly = append(subOnly, cs)
+			}
+		}
+		effCustomRuleSets = subOnly
+	}
 	blockWebRTC := cfgSettings.BlockWebRTCSTUN == nil || *cfgSettings.BlockWebRTCSTUN
 	allowLAN := useTunnelEngine && preparedTunnel.AllowLAN
+	hideIP := s.isSubIPLocked(chosen.SubID)
 	rcfg := RuntimeConfig{
-		Profile:              *chosen,
-		Mode:                 effectiveMode,
-		MixedPort:            cfgSettings.MixedPort,
-		Inbounds:             preparedInbounds,
-		RuleSet:              rs,
-		RoutingEngine:        effRoutingEng,
-		KillSwitch:           effectiveKillSwitch,
-		ProtocolMode:         cfgSettings.ProtocolMode,
-		DNSMode:              string(dnsCopy.Mode),
-		CustomDNS:            dnsCopy.ResolvedEndpoint(),
-		DNSConfig:            &dnsCopy,
-		SplitMode:            splitCopy.Mode,
-		SplitProcs:           splitCopy.Processes,
-		PacketTuning:         &tuningCopy,
-		ChainEntryOutbound:   chainOb,
-		SRSCacheDir:          s.srsCacheDir(),
-		ServiceToggles:       &togglesCopy,
-		CustomRuleSets:       s.GetCustomRuleSets(),
-		ActiveRoutingProfile: effRoutingProf,
-		BlockWebRTCSTUN:      blockWebRTC,
-		BlockIPv6:            true,
-		AllowLAN:             allowLAN,
+		Profile:                *chosen,
+		Mode:                   effectiveMode,
+		MixedPort:              cfgSettings.MixedPort,
+		Inbounds:               preparedInbounds,
+		RuleSet:                rs,
+		RoutingEngine:          effRoutingEng,
+		KillSwitch:             effectiveKillSwitch,
+		ProtocolMode:           cfgSettings.ProtocolMode,
+		DNSMode:                string(dnsCopy.Mode),
+		CustomDNS:              dnsCopy.ResolvedEndpoint(),
+		DNSConfig:              &dnsCopy,
+		SplitMode:              effSplitMode,
+		SplitProcs:             effSplitProcs,
+		PacketTuning:           &tuningCopy,
+		ChainEntryOutbound:     chainOb,
+		ChainEntryPacketTuning: chainTuning,
+		SRSCacheDir:            s.srsCacheDir(),
+		ServiceToggles:         effTogglesPtr,
+		CustomRuleSets:         effCustomRuleSets,
+		ActiveRoutingProfile:   effRoutingProf,
+		BlockWebRTCSTUN:        blockWebRTC,
+		BlockIPv6:              true,
+		AllowLAN:               allowLAN,
+		HideServerIP:           hideIP,
 	}
 	if chainName != "" {
-		s.engine.AppendLog("INFO", fmt.Sprintf("[MULTI-HOP] Chaining %s -> via entry hop %s", chosen.Name, chainName))
+		safeChosenName := chosen.Name
+		if hideIP {
+			safeChosenName = scrubLockedProfileName(safeChosenName, chosen.Address)
+		}
+		s.engine.AppendLog("INFO", fmt.Sprintf("[MULTI-HOP] Chaining %s -> via entry hop %s", safeChosenName, chainName))
 	}
 	if err := s.engine.Start(rcfg); err != nil {
 		// Fail-safe ON/OFF transition guard: always roll back WinINET system proxy if core start/switch fails
@@ -693,16 +791,22 @@ func (s *CoreService) startProfileLocked(uriOrID string, silent bool) (Metrics, 
 			_ = tEng.Stop()
 			s.engine.AppendLog("INFO", "[SHIELD] Fail-safe rollback: Windows System Proxy restored after failed connect")
 		}
+		safeErr := scrubRuntimeError(err, rcfg)
 		// Never spray direct physical-NIC probes on connect failure (prevents ISP IP & VPS fleet leaks!)
-		s.NotifyUser("error", "Ошибка подключения", "Не удалось подключиться: "+err.Error())
-		return s.GetMetrics(), err
+		s.NotifyUser("error", "Ошибка подключения", "Не удалось подключиться: "+safeErr)
+		return s.GetMetrics(), scrubRuntimeErrObj(err, rcfg)
 	}
 	if useTunnelEngine {
 		if err := tEng.ApplyPostStart(preparedTunnel, effectiveKillSwitch); err != nil {
-			// Fail-closed: NEVER report CONNECTED when OS System Proxy failed to apply!
+			// Fail-closed: NEVER report CONNECTED when OS System Proxy failed to apply,
+			// and keep WFP Kill Switch armed if effectiveKillSwitch is true!
 			_ = tEng.Stop()
-			s.engine.EndReload()
-			_ = s.engine.Stop()
+			if !effectiveKillSwitch {
+				s.engine.EndReload()
+				_ = s.engine.Stop()
+			} else {
+				_ = s.engine.stopWithFailClosed()
+			}
 			s.engine.AppendLog("ERR", "[SHIELD] Fail-closed abort: failed to apply Windows System Proxy: "+err.Error())
 			s.NotifyUser("error", "Ошибка системного прокси", "Не удалось применить системный прокси Windows: "+err.Error())
 			return s.GetMetrics(), err
@@ -923,10 +1027,48 @@ func pickFirstNonLTEProfileID(list []Profile) string {
 	return ""
 }
 
+func (s *CoreService) getSubRefreshSeqLocked(subID string) uint64 {
+	if s.subRefreshSeq == nil {
+		return 0
+	}
+	return s.subRefreshSeq[subID]
+}
+
+// replaceSubscriptionProfilesIfFresh atomically verifies that expectedSubID still exists and has not been
+// updated concurrently (expectedSeq) before applying incoming profiles (closes same-second + deletion races).
+func (s *CoreService) replaceSubscriptionProfilesIfFresh(expectedSubID string, expectedSeq uint64, sub Subscription, incoming []Profile) (bool, Subscription, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	exists := false
+	var prevSnap Subscription
+	for _, cur := range s.subscriptions {
+		if cur.ID == expectedSubID {
+			exists = true
+			prevSnap = cur
+			break
+		}
+	}
+	if !exists || s.getSubRefreshSeqLocked(expectedSubID) != expectedSeq {
+		return false, Subscription{}, ""
+	}
+	runSubID := ""
+	for _, pr := range s.profiles {
+		if pr.ID == s.runningProfileID {
+			runSubID = pr.SubID
+			break
+		}
+	}
+	s.replaceSubscriptionProfilesLocked(sub, incoming)
+	return true, prevSnap, runSubID
+}
+
 func (s *CoreService) replaceSubscriptionProfiles(sub Subscription, incoming []Profile) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.replaceSubscriptionProfilesLocked(sub, incoming)
+}
 
+func (s *CoreService) replaceSubscriptionProfilesLocked(sub Subscription, incoming []Profile) {
 	incoming = dedupeProfiles(incoming)
 	oldSubID := ""
 	replaced := false
@@ -938,6 +1080,30 @@ func (s *CoreService) replaceSubscriptionProfiles(sub Subscription, incoming []P
 			if prev.ID != "" {
 				sub.ID = prev.ID
 			}
+			// Preserve sticky owner locks if this refresh succeeded only via a fallback User-Agent
+			// whose alternative response format omitted owner governance headers!
+			if sub.usedFallbackUA {
+				if prev.HideServerIP && !sub.HideServerIP {
+					sub.HideServerIP = true
+					if sub.HideServerIPReason == "" {
+						sub.HideServerIPReason = prev.HideServerIPReason
+					}
+				}
+				if prev.LockTSPU && !sub.LockTSPU {
+					sub.LockTSPU = true
+					if sub.LockTSPUReason == "" {
+						sub.LockTSPUReason = prev.LockTSPUReason
+					}
+					if sub.OwnerTSPU == nil && prev.OwnerTSPU != nil {
+						cp := *prev.OwnerTSPU
+						sub.OwnerTSPU = &cp
+					}
+				}
+				if prev.OwnerPolicy != nil && sub.OwnerPolicy == nil {
+					cp := *prev.OwnerPolicy
+					sub.OwnerPolicy = &cp
+				}
+			}
 			// Preserve user manual pin/order/collapse choices without silently resetting them on refresh!
 			if prev.PinUserTouched || sub.OwnerPinned == nil {
 				sub.Pinned = prev.Pinned
@@ -948,9 +1114,7 @@ func (s *CoreService) replaceSubscriptionProfiles(sub Subscription, incoming []P
 				sub.OrderUserTouched = prev.OrderUserTouched
 			}
 			sub.Collapsed = prev.Collapsed
-			if sub.RoutingProfile == "" {
-				sub.RoutingProfile = prev.RoutingProfile
-			}
+			// Note: NEVER copy prev.RoutingProfile into sub.RoutingProfile (keeps owner header cleanly separated from user overrides!)
 			// Preserve user-picked subscription icon (PNG/WebP/SVG/flag/preset) across refreshes
 			if prev.IconUserTouched {
 				sub.CustomIcon = prev.CustomIcon
@@ -1003,6 +1167,10 @@ func (s *CoreService) replaceSubscriptionProfiles(sub Subscription, incoming []P
 			}
 			sub.ProfileCount = len(incoming)
 			s.subscriptions[i] = sub
+			if s.subRefreshSeq == nil {
+				s.subRefreshSeq = make(map[string]uint64)
+			}
+			s.subRefreshSeq[sub.ID]++
 			replaced = true
 			break
 		}
@@ -1013,6 +1181,10 @@ func (s *CoreService) replaceSubscriptionProfiles(sub Subscription, incoming []P
 		}
 		sub.ProfileCount = len(incoming)
 		s.subscriptions = append(s.subscriptions, sub)
+		if s.subRefreshSeq == nil {
+			s.subRefreshSeq = make(map[string]uint64)
+		}
+		s.subRefreshSeq[sub.ID]++
 	}
 	for i := range incoming {
 		incoming[i].SubID = sub.ID
@@ -1077,16 +1249,29 @@ func (s *CoreService) replaceSubscriptionProfiles(sub Subscription, incoming []P
 	}
 	prevSubIDs := make(map[string]bool)
 	prevSubNameSet := make(map[string]bool)
+	prevActiveNameKey := ""
 	var removed []custom.DeletedLocation
 	var removedNames []string
-	kept := make([]Profile, 0, len(s.profiles)+len(incoming))
+	keptBefore := make([]Profile, 0, len(s.profiles))
+	keptAfter := make([]Profile, 0, len(s.profiles))
+	otherSubIDs := make(map[string]bool, len(s.profiles))
+	seenSubBlock := false
 	for _, p := range s.profiles {
 		sameSub := p.SubID == sub.ID || (oldSubID != "" && p.SubID == oldSubID)
 		if !sameSub {
-			kept = append(kept, p)
+			otherSubIDs[p.ID] = true
+			if !seenSubBlock {
+				keptBefore = append(keptBefore, p)
+			} else {
+				keptAfter = append(keptAfter, p)
+			}
 		} else {
+			seenSubBlock = true
 			prevSubIDs[p.ID] = true
 			nk := strings.ToLower(strings.TrimSpace(p.Name))
+			if p.ID == s.activeProfileID && nk != "" {
+				prevActiveNameKey = nk
+			}
 			if nk != "" {
 				prevSubNameSet[nk] = true
 			}
@@ -1099,11 +1284,18 @@ func (s *CoreService) replaceSubscriptionProfiles(sub Subscription, incoming []P
 					}
 					removedNames = append(removedNames, rName)
 					removed = append(removed, custom.DeletedLocation{
-						ID: p.ID, Name: p.Name, Protocol: p.Protocol,
+						ID: p.ID, SubID: sub.ID, HideServerIP: sub.HideServerIP,
+						Name: p.Name, Protocol: p.Protocol,
 						Address: p.Address, Port: p.Port, RawURI: p.RawURI, RawXrayJSON: p.RawXrayJSON, Country: p.Country,
 					})
 				}
 			}
+		}
+	}
+	// Disambiguate colliding Profile.IDs across two distinct subscriptions so policies/locks NEVER cross-contaminate (01g35).
+	for i := range incoming {
+		if otherSubIDs[incoming[i].ID] {
+			incoming[i].ID = shortID(sub.ID + "|" + incoming[i].ID)
 		}
 	}
 	s.ensureCustomStoreLocked()
@@ -1120,7 +1312,12 @@ func (s *CoreService) replaceSubscriptionProfiles(sub Subscription, incoming []P
 		}
 	}
 
-	s.profiles = append(kept, incoming...)
+	// Preserve the subscription's original in-place position in s.profiles instead of pushing it to the end!
+	rebuilt := make([]Profile, 0, len(keptBefore)+len(incoming)+len(keptAfter))
+	rebuilt = append(rebuilt, keptBefore...)
+	rebuilt = append(rebuilt, incoming...)
+	rebuilt = append(rebuilt, keptAfter...)
+	s.profiles = rebuilt
 	s.applyCustomOrderLocked()
 
 	activeExists := false
@@ -1128,6 +1325,16 @@ func (s *CoreService) replaceSubscriptionProfiles(sub Subscription, incoming []P
 		if p.ID == s.activeProfileID {
 			activeExists = true
 			break
+		}
+	}
+	// If active profile's credentials/ID rotated on refresh, keep the user on the same named location!
+	if !activeExists && prevActiveNameKey != "" {
+		for _, p := range incoming {
+			if strings.ToLower(strings.TrimSpace(p.Name)) == prevActiveNameKey {
+				s.activeProfileID = p.ID
+				activeExists = true
+				break
+			}
 		}
 	}
 	// When active profile disappears on refresh, NEVER silently auto-select an LTE/mobile-quota location!
@@ -1201,6 +1408,7 @@ func (s *CoreService) PingAll() []Profile {
 			}
 		}
 		subPingModes, subPingEndpoints, subPingLocked := s.collectSubPingOverridesLocked()
+		seed := s.settings.Seed
 		s.mu.RUnlock()
 		ownVPNActive := s.engine != nil && s.engine.Status().State == state.StateConnected
 		pingTimeout := DefaultURLTestTimeout
@@ -1222,7 +1430,7 @@ func (s *CoreService) PingAll() []Profile {
 			SubPingModes:     subPingModes,
 			SubPingEndpoints: subPingEndpoints,
 			SubPingLocked:    subPingLocked,
-			Seed:             s.settings.Seed,
+			Seed:             seed,
 			Registry:         reg,
 			Cache:            s.urlTestCache,
 			Force:            true,
@@ -1287,21 +1495,47 @@ func sanitizeLockedOutbound(ob map[string]any) map[string]any {
 	return safe
 }
 
+var ipv4InNameRe = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
+
 func scrubLockedProfileName(name, addr string) string {
 	clean := name
 	if a := strings.TrimSpace(addr); a != "" {
 		clean = strings.ReplaceAll(clean, a, "Скрытый узел")
 	}
+	clean = ipv4InNameRe.ReplaceAllString(clean, "Скрытый узел")
 	return clean
 }
 
-// GetProfiles returns a snapshot copy of all stored profiles, strictly redacting raw server IP,
-// port, RawURI, IP-bearing fallback names, and outbound secrets for subscriptions whose owner enforced hide-server-ip.
+func (s *CoreService) isSubUserHiddenIPLocked(subID string) bool {
+	if subID == "" {
+		return false
+	}
+	for _, sub := range s.subscriptions {
+		if sub.ID == subID {
+			if sub.HideServerIP {
+				return true
+			}
+			if sub.Policy != nil && sub.Policy.UserHideServerIP != nil {
+				return *sub.Policy.UserHideServerIP
+			}
+			break
+		}
+	}
+	return false
+}
+
+// GetProfiles returns a deep-copied snapshot of all stored profiles, strictly redacting raw server IP,
+// port, RawURI, IP-bearing fallback names, and outbound secrets for subscriptions with hide-server-ip=1,
+// and hiding visible IP/port when the user opted into per-subscription UserHideServerIP.
 func (s *CoreService) GetProfiles() []Profile {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	cp := make([]Profile, len(s.profiles))
 	for i, p := range s.profiles {
+		if p.Style != nil {
+			sc := *p.Style
+			p.Style = &sc
+		}
 		if s.isSubIPLockedLocked(p.SubID) {
 			p.Name = scrubLockedProfileName(p.Name, p.Address)
 			p.Address = ""
@@ -1309,6 +1543,23 @@ func (s *CoreService) GetProfiles() []Profile {
 			p.RawURI = ""
 			p.RawXrayJSON = ""
 			p.Outbound = sanitizeLockedOutbound(p.Outbound)
+		} else if exportLocked, _ := s.isSubExportLockedLocked(p.SubID); exportLocked {
+			// Paid-key lock-export forbids copying URI / QR / JSON while keeping display address if hide-server-ip is off.
+			p.RawURI = ""
+			p.RawXrayJSON = ""
+			p.Outbound = sanitizeLockedOutbound(p.Outbound)
+			if s.isSubUserHiddenIPLocked(p.SubID) {
+				p.Name = scrubLockedProfileName(p.Name, p.Address)
+				p.Address = ""
+				p.Port = 0
+			}
+		} else if s.isSubUserHiddenIPLocked(p.SubID) {
+			p.Name = scrubLockedProfileName(p.Name, p.Address)
+			p.Address = ""
+			p.Port = 0
+			p.Outbound = cloneMap(p.Outbound)
+		} else if p.Outbound != nil {
+			p.Outbound = cloneMap(p.Outbound)
 		}
 		cp[i] = p
 	}
@@ -1357,12 +1608,17 @@ func (s *CoreService) DeleteProfile(id string) []Profile {
 	s.mu.Lock()
 	next := make([]Profile, 0, len(s.profiles))
 	var removed []custom.DeletedLocation
+	wasRunning := false
 	for _, p := range s.profiles {
 		if p.ID != id {
 			next = append(next, p)
 		} else {
+			if p.ID == s.runningProfileID {
+				wasRunning = true
+			}
 			removed = append(removed, custom.DeletedLocation{
-				ID: p.ID, Name: p.Name, Protocol: p.Protocol,
+				ID: p.ID, SubID: p.SubID, HideServerIP: s.isSubIPLockedLocked(p.SubID),
+				Name: p.Name, Protocol: p.Protocol,
 				Address: p.Address, Port: p.Port, RawURI: p.RawURI, RawXrayJSON: p.RawXrayJSON, Country: p.Country,
 			})
 		}
@@ -1381,6 +1637,9 @@ func (s *CoreService) DeleteProfile(id string) []Profile {
 	fp := s.fullProber
 	po := s.probeOrch
 	s.mu.Unlock()
+	if wasRunning {
+		_ = s.Stop()
+	}
 	if qp != nil {
 		qp.InvalidateLocation(id)
 	}
@@ -1400,7 +1659,7 @@ var (
 	validFlagIconRe   = regexp.MustCompile(`^flag:[A-Za-z]{2,4}$`)
 	validPresetIconRe = regexp.MustCompile(`^icon:[a-z0-9_-]{1,32}$`)
 	validImgPrefixRe  = regexp.MustCompile(`^img:data:image/(png|jpeg|jpg|webp|svg\+xml|x-icon|vnd\.microsoft\.icon);base64,([A-Za-z0-9+/=]+)$`)
-	unsafeSVGAttrRe   = regexp.MustCompile(`(?i)<script|on[a-z]+\s*=|javascript:|<foreignobject`)
+	unsafeSVGAttrRe   = regexp.MustCompile(`(?i)<script|<foreignobject|<iframe|<object|<embed|<animate|<set|on[a-z]+\s*=|javascript:|vbscript:|(?:xlink:)?href\s*=\s*["']?\s*(?:https?:|data:|javascript:|file:)|url\s*\(\s*["']?\s*(?:https?:|data:|javascript:|file:)`)
 )
 
 // ValidateCustomIcon strictly validates custom flags, built-in icon presets, or inline base64 PNG/JPG/WebP/SVG/ICO images.
@@ -1444,6 +1703,10 @@ func (s *CoreService) SetProfileIcon(profileID, customIcon string) ([]Profile, e
 	found := false
 	for i := range s.profiles {
 		if s.profiles[i].ID == profileID {
+			if locked, reason := s.isSubCustomizationLockedLocked(s.profiles[i].SubID); locked {
+				s.mu.Unlock()
+				return nil, errors.New(reason)
+			}
 			s.profiles[i].CustomIcon = v
 			found = true
 			break
@@ -1536,15 +1799,30 @@ func (s *CoreService) DismissSubscriptionRefreshDiff(subID string) []Subscriptio
 	return s.GetSubscriptions()
 }
 
-// SetSubscriptionUpdatesState toggles visibility and read state of owner-authored update/changelog tabs
+// SetSubscriptionUpdatesState toggles visibility and read state of owner-authored update/announcement tabs
 // for one subscription and persists it in DPAPI storage.
+// Mandatory unread updates or LockUpdatesHide cannot be silently hidden without acknowledging (markRead=true).
 func (s *CoreService) SetSubscriptionUpdatesState(subID string, hidden bool, markRead bool) []Subscription {
 	s.mu.Lock()
 	for i := range s.subscriptions {
 		if s.subscriptions[i].ID == subID {
-			s.subscriptions[i].UpdatesHidden = hidden
-			if markRead && s.subscriptions[i].UpdatesHash != "" {
-				s.subscriptions[i].UpdatesReadHash = s.subscriptions[i].UpdatesHash
+			sub := &s.subscriptions[i]
+			hasUnread := sub.UpdatesHash != "" && sub.UpdatesHash != sub.UpdatesReadHash
+			hasMandatory := false
+			for _, u := range sub.Updates {
+				if u.Mandatory || u.Priority == "mandatory" {
+					hasMandatory = true
+					break
+				}
+			}
+			forceVisible := (hasMandatory || (sub.OwnerPolicy != nil && sub.OwnerPolicy.LockUpdatesHide)) && hasUnread && !markRead
+			if !forceVisible {
+				sub.UpdatesHidden = hidden
+			} else {
+				sub.UpdatesHidden = false
+			}
+			if markRead && sub.UpdatesHash != "" {
+				sub.UpdatesReadHash = sub.UpdatesHash
 			}
 			s.saveToDiskLocked()
 			break
@@ -1574,6 +1852,10 @@ func (s *CoreService) ResetSubscriptionCustomizations(subID string) ([]Profile, 
 			} else {
 				sub.Pinned = false
 			}
+			sub.OrderUserTouched = false
+			if sub.OwnerOrder != nil {
+				sub.OrderIndex = *sub.OwnerOrder
+			}
 			sub.Tags = append([]string(nil), sub.OwnerTags...)
 			sub.LastRefreshDiff = nil
 			found = true
@@ -1586,9 +1868,12 @@ func (s *CoreService) ResetSubscriptionCustomizations(subID string) ([]Profile, 
 	}
 	// Protect shared profile IDs that also exist in another subscription from losing their overrides
 	otherSubIDs := make(map[string]bool)
+	thisSubIDs := make(map[string]bool)
 	for _, p := range s.profiles {
 		if p.SubID != subID {
 			otherSubIDs[p.ID] = true
+		} else {
+			thisSubIDs[p.ID] = true
 		}
 	}
 	s.ensureCustomStoreLocked()
@@ -1603,7 +1888,16 @@ func (s *CoreService) ResetSubscriptionCustomizations(subID string) ([]Profile, 
 		}
 	}
 	clearErr := s.customStore.ClearOverrides(idsToClear)
-	_ = s.customStore.SetOrder(nil)
+	// Clear ONLY this subscription's IDs from custom order (preserve manual drag order of other subscriptions!)
+	if existingOrd := s.customStore.Order(); len(existingOrd) > 0 {
+		keptOrd := make([]string, 0, len(existingOrd))
+		for _, oid := range existingOrd {
+			if !thisSubIDs[oid] {
+				keptOrd = append(keptOrd, oid)
+			}
+		}
+		_ = s.customStore.SetOrder(keptOrd)
+	}
 	s.saveToDiskLocked()
 	s.mu.Unlock()
 	return s.GetProfiles(), clearErr
@@ -1630,7 +1924,7 @@ func (s *CoreService) UpdateSettings(next ClientSettings) ClientSettings {
 	if next.ProtocolMode != "native" && next.ProtocolMode != "compat" {
 		next.ProtocolMode = "native"
 	}
-	if next.DNSMode != "doh" && next.DNSMode != "default" && next.DNSMode != "custom" {
+	if next.DNSMode != "doh" && next.DNSMode != "default" && next.DNSMode != "custom" && next.DNSMode != "fakedns" {
 		next.DNSMode = "doh"
 	}
 	// Mandatory HWID policy: HWID tracking cannot be disabled in VALTIS.
@@ -1668,6 +1962,17 @@ func (s *CoreService) UpdateSettings(next ClientSettings) ClientSettings {
 	}
 	if next.ProxyGuard == nil {
 		next.ProxyGuard = s.settings.ProxyGuard
+	} else if s.tunnelEng != nil {
+		s.tunnelEng.SetProxyGuardEnabled(*next.ProxyGuard)
+	}
+	if next.DefaultChainEntryID == "" && s.settings.DefaultChainEntryID != "" {
+		next.DefaultChainEntryID = s.settings.DefaultChainEntryID
+	}
+	if !next.ManualPinned && s.settings.ManualPinned {
+		next.ManualPinned = true
+	}
+	if !next.ManualCollapsed && s.settings.ManualCollapsed {
+		next.ManualCollapsed = true
 	}
 	if next.BlockWebRTCSTUN == nil {
 		next.BlockWebRTCSTUN = s.settings.BlockWebRTCSTUN
@@ -1675,22 +1980,23 @@ func (s *CoreService) UpdateSettings(next ClientSettings) ClientSettings {
 	if next.PrivacyMode == "" && s.settings.PrivacyMode != "" {
 		next.PrivacyMode = s.settings.PrivacyMode
 	}
-	if next.ServiceToggles == nil {
-		next.ServiceToggles = s.settings.ServiceToggles
-	}
-	if next.DefaultChainEntryID == "" && s.settings.DefaultChainEntryID != "" {
-		next.DefaultChainEntryID = s.settings.DefaultChainEntryID
-	}
-	if !next.ManualPinned && s.settings.ManualPinned {
-		next.ManualPinned = s.settings.ManualPinned
-	}
-	if !next.ManualCollapsed && s.settings.ManualCollapsed {
-		next.ManualCollapsed = s.settings.ManualCollapsed
+	if next.LocationClickAction == "" {
+		if s.settings.LocationClickAction != "" {
+			next.LocationClickAction = s.settings.LocationClickAction
+		} else {
+			next.LocationClickAction = "always_connect"
+		}
 	}
 	s.settings = next
 	s.saveToDiskLocked()
 	s.mu.Unlock()
 	return s.GetSettings()
+}
+
+func (s *CoreService) isSubIPLocked(subID string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.isSubIPLockedLocked(subID)
 }
 
 // GetLogs returns buffered core logs for the Advanced view.

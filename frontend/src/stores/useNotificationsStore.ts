@@ -12,15 +12,15 @@ import { useToastStore } from './useToastStore'
 const DEFAULT_CFG: NotificationSettings = {
   toastInApp: true,
   windowsNative: true,
-  soundEffects: false,
+  soundEffects: true,
   trayNotifications: true,
   notifyConnect: true,
   notifyDisconnect: true,
   notifyErrors: true,
   notifySubscription: true,
   notifyDegradation: true,
-  soundPreset: 'minimal',
-  soundVolume: 75,
+  soundPreset: 'glass',
+  soundVolume: 70,
   customSounds: {},
   toastPosition: 'bottom-right',
   toastDurationSec: 4,
@@ -88,7 +88,7 @@ export const useNotificationsStore = create<NotificationsStore>((set, get) => ({
       return Promise.resolve(false)
     }
     const seq = ++opSeq
-    const optimistic: NotificationSettings = { ...get().cfg, ...patch, toastInApp: true }
+    const optimistic: NotificationSettings = { ...get().cfg, ...patch }
     applySyncedSideEffects(optimistic)
     set((s) => ({ cfg: optimistic, pendingOps: s.pendingOps + 1 }))
 
@@ -96,7 +96,7 @@ export const useNotificationsStore = create<NotificationsStore>((set, get) => ({
       try {
         // Construct outgoing payload INSIDE the serialized queue from latest confirmed state + patch
         // so preceding uploadSound/deleteSound mappings are NEVER overwritten by stale snapshots!
-        const payload: NotificationSettings = { ...get().confirmed, ...patch, toastInApp: true }
+        const payload: NotificationSettings = { ...get().confirmed, ...patch }
         const saved = await UpdateNotificationSettings(payload)
         set((s) => {
           const nextPending = Math.max(0, s.pendingOps - 1)
@@ -143,7 +143,14 @@ export const useNotificationsStore = create<NotificationsStore>((set, get) => ({
         })
         return { ok: true }
       } catch (e: unknown) {
-        set((s) => ({ pendingOps: Math.max(0, s.pendingOps - 1) }))
+        set((s) => {
+          const nextPending = Math.max(0, s.pendingOps - 1)
+          if (seq === opSeq) {
+            applySyncedSideEffects(s.confirmed)
+            return { cfg: s.confirmed, pendingOps: nextPending }
+          }
+          return { pendingOps: nextPending }
+        })
         return { ok: false, error: e instanceof Error ? e.message : String(e) }
       }
     })
@@ -171,7 +178,14 @@ export const useNotificationsStore = create<NotificationsStore>((set, get) => ({
         })
         return { ok: true }
       } catch (e: unknown) {
-        set((s) => ({ pendingOps: Math.max(0, s.pendingOps - 1) }))
+        set((s) => {
+          const nextPending = Math.max(0, s.pendingOps - 1)
+          if (seq === opSeq) {
+            applySyncedSideEffects(s.confirmed)
+            return { cfg: s.confirmed, pendingOps: nextPending }
+          }
+          return { pendingOps: nextPending }
+        })
         return { ok: false, error: e instanceof Error ? e.message : String(e) }
       }
     })

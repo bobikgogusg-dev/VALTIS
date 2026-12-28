@@ -24,9 +24,12 @@ import {
   GenerateAegisKeyPair,
   GetAegisAutopilotStatus,
   GetAegisConfig,
+  GetProfileAnonymityMap,
+  IsMaxAnonymityActive,
   ObserveAegisWave,
   ResetAegisDefaults,
   SetAegisAutopilotEnabled,
+  SetPrivacyMode,
   ToggleAegisFeature,
   TriggerAegisAutopilotProbeNow,
   UpdateAegisConfig,
@@ -134,6 +137,25 @@ export const AegisProtocolTab: React.FC = () => {
       }
       const ap = await GetAegisAutopilotStatus()
       if (ap) setApStatus(ap)
+      const [maxActive, anonMap] = await Promise.all([
+        IsMaxAnonymityActive().catch(() => false),
+        GetProfileAnonymityMap().catch((): Record<string, { allowed?: boolean } | undefined> => ({})),
+      ])
+      const entries = Object.values(anonMap || {}).filter(Boolean) as Array<{ allowed?: boolean }>
+      setPrivacySummary({
+        enabled: Boolean(maxActive),
+        tunnelMode: '',
+        killSwitch: false,
+        routingProfile: maxActive ? 'global' : '',
+        dnsMode: maxActive ? 'doh' : '',
+        sendHwid: true,
+        blockWebRtcStun: Boolean(maxActive),
+        blockIpv6: Boolean(maxActive),
+        splitMode: maxActive ? 'off' : '',
+        blockedLocations: entries.filter((x) => !x.allowed).length,
+        totalLocations: entries.length,
+        summary: maxActive ? 'Режим максимальной анонимности активен' : '',
+      })
     } catch {
       // Ignore outside Wails runtime
     }
@@ -305,10 +327,28 @@ export const AegisProtocolTab: React.FC = () => {
   const handleApplyMaxPrivacy = async () => {
     setApplyingPrivacy(true)
     try {
-      const res = await ApplyMaximumPrivacyPreset()
+      const nextMode = privacySummary?.enabled ? 'standard' : 'maximum'
+      const res =
+        nextMode === 'maximum' ? await ApplyMaximumPrivacyPreset() : await SetPrivacyMode('standard')
       setPrivacySummary(res)
       setStatusMsg(res.summary)
-      pushToast({ kind: 'success', message: 'Режим максимальной защиты и анонимности активирован' })
+      await Promise.all([
+        syncServers(),
+        import('../stores/useSettingsStore').then((m) => m.useSettingsStore.getState().sync()),
+        import('../stores/useAppearanceStore').then((m) => m.useAppearanceStore.getState().sync()),
+      ])
+      const latest = await GetAegisConfig().catch(() => null)
+      if (latest) {
+        setCfg(latest)
+        setBundle(await ExportAegisCompatBundle(latest).catch(() => null))
+      }
+      pushToast({
+        kind: nextMode === 'maximum' ? 'success' : 'info',
+        message:
+          nextMode === 'maximum'
+            ? `Максимальная анонимность включена (серыми стали ${res.blockedLocations || 0} из ${res.totalLocations || 0} небезопасных локаций)`
+            : 'Возвращен Стандартный режим приватности',
+      })
     } catch (e: unknown) {
       pushToast({ kind: 'error', message: e instanceof Error ? e.message : String(e) })
     } finally {
@@ -330,10 +370,11 @@ export const AegisProtocolTab: React.FC = () => {
         xhttp_path: kp.randomXhttpPath,
         padding_scheme: kp.randomPadding,
       } as AegisConfig
-      setCfg(nextCfg)
-      const exp = await ExportAegisCompatBundle(nextCfg)
+      const saved = await UpdateAegisConfig(nextCfg)
+      setCfg(saved)
+      const exp = await ExportAegisCompatBundle(saved)
       setBundle(exp)
-      pushToast({ kind: 'success', message: 'Сгенерированы уникальные ключи REALITY X25519 + AnyTLS + паддинг' })
+      pushToast({ kind: 'success', message: 'Сгенерированы и сохранены уникальные ключи REALITY X25519 + AnyTLS + паддинг' })
     } catch (e: unknown) {
       pushToast({ kind: 'error', message: e instanceof Error ? e.message : String(e) })
     }
@@ -418,18 +459,24 @@ export const AegisProtocolTab: React.FC = () => {
               <span className="font-semibold text-[#EDEDED]">Максимальная защита и анонимность (1 клик)</span>
             </div>
             <p className="text-[11px] text-[#8A8A8A] mt-0.5">
-              Включает Global-маршрут (0% трафика мимо туннеля), шифрованный DoH DNS, блок IPv6 / WebRTC / STUN / mDNS, отключает передачу HWID и Split Tunneling, активирует TUN + WFP Kill Switch при доступной службе.
+              Включает Global-маршрут (0% трафика мимо туннеля), шифрованный DoH DNS, блок IPv6 / WebRTC / STUN / mDNS, скрывает IP серверов, отключает Split Tunneling и активирует TUN + WFP Kill Switch при доступной службе. Обязательная привязка HWID сохраняется.
             </p>
           </div>
-          <Tooltip content="Перевести весь клиент в строгий режим без утечек IP, DNS, IPv6 и WebRTC">
+          <Tooltip
+            content={
+              privacySummary?.enabled
+                ? 'Выключить строгий режим и вернуть доступ ко всем локациям и авто-режимам'
+                : 'Перевести весь клиент в строгий режим без утечек IP, DNS, IPv6 и WebRTC (небезопасные локации и авто-режимы станут серыми)'
+            }
+          >
             <TactileButton
-              variant="accent"
+              variant={privacySummary?.enabled ? 'secondary' : 'accent'}
               size="sm"
               loading={applyingPrivacy}
               onClick={() => void handleApplyMaxPrivacy()}
               icon={<ShieldCheck className="w-3.5 h-3.5" strokeWidth={1.75} />}
             >
-              <span>Максимум анонимности</span>
+              <span>{privacySummary?.enabled ? 'Вернуть Стандартный' : 'Максимум анонимности'}</span>
             </TactileButton>
           </Tooltip>
         </div>

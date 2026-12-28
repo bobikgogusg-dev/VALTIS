@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown,
   ArrowUp,
@@ -67,6 +67,8 @@ export const TrafficCounterBar: React.FC<TrafficCounterBarProps> = ({ connected 
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editDraft, setEditDraft] = useState('')
   const [confirmKey, setConfirmKey] = useState<string | null>(null)
+  const [busyAction, setBusyAction] = useState(false)
+  const mutationSeqRef = useRef(0)
 
   useEffect(() => {
     if (!confirmKey) return
@@ -75,9 +77,10 @@ export const TrafficCounterBar: React.FC<TrafficCounterBarProps> = ({ connected 
   }, [confirmKey])
 
   const sync = useCallback(async () => {
+    const seq = mutationSeqRef.current
     try {
       const st = await GetTrafficCounters()
-      if (st) setData(st)
+      if (st && seq === mutationSeqRef.current) setData(st)
     } catch {}
   }, [])
 
@@ -113,7 +116,9 @@ export const TrafficCounterBar: React.FC<TrafficCounterBarProps> = ({ connected 
 
   const handleCreate = async () => {
     const clean = newName.trim()
-    if (!clean) return
+    if (!clean || busyAction) return
+    setBusyAction(true)
+    mutationSeqRef.current++
     try {
       const next = await CreateCustomTrafficCounter(clean)
       setData(next)
@@ -122,47 +127,68 @@ export const TrafficCounterBar: React.FC<TrafficCounterBarProps> = ({ connected 
       pushToast({ kind: 'success', message: `Счетчик «${clean}» создан` })
     } catch (e: unknown) {
       pushToast({ kind: 'error', message: e instanceof Error ? e.message : String(e) })
+    } finally {
+      setBusyAction(false)
     }
   }
 
   const handleRename = async (id: string) => {
     const clean = editDraft.trim()
     setEditingId(null)
-    if (!clean) return
+    if (!clean || busyAction) return
+    setBusyAction(true)
+    mutationSeqRef.current++
     try {
       const next = await RenameCustomTrafficCounter(id, clean)
       setData(next)
     } catch (e: unknown) {
       pushToast({ kind: 'error', message: e instanceof Error ? e.message : String(e) })
+    } finally {
+      setBusyAction(false)
     }
   }
 
   const handleReset = async (id: string, label: string) => {
+    if (busyAction) return
+    setBusyAction(true)
+    mutationSeqRef.current++
     try {
       const next = await ResetTrafficCounter(id)
       setData(next)
       pushToast({ kind: 'info', message: `Счетчик «${label}» обнулен` })
     } catch (e: unknown) {
       pushToast({ kind: 'error', message: e instanceof Error ? e.message : 'Не удалось обнулить счетчик' })
+    } finally {
+      setBusyAction(false)
     }
   }
 
   const handleTogglePause = async (id: string) => {
+    if (busyAction) return
+    setBusyAction(true)
+    mutationSeqRef.current++
     try {
       const next = await ToggleCustomTrafficCounterPause(id)
       setData(next)
     } catch (e: unknown) {
       pushToast({ kind: 'error', message: e instanceof Error ? e.message : 'Не удалось изменить статус счетчика' })
+    } finally {
+      setBusyAction(false)
     }
   }
 
   const handleDelete = async (id: string, label: string) => {
+    if (busyAction) return
+    setBusyAction(true)
+    mutationSeqRef.current++
     try {
       const next = await DeleteCustomTrafficCounter(id)
       setData(next)
       pushToast({ kind: 'info', message: `Счетчик «${label}» удален` })
     } catch (e: unknown) {
       pushToast({ kind: 'error', message: e instanceof Error ? e.message : 'Не удалось удалить счетчик' })
+    } finally {
+      setBusyAction(false)
     }
   }
 
@@ -355,14 +381,28 @@ export const TrafficCounterBar: React.FC<TrafficCounterBarProps> = ({ connected 
                           <Edit3 className="w-2.5 h-2.5" strokeWidth={1.8} />
                         </button>
                       </Tooltip>
-                      <Tooltip content="Обнулить этот счетчик" side="bottom">
+                      <Tooltip content={confirmKey === `reset:${c.id}` ? 'Нажмите еще раз для обнуления' : 'Обнулить этот счетчик'} side="bottom">
                         <button
                           type="button"
+                          disabled={busyAction}
                           aria-label={`Сбросить счетчик ${c.name}`}
-                          onClick={() => void handleReset(c.id, c.name)}
-                          className="p-0.5 rounded text-[#94A3B8] hover:text-[#00FFFF]"
+                          onClick={() => {
+                            const key = `reset:${c.id}`
+                            if (confirmKey !== key) {
+                              setConfirmKey(key)
+                              return
+                            }
+                            setConfirmKey(null)
+                            void handleReset(c.id, c.name)
+                          }}
+                          className={`inline-flex items-center gap-0.5 px-0.5 py-0.5 rounded transition-colors ${
+                            confirmKey === `reset:${c.id}`
+                              ? 'bg-[#EF4444]/15 text-[#FCA5A5]'
+                              : 'text-[#94A3B8] hover:text-[#00FFFF]'
+                          }`}
                         >
                           <RotateCcw className="w-2.5 h-2.5" strokeWidth={1.8} />
+                          {confirmKey === `reset:${c.id}` && <span className="text-[9px]">Да</span>}
                         </button>
                       </Tooltip>
                       <Tooltip content={confirmKey === `del:${c.id}` ? 'Нажмите еще раз для удаления' : 'Удалить счетчик'} side="bottom">
@@ -415,9 +455,10 @@ export const TrafficCounterBar: React.FC<TrafficCounterBarProps> = ({ connected 
               />
               <button
                 type="button"
+                disabled={busyAction}
                 aria-label="Создать счетчик"
                 onClick={() => void handleCreate()}
-                className="p-0.5 rounded text-[#34D399] hover:text-white"
+                className="p-0.5 rounded text-[#34D399] hover:text-white disabled:opacity-40"
               >
                 <Check className="w-3.5 h-3.5" strokeWidth={1.8} />
               </button>

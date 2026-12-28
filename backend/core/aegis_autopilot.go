@@ -236,7 +236,10 @@ func (s *CoreService) TriggerAegisAutopilotProbeNow() (aegis.ShiftDecision, erro
 	// Lock order everywhere: s.mu -> ap.mu (strictly acyclic!)
 	s.mu.Lock()
 	s.ensureAegisLocked()
-	activeID := s.activeProfileID
+	activeID := strings.TrimSpace(s.runningProfileID)
+	if activeID == "" {
+		activeID = strings.TrimSpace(s.activeProfileID)
+	}
 	tr := s.resolveActiveLocalProxyTransportLocked()
 	var activeProf *Profile
 	for i := range s.profiles {
@@ -275,7 +278,9 @@ func (s *CoreService) TriggerAegisAutopilotProbeNow() (aegis.ShiftDecision, erro
 			return aegis.ShiftDecision{}, fmt.Errorf("aegis autopilot: ошибка инициализации gearbox: %w", gerr)
 		}
 		freshGB.Start(true)
-		s.aegisCfg = cfg
+		if !s.isSubIPLockedLocked(activeProf.SubID) {
+			s.aegisCfg = cfg
+		}
 		s.aegisGearbox = freshGB
 		ap.gearbox = freshGB
 		ap.profileID = activeProf.ID
@@ -458,7 +463,10 @@ func (s *CoreService) startAegisAutopilot(prof Profile, tr aegisProxyTransport) 
 	// M3 fix: cancel any sessionCtx created by a concurrent manual probe between reservation and publication!
 	interveningSessCancel := ap.sessionCancel
 	sessCtx, sessCancel := context.WithCancel(context.Background())
-	s.aegisCfg = parsedCfg
+	// Security (10m1): NEVER copy a hide-server-ip=1 subscription profile's server IP/keys into global s.aegisCfg!
+	if !s.isSubIPLockedLocked(prof.SubID) {
+		s.aegisCfg = parsedCfg
+	}
 	s.aegisGearbox = newGB
 	ap.gearbox = newGB
 	ap.profileID = prof.ID
@@ -596,7 +604,15 @@ func (s *CoreService) aegisAutopilotLoop(ctx context.Context, done chan struct{}
 		case <-timer.C:
 		}
 
-		if s.engine == nil || s.engine.Status().State != state.StateConnected {
+		if s.engine == nil {
+			return
+		}
+		curSt := s.engine.Status().State
+		if curSt == state.StateConnecting {
+			// Hot-reload in progress: do not permanently kill autopilot loop (10m5)!
+			continue
+		}
+		if curSt != state.StateConnected {
 			return
 		}
 

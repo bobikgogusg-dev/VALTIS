@@ -57,11 +57,17 @@ function formatQuotaBytes(bytes: number): string {
 function barSummaryText(bar: SubscriptionQuotaBar): string {
   const used = (bar.usedText || '').trim() || formatQuotaBytes(bar.usedBytes)
   const total = bar.unlimited || bar.totalBytes <= 0 ? '∞' : (bar.totalText || '').trim() || formatQuotaBytes(bar.totalBytes)
-  if (bar.label && bar.label.trim().length > 0 && bar.kind !== 'main') {
-    return `${bar.label}: ${used} / ${total}`
+  const rawLabel = (bar.label || '').trim()
+  if (bar.kind === 'lte') {
+    // Avoid duplicating "LTE" next to the dedicated [LTE] pill badge (26m2)
+    const stripped = rawLabel.replace(/^lte[\s:·-]*/i, '').trim()
+    return stripped ? `${stripped}: ${used} / ${total}` : `${used} / ${total}`
   }
-  if (bar.label && bar.label.trim().length > 0 && bar.label.toLowerCase() !== 'основной') {
-    return `${bar.label}: ${used} / ${total}`
+  if (rawLabel.length > 0 && bar.kind !== 'main') {
+    return `${rawLabel}: ${used} / ${total}`
+  }
+  if (rawLabel.length > 0 && rawLabel.toLowerCase() !== 'основной') {
+    return `${rawLabel}: ${used} / ${total}`
   }
   return `${used} / ${total}`
 }
@@ -191,7 +197,7 @@ export const SubscriptionQuotaBars: React.FC<SubscriptionQuotaBarsProps> = ({
                   )}
                 </div>
               ) : (
-                <span className="w-[22px] shrink-0" />
+                <span className={`${primaryLink && onOpenLink ? 'w-[52px]' : 'w-[24px]'} shrink-0`} aria-hidden="true" />
               )}
             </div>
           )

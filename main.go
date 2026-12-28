@@ -94,6 +94,7 @@ func main() {
 	dryRunFW := flag.Bool("dry-run-firewall", false, "Dev-only flag to simulate firewall rules (ignored in production builds)")
 	autoConnect := flag.Bool("auto-connect", false, "Automatically connect active/best profile on startup")
 	startMinimized := flag.Bool("minimized", false, "Start hidden in system tray")
+	quitRunning := flag.Bool("quit", false, "Gracefully stop any running desktop VALTIS GUI instance and exit")
 	showVersion := flag.Bool("version", false, "Print version information and exit")
 	flag.Parse()
 
@@ -141,10 +142,6 @@ func main() {
 	if serr := coreSvc.AttachStorage(filepath.Join(appDir, "valtis_next_data.json")); serr != nil {
 		log.Printf("VALTIS_NEXT storage load warning: %v", serr)
 	}
-	engine.SetCrashHandler(func(reason string) {
-		coreSvc.CleanupTunnelOnExit()
-		coreSvc.NotifyUser("error", "Соединение прервано", reason)
-	})
 	core.AttachTUNServiceHooks(coreSvc, winplatform.IsElevated, winplatform.TriggerElevatedServiceInstall)
 	coreSvc.EnableUnprivilegedDesktopDefaults()
 	core.AttachProcessLister(coreSvc, func() []core.RunningProcess {
@@ -178,6 +175,28 @@ func main() {
 	var allowQuit atomic.Bool
 	var mainWin *application.WebviewWindow
 	var app *application.App
+	var brandMu sync.RWMutex
+	getBrandTitle := func() string {
+		brandMu.RLock()
+		defer brandMu.RUnlock()
+		return brandTitle
+	}
+	setBrandTitle := func(next string) {
+		if strings.TrimSpace(next) == "" {
+			return
+		}
+		brandMu.Lock()
+		brandTitle = strings.TrimSpace(next)
+		brandMu.Unlock()
+	}
+
+	engine.SetCrashHandler(func(reason string) {
+		coreSvc.CleanupTunnelAfterCrash()
+		coreSvc.NotifyUser("error", "Соединение прервано", reason)
+		if app != nil {
+			app.Event.Emit("valtis:state-refresh", nil)
+		}
+	})
 
 	handleDeepLinks := func(args []string) {
 		imported := false
@@ -231,6 +250,20 @@ func main() {
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: "org.valtis.vpn.desktop.v1",
 			OnSecondInstanceLaunch: func(data application.SecondInstanceData) {
+				for _, arg := range data.Args {
+					if strings.EqualFold(strings.TrimSpace(arg), "--quit") {
+						allowQuit.Store(true)
+						go func() {
+							_ = coreSvc.Stop()
+							coreSvc.CleanupTunnelOnExit()
+							platformMgr.Stop()
+							if app != nil {
+								app.Quit()
+							}
+						}()
+						return
+					}
+				}
 				if mainWin != nil {
 					mainWin.Show()
 					mainWin.Focus()
@@ -285,14 +318,6 @@ func main() {
 	}
 
 	autoCfg := coreSvc.GetAutomationConfig()
-	// Auto-connect on launch (or via --auto-connect passed by OS startup registration).
-	if *autoConnect || autoCfg.AutoConnect == "on" {
-		go func() {
-			if id := coreSvc.GetActiveProfileID(); id != "" {
-				_, _ = coreSvc.StartProfile(id)
-			}
-		}()
-	}
 
 	initSt := coreSvc.GetSettings()
 	targetW, targetH := 1120, 740
@@ -318,13 +343,14 @@ func main() {
 		cw, ch, _, _ := winplatform.ComputeClampedWindowSize(w, h, 640, 460)
 		win.SetSize(cw, ch)
 	}, func(title string) {
-		win.SetTitle(title)
+		setBrandTitle(title)
+		win.SetTitle(title + " " + version)
 	})
 
 	// Allow user to freely resize window width/height and persist exact preference cleanly across launches.
 	win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		if w, h := win.Size(); w >= 640 && h >= 460 {
-			coreSvc.SaveWindowSize(w, h)
+			coreSvc.PersistWindowSizeOnly(w, h)
 		}
 		if allowQuit.Load() || !coreSvc.IsCloseToTrayEnabled() {
 			return
@@ -362,19 +388,21 @@ func main() {
 			}
 		}
 
+		curBrand := getBrandTitle()
+		tray.SetLabel(curBrand)
 		statusLine := "Отключено"
-		tooltip := brandTitle + " · Отключено"
+		tooltip := curBrand + " · Отключено"
 		if isConnected {
 			if activeName != "" {
 				statusLine = "Подключено · " + activeName
-				tooltip = brandTitle + " · Подключено · " + activeName
+				tooltip = curBrand + " · Подключено · " + activeName
 			} else {
 				statusLine = "Подключено"
-				tooltip = brandTitle + " · Подключено"
+				tooltip = curBrand + " · Подключено"
 			}
 		} else if isConnecting {
 			statusLine = "Подключение..."
-			tooltip = brandTitle + " · Подключение..."
+			tooltip = curBrand + " · Подключение..."
 		}
 		tray.SetTooltip(tooltip)
 
@@ -451,6 +479,22 @@ func main() {
 
 	core.AttachTrayRefreshHook(coreSvc, rebuildTray)
 	rebuildTray()
+
+	// If launched with --quit and no prior instance existed, exit cleanly without opening a window.
+	if *quitRunning {
+		allowQuit.Store(true)
+		go func() {
+			app.Quit()
+		}()
+	} else if *autoConnect || autoCfg.AutoConnect == "on" {
+		// Launch auto-connect AFTER window, tray, and hooks are initialized (zero startup race; strict no-auto-LTE).
+		go func() {
+			if id := coreSvc.GetAutoConnectProfileID(); id != "" {
+				_, _ = coreSvc.StartProfile(id)
+				app.Event.Emit("valtis:state-refresh", nil)
+			}
+		}()
+	}
 
 	if err := app.Run(); err != nil {
 		log.Fatalf("VALTIS_NEXT startup error: %v", err)

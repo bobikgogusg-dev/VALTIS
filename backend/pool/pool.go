@@ -4,9 +4,11 @@ import (
 	"errors"
 	"math"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
+	"valtis-next/backend/autoswitch"
 	"valtis-next/backend/ping"
 	"valtis-next/backend/protocols/aegis"
 )
@@ -55,7 +57,8 @@ func New(pingEng *ping.Engine) *Pool {
 		// Prefer real protocol probe for VALTIS schemes, TCP handshake otherwise
 		probeType := ping.TypeTCP
 		target := n.Address
-		if len(n.URI) > 6 && (n.URI[:6] == "vltis-") {
+		uriLow := strings.ToLower(strings.TrimSpace(n.URI))
+		if strings.HasPrefix(uriLow, "valtis-") || strings.HasPrefix(uriLow, "aegis://") {
 			probeType = ping.TypeProtocol
 			target = n.URI
 		}
@@ -110,9 +113,9 @@ func (p *Pool) HealthCheckAll() []Node {
 	p.mu.RUnlock()
 
 	type res struct {
-		idx int
-		ms  float64
-		ok  bool
+		id string
+		ms float64
+		ok bool
 	}
 	results := make([]res, len(snapshot))
 	var wg sync.WaitGroup
@@ -121,7 +124,7 @@ func (p *Pool) HealthCheckAll() []Node {
 		go func(idx int, node Node) {
 			defer wg.Done()
 			ms, ok := probe(node)
-			results[idx] = res{idx: idx, ms: ms, ok: ok}
+			results[idx] = res{id: node.ID, ms: ms, ok: ok}
 		}(i, n)
 	}
 	wg.Wait()
@@ -129,11 +132,16 @@ func (p *Pool) HealthCheckAll() []Node {
 	now := time.Now().Unix()
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	byID := make(map[string]int, len(p.nodes))
+	for i, n := range p.nodes {
+		byID[n.ID] = i
+	}
 	for _, r := range results {
-		if r.idx >= len(p.nodes) {
+		idx, ok := byID[r.id]
+		if !ok {
 			continue
 		}
-		n := &p.nodes[r.idx]
+		n := &p.nodes[idx]
 		n.ProbesTotal++
 		n.LastCheckedUnix = now
 		if r.ok {
@@ -242,7 +250,7 @@ func (p *Pool) bestIndexLocked(excludeID string) int {
 	bestIdx := -1
 	bestScore := math.MaxFloat64
 	for i, n := range p.nodes {
-		if !n.Healthy || (excludeID != "" && n.ID == excludeID) {
+		if !n.Healthy || (excludeID != "" && n.ID == excludeID) || autoswitch.IsLTELocationName(n.Name) {
 			continue
 		}
 		sc := scoreNode(n)

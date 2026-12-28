@@ -109,6 +109,7 @@ export const CardStyleModal: React.FC<CardStyleModalProps> = ({ open, profile, o
   })
   const [copied, setCopied] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [err, setErr] = useState('')
 
   useEffect(() => {
     if (!open || !profile) return
@@ -123,7 +124,13 @@ export const CardStyleModal: React.FC<CardStyleModalProps> = ({ open, profile, o
       sepColor: profile.style?.sepColor || '',
     })
     setCopied(false)
-  }, [open, profile])
+    setErr('')
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open, profile, onClose])
 
   if (!open || !profile) return null
 
@@ -158,6 +165,7 @@ export const CardStyleModal: React.FC<CardStyleModalProps> = ({ open, profile, o
 
   const handleCopyStyledURI = async () => {
     setSaving(true)
+    setErr('')
     try {
       await onSave(profile.id, draft)
       const uri = await ExportProfileStyledURI(profile.id)
@@ -166,8 +174,8 @@ export const CardStyleModal: React.FC<CardStyleModalProps> = ({ open, profile, o
         setCopied(true)
         setTimeout(() => setCopied(false), 2000)
       }
-    } catch {
-      // Clipboard fallback ignored
+    } catch (e: unknown) {
+      setErr(e instanceof Error ? e.message : String(e))
     } finally {
       setSaving(false)
     }
@@ -227,7 +235,9 @@ export const CardStyleModal: React.FC<CardStyleModalProps> = ({ open, profile, o
                     </span>
                   )}
                 </div>
-                <div className="text-[11px] font-mono text-slate-400 mt-0.5">{profile.address}</div>
+                <div className="text-[11px] font-mono text-slate-400 mt-0.5">
+                  {profile.address && !profile.address.includes('скрыт') ? profile.address : 'IP скрыт'}
+                </div>
               </div>
             </div>
           </div>
@@ -418,6 +428,11 @@ export const CardStyleModal: React.FC<CardStyleModalProps> = ({ open, profile, o
         </div>
 
         {/* Footer Actions */}
+        {err && (
+          <div className="mx-4 mb-2 px-3 py-1.5 rounded-lg bg-rose-500/10 border border-rose-500/40 font-mono text-[11px] text-rose-300">
+            {err}
+          </div>
+        )}
         <div className="px-4 py-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 bg-black/40">
           <div className="flex items-center gap-1.5">
             <button

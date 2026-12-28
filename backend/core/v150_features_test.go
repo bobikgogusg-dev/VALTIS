@@ -78,6 +78,8 @@ func TestV150_ClashUnifiedKeepAliveAndClientCatalog(t *testing.T) {
 	}
 
 	// Verify runClashUnifiedKeepAliveProbe executes 2 HTTP 204 requests on ONE single TCP connection (true keep-alive!)
+	probe.SetAllowLoopbackProbeURLForTest(true)
+	defer probe.SetAllowLoopbackProbeURLForTest(false)
 	var dialCount atomic.Int32
 	var reqCount atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -246,11 +248,14 @@ func TestV150_UserPresetsRespectOwnerLocksAndPersistUI(t *testing.T) {
 }
 
 func TestV150HappJSONHysteria2LTEAutoAndDefaultUA(t *testing.T) {
-	// 1. Default VALTIS User-Agent must identify as Valtis AND advertise Happ compatibility
-	// so Happ-aware panels return full JSON bundles (including LTE-AUTO & Hysteria2) out of the box.
+	// 1. Default VALTIS User-Agent identifies cleanly as Valtis/1.5.0; valtis_compat carries Happ/sing-box compatibility.
 	ua, strict := ResolveClientUserAgent("valtis", "")
-	if strict || !strings.Contains(ua, "Valtis/1.5.0") || !strings.Contains(ua, "Happ/") {
-		t.Fatalf("expected non-strict VALTIS UA advertising Happ compatibility, got ua=%q strict=%v", ua, strict)
+	if strict || ua != "Valtis/1.5.0" {
+		t.Fatalf("expected non-strict pure Valtis/1.5.0 default UA, got ua=%q strict=%v", ua, strict)
+	}
+	compatUA, compatStrict := ResolveClientUserAgent("valtis_compat", "")
+	if compatStrict || !strings.Contains(compatUA, "Valtis/1.5.0") || !strings.Contains(compatUA, "Happ/") {
+		t.Fatalf("expected valtis_compat UA advertising Happ compatibility, got ua=%q strict=%v", compatUA, compatStrict)
 	}
 
 	// 2. Parse Happ-style Xray 26.x JSON array containing:

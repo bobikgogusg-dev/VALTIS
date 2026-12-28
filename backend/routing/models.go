@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"sort"
+	"strconv"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -200,13 +201,23 @@ func (rs *RuleSet) Normalize() error {
 		}
 		switch r.Type {
 		case RuleFixedIP:
-			if _, err := netip.ParseAddr(r.Value); err != nil {
-				return fmt.Errorf("invalid fixed_ip %q: %w", r.Value, err)
+			addr, err := netip.ParseAddr(r.Value)
+			if err != nil || addr.Zone() != "" {
+				return fmt.Errorf("invalid fixed_ip %q", r.Value)
 			}
+			r.Value = addr.String()
 		case RuleCIDR:
-			if _, err := netip.ParsePrefix(r.Value); err != nil {
+			pfx, err := netip.ParsePrefix(r.Value)
+			if err != nil {
 				return fmt.Errorf("invalid cidr %q: %w", r.Value, err)
 			}
+			r.Value = pfx.String()
+		case RulePort:
+			pn, err := strconv.Atoi(r.Value)
+			if err != nil || pn < 1 || pn > 65535 {
+				return fmt.Errorf("invalid port %q (must be 1..65535)", r.Value)
+			}
+			r.Value = strconv.Itoa(pn)
 		case RuleProcess, RuleFixedDomain, RuleDomainSuffix, RuleGeosite, RuleGeoIP:
 			r.Value = strings.ToLower(strings.TrimPrefix(r.Value, "."))
 		}

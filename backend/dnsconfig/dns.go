@@ -2,8 +2,11 @@ package dnsconfig
 
 import (
 	"errors"
+	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -146,10 +149,9 @@ func BuildSingBoxDNSWithMode(cfg Config, splitMode string, splitProcesses, xrayP
 			"inet4_range": cfg.FakeIPv4Range,
 			"inet6_range": cfg.FakeIPv6Range,
 		})
-		finalServer = "dns-fakeip"
 	}
 
-	rules := make([]map[string]any, 0, 5)
+	rules := make([]map[string]any, 0, 7)
 	if cfg.BlockAds {
 		rules = append(rules, map[string]any{
 			"domain_suffix": adBlockDomains,
@@ -157,18 +159,55 @@ func BuildSingBoxDNSWithMode(cfg Config, splitMode string, splitProcesses, xrayP
 		})
 	}
 	if len(xrayProcs) > 0 {
-		rules = append(rules, map[string]any{
-			"process_name": xrayProcs,
-			"server":       "dns-direct",
-		})
+		var procPaths, procNames []string
+		for _, xp := range xrayProcs {
+			if strings.ContainsAny(xp, `/\`) {
+				procPaths = append(procPaths, xp)
+			} else if strings.TrimSpace(xp) != "" {
+				procNames = append(procNames, xp)
+			}
+		}
+		if len(procPaths) > 0 {
+			rules = append(rules, map[string]any{
+				"process_path": procPaths,
+				"server":       "dns-direct",
+			})
+		}
+		if len(procNames) > 0 {
+			rules = append(rules, map[string]any{
+				"process_name": procNames,
+				"server":       "dns-direct",
+			})
+		}
+	}
+	splitProcRule := func(procs []string, srv string) []map[string]any {
+		var paths, names []string
+		for _, p := range procs {
+			p = strings.TrimSpace(p)
+			if p == "" {
+				continue
+			}
+			if strings.ContainsAny(p, `/\`) {
+				paths = append(paths, p)
+			} else {
+				names = append(names, p)
+			}
+		}
+		var out []map[string]any
+		if len(paths) > 0 {
+			out = append(out, map[string]any{"process_path": paths, "server": srv})
+		}
+		if len(names) > 0 {
+			out = append(out, map[string]any{"process_name": names, "server": srv})
+		}
+		return out
 	}
 	modeLow := strings.ToLower(strings.TrimSpace(splitMode))
-	if modeLow == "on" && len(splitProcesses) > 0 {
-		// SplitMode "on": ONLY listed apps use VPN DNS; all other apps stay on direct DNS (fixes inverted DNS leak!)
-		rules = append(rules, map[string]any{
-			"process_name": splitProcesses,
-			"server":       finalServer,
-		})
+	if modeLow == "on" {
+		// SplitMode "on": ONLY listed apps use VPN DNS; when empty or unlisted, stay on direct DNS (whitelist semantics).
+		if len(splitProcesses) > 0 {
+			rules = append(rules, splitProcRule(splitProcesses, finalServer)...)
+		}
 		finalServer = "dns-direct"
 	} else {
 		if cfg.RUDirectDNS {
@@ -178,9 +217,13 @@ func BuildSingBoxDNSWithMode(cfg Config, splitMode string, splitProcesses, xrayP
 			})
 		}
 		if modeLow == "bypass" && len(splitProcesses) > 0 {
+			rules = append(rules, splitProcRule(splitProcesses, "dns-direct")...)
+		}
+		// Scope FakeIP strictly to A/AAAA queries so HTTPS/SVCB/SRV/TXT resolve cleanly via dns-proxy.
+		if cfg.Mode == ModeFakeDNS {
 			rules = append(rules, map[string]any{
-				"process_name": splitProcesses,
-				"server":       "dns-direct",
+				"query_type": []string{"A", "AAAA"},
+				"server":     "dns-fakeip",
 			})
 		}
 	}
@@ -194,49 +237,123 @@ func BuildSingBoxDNSWithMode(cfg Config, splitMode string, splitProcesses, xrayP
 	}
 }
 
-func buildUpstreamServer(tag string, cfg Config) map[string]any {
-	if cfg.Mode == ModeDefault {
-		return map[string]any{"tag": tag, "type": "local"}
+func validateEndpoint(raw string) error {
+	ep := strings.TrimSpace(raw)
+	if ep == "" {
+		return errors.New("dns: empty custom endpoint")
 	}
+	if strings.ContainsAny(ep, " \t\r\n") {
+		return fmt.Errorf("dns: invalid whitespace in endpoint %q", ep)
+	}
+	low := strings.ToLower(ep)
+	if strings.HasPrefix(low, "https://") || strings.HasPrefix(low, "tls://") || strings.HasPrefix(low, "quic://") || strings.HasPrefix(low, "udp://") || strings.HasPrefix(low, "tcp://") {
+		u, err := url.Parse(ep)
+		if err != nil || strings.TrimSpace(u.Hostname()) == "" {
+			return fmt.Errorf("dns: malformed endpoint URL %q", ep)
+		}
+		if p := u.Port(); p != "" {
+			pn, perr := strconv.Atoi(p)
+			if perr != nil || pn < 1 || pn > 65535 {
+				return fmt.Errorf("dns: invalid port in endpoint %q", ep)
+			}
+		}
+		return nil
+	}
+	host := ep
+	if h, p, err := net.SplitHostPort(ep); err == nil {
+		pn, perr := strconv.Atoi(p)
+		if perr != nil || pn < 1 || pn > 65535 {
+			return fmt.Errorf("dns: invalid port %q", p)
+		}
+		host = h
+	}
+	if net.ParseIP(host) == nil {
+		return fmt.Errorf("dns: invalid custom DNS address %q (expected IP, https://, tls://, or udp://)", ep)
+	}
+	return nil
+}
+
+func buildUpstreamServer(tag string, cfg Config) map[string]any {
+	// Never route dns-proxy via ISP "local" even in ModeDefault: always tunnel encrypted DNS through "proxy"
+	// to prevent DNS leaks and WFP Kill Switch DNS blackholes.
 	ep := cfg.ResolvedEndpoint()
-	if strings.HasPrefix(strings.ToLower(ep), "https://") {
+	if cfg.Mode == ModeDefault {
+		ep = "https://1.1.1.1/dns-query"
+	}
+	low := strings.ToLower(ep)
+	if strings.HasPrefix(low, "https://") {
 		if u, err := url.Parse(ep); err == nil && u.Hostname() != "" {
 			path := u.Path
 			if path == "" {
 				path = "/dns-query"
 			}
-			return map[string]any{
+			m := map[string]any{
 				"tag":    tag,
 				"type":   "https",
 				"server": u.Hostname(),
 				"path":   path,
 				"detour": "proxy",
 			}
+			if p, err := strconv.Atoi(u.Port()); err == nil && p > 0 && p <= 65535 {
+				m["server_port"] = p
+			}
+			if net.ParseIP(u.Hostname()) == nil {
+				m["domain_resolver"] = "dns-direct"
+			}
+			return m
 		}
 	}
-	if strings.HasPrefix(strings.ToLower(ep), "tls://") {
+	if strings.HasPrefix(low, "tls://") {
 		if u, err := url.Parse(ep); err == nil && u.Hostname() != "" {
-			return map[string]any{
+			m := map[string]any{
 				"tag":    tag,
 				"type":   "tls",
 				"server": u.Hostname(),
 				"detour": "proxy",
 			}
+			if p, err := strconv.Atoi(u.Port()); err == nil && p > 0 && p <= 65535 {
+				m["server_port"] = p
+			}
+			if net.ParseIP(u.Hostname()) == nil {
+				m["domain_resolver"] = "dns-direct"
+			}
+			return m
+		}
+	}
+	if strings.HasPrefix(low, "udp://") || strings.HasPrefix(low, "tcp://") {
+		if u, err := url.Parse(ep); err == nil && u.Hostname() != "" {
+			typ := strings.ToLower(u.Scheme)
+			m := map[string]any{
+				"tag":    tag,
+				"type":   typ,
+				"server": u.Hostname(),
+				"detour": "proxy",
+			}
+			if p, err := strconv.Atoi(u.Port()); err == nil && p > 0 && p <= 65535 {
+				m["server_port"] = p
+			}
+			return m
 		}
 	}
 	host := ep
-	if h, _, err := net.SplitHostPort(ep); err == nil && h != "" {
+	port := 0
+	if h, p, err := net.SplitHostPort(ep); err == nil && h != "" {
 		host = h
+		port, _ = strconv.Atoi(p)
 	}
 	if host == "" {
 		host = "1.1.1.1"
 	}
-	return map[string]any{
+	m := map[string]any{
 		"tag":    tag,
 		"type":   "udp",
 		"server": host,
 		"detour": "proxy",
 	}
+	if port > 0 && port <= 65535 {
+		m["server_port"] = port
+	}
+	return m
 }
 
 // Manager holds active DNS configuration with thread-safe Provider override enforcement.
@@ -266,6 +383,19 @@ func (m *Manager) Update(next Config) (Config, error) {
 		return m.cfg, errors.New("dns: locked by provider policy")
 	}
 	next.Normalize()
+	if next.Mode == ModeCustom || strings.TrimSpace(next.CustomURL) != "" {
+		if err := validateEndpoint(next.CustomURL); err != nil {
+			return m.cfg, err
+		}
+	}
+	if strings.TrimSpace(next.LocalDirectDNS) != "" && net.ParseIP(strings.TrimSpace(next.LocalDirectDNS)) == nil {
+		return m.cfg, fmt.Errorf("dns: invalid localDirectDns %q", next.LocalDirectDNS)
+	}
+	if next.Mode == ModeFakeDNS {
+		if _, err := netip.ParsePrefix(next.FakeIPv4Range); err != nil {
+			return m.cfg, fmt.Errorf("dns: invalid fakeIPv4Range %q: %w", next.FakeIPv4Range, err)
+		}
+	}
 	next.Locked = m.cfg.Locked
 	m.cfg = next
 	return m.cfg, nil

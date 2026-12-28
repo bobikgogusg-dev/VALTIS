@@ -213,10 +213,26 @@ if [[ "$OS_RAW" == "Linux" ]]; then
     fi
   fi
 
-  SUDO=""
-  if [[ "$(id -u)" -ne 0 ]] && need_cmd sudo; then
-    SUDO="sudo"
+  # Resolve real non-root desktop user HOME when invoked via sudo (curl ... | sudo bash)
+  TARGET_HOME="${HOME}"
+  if [[ "$(id -u)" -eq 0 && -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
+    REAL_HOME="$(getent passwd "${SUDO_USER}" 2>/dev/null | cut -d: -f6 || true)"
+    if [[ -n "$REAL_HOME" && -d "$REAL_HOME" ]]; then
+      TARGET_HOME="$REAL_HOME"
+    fi
   fi
+
+  SUDO=""
+  if [[ "$(id -u)" -ne 0 ]]; then
+    if need_cmd sudo; then
+      SUDO="sudo"
+    elif need_cmd doas; then
+      SUDO="doas"
+    fi
+  fi
+
+  # Make temp dir and .deb readable by _apt sandbox user on Debian/Ubuntu/Astra Linux
+  chmod 755 "$TMP_DIR" 2>/dev/null || true
 
   # Debian / Ubuntu / Mint / Pop!_OS / Astra Linux (.deb)
   if need_cmd dpkg && need_cmd apt-get; then
@@ -225,19 +241,25 @@ if [[ "$OS_RAW" == "Linux" ]]; then
     log "Downloading Debian/Ubuntu/Astra package (${DEB_NAME})..."
     download "${BASE_URL}/${DEB_NAME}" "$DEB_PATH"
     verify_sha "$DEB_NAME" "$DEB_PATH"
-    if $SUDO apt-get update -qq && $SUDO apt-get install -y "$DEB_PATH"; then
-      log "VALTIS ${TAG} installed/upgraded via APT (.deb). All keys in ~/.config/VALTIS_NEXT preserved!"
-      exit 0
+    chmod 644 "$DEB_PATH" 2>/dev/null || true
+    if [[ "$(id -u)" -eq 0 || -n "$SUDO" ]]; then
+      if $SUDO apt-get update -qq && $SUDO apt-get install -y "$DEB_PATH"; then
+        log "VALTIS ${TAG} installed/upgraded via APT (.deb). All keys in ${TARGET_HOME}/.config/VALTIS_NEXT preserved!"
+        exit 0
+      fi
+    else
+      warn "Neither root nor sudo/doas available for APT; falling back to user-local AppImage / tar.gz..."
     fi
     warn "APT could not satisfy GTK4/WebKitGTK-6.0 on ${DISTRO_NAME} (common on Astra Linux 1.7 / Debian 11 / Ubuntu 22.04)."
-    warn "Falling back to portable AppImage + valtis-cli..."
+    warn "Falling back to portable AppImage / tar.gz + valtis-cli..."
   # Fedora / RHEL / Rocky / Alma / openSUSE / RED OS / ALT Linux (.rpm)
-  elif need_cmd rpm; then
+  elif need_cmd rpm && ([[ "$(id -u)" -eq 0 || -n "$SUDO" ]]); then
     RPM_NAME="VALTIS-${VER}-linux-${ARCH}.rpm"
     RPM_PATH="${TMP_DIR}/${RPM_NAME}"
     log "Downloading RPM package (${RPM_NAME}) for ${DISTRO_NAME}..."
     download "${BASE_URL}/${RPM_NAME}" "$RPM_PATH"
     verify_sha "$RPM_NAME" "$RPM_PATH"
+    chmod 644 "$RPM_PATH" 2>/dev/null || true
     if need_cmd dnf && $SUDO dnf install -y "$RPM_PATH"; then
       log "VALTIS ${TAG} installed/upgraded via DNF (.rpm). All keys preserved!"
       exit 0
@@ -251,19 +273,31 @@ if [[ "$OS_RAW" == "Linux" ]]; then
       log "VALTIS ${TAG} installed/upgraded via RPM. All keys preserved!"
       exit 0
     fi
-    warn "RPM dependency install did not succeed on ${DISTRO_NAME}; falling back to portable AppImage..."
+    warn "RPM dependency install did not succeed on ${DISTRO_NAME}; falling back to portable AppImage / tar.gz..."
   fi
 
-  # Universal AppImage fallback (Arch, Manjaro, Nix, older Astra/Ubuntu/Debian)
+  # Universal AppImage fallback (or portable .tar.gz if AppImage is unavailable in the release)
   APP_NAME="VALTIS-${VER}-linux-${ARCH}.AppImage"
   APP_PATH="${TMP_DIR}/${APP_NAME}"
-  log "Downloading universal Linux AppImage (${APP_NAME})..."
-  download "${BASE_URL}/${APP_NAME}" "$APP_PATH"
-  verify_sha "$APP_NAME" "$APP_PATH"
-  APP_DIR="${HOME}/.local/bin"
+  APP_DIR="${TARGET_HOME}/.local/bin"
   mkdir -p "$APP_DIR"
-  install -m 0755 "$APP_PATH" "${APP_DIR}/valtis.AppImage"
-  log "Installed universal AppImage to ${APP_DIR}/valtis.AppImage"
+  if grep -Fq "$APP_NAME" "$SHA_FILE" && download "${BASE_URL}/${APP_NAME}" "$APP_PATH"; then
+    verify_sha "$APP_NAME" "$APP_PATH"
+    install -m 0755 "$APP_PATH" "${APP_DIR}/valtis.AppImage"
+    if [[ "$(id -u)" -eq 0 && -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
+      chown "${SUDO_USER}:${SUDO_USER}" "${APP_DIR}/valtis.AppImage" 2>/dev/null || true
+    fi
+    log "Installed universal AppImage to ${APP_DIR}/valtis.AppImage"
+  else
+    TAR_NAME="VALTIS-${VER}-linux-${ARCH}.tar.gz"
+    TAR_PATH="${TMP_DIR}/${TAR_NAME}"
+    log "AppImage not available; downloading portable Linux tarball (${TAR_NAME})..."
+    download "${BASE_URL}/${TAR_NAME}" "$TAR_PATH"
+    verify_sha "$TAR_NAME" "$TAR_PATH"
+    mkdir -p "${TMP_DIR}/tar"
+    tar -xzf "$TAR_PATH" -C "${TMP_DIR}/tar"
+    HOME="${TARGET_HOME}" bash "${TMP_DIR}/tar/VALTIS-${VER}-linux-${ARCH}/install.sh"
+  fi
   if [[ "$HAS_GTK4" -eq 0 ]]; then
     warn "Note: ${DISTRO_NAME} may lack libwebkitgtk-6.0. Also installing static valtis-cli as guaranteed fallback..."
     if [[ "$ARCH" == "arm64" ]]; then

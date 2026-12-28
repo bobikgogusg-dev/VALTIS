@@ -67,14 +67,14 @@ func TestPackage3SRSRuleSetsMultiHopAndPerSubRouting(t *testing.T) {
 	svc.replaceSubscriptionProfiles(sub, []Profile{exitP, entryP})
 
 	subs, err := svc.SetSubscriptionRoutingProfile(sub.ID, "global")
-	if err != nil || len(subs) != 1 || subs[0].RoutingProfile != "global" {
+	if err != nil || len(subs) != 1 || subs[0].Policy == nil || subs[0].Policy.RoutingProfile != "global" {
 		t.Fatalf("SetSubscriptionRoutingProfile failed: subs=%+v err=%v", subs, err)
 	}
 	if _, err := svc.SetProfileChainHop(exitP.ID, entryP.ID); err != nil {
 		t.Fatalf("SetProfileChainHop failed: %v", err)
 	}
 	// Resolve for exitP: should receive Global routing profile & entryP outbound without mutating global routingEng!
-	_, effProf, chainOb, chainName, chainErr := svc.resolveProfileRoutingAndChain(svc.GetProfiles()[0])
+	_, effProf, chainOb, _, chainName, _, chainErr := svc.resolveProfileRoutingAndChain(svc.GetProfiles()[0])
 	if chainErr != nil {
 		t.Fatalf("unexpected chain error: %v", chainErr)
 	}

@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"runtime"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -105,16 +108,22 @@ func InstallAndStartWindowsService(cfg ServiceConfig) error {
 	defer s.Close()
 
 	st, err := s.Query()
-	if err == nil && st.State == svc.Running {
-		// Restart so any updated binary path / version takes effect cleanly.
-		_, _ = s.Control(svc.Stop)
-		deadline := time.Now().Add(6 * time.Second)
+	if err == nil && st.State != svc.Stopped {
+		if st.State == svc.Running {
+			_, _ = s.Control(svc.Stop)
+		}
+		stopped := false
+		deadline := time.Now().Add(12 * time.Second)
 		for time.Now().Before(deadline) {
 			cur, qerr := s.Query()
 			if qerr != nil || cur.State == svc.Stopped {
+				stopped = true
 				break
 			}
 			time.Sleep(150 * time.Millisecond)
+		}
+		if !stopped {
+			return fmt.Errorf("scm stop service timed out waiting for %s to reach Stopped state", cfg.Name)
 		}
 	}
 	if err := s.Start(); err != nil {
@@ -210,6 +219,10 @@ func TriggerElevatedServiceInstall() error {
 		uintptr(unsafe.Pointer(dir)),
 		uintptr(swHide),
 	)
+	runtime.KeepAlive(verb)
+	runtime.KeepAlive(target)
+	runtime.KeepAlive(params)
+	runtime.KeepAlive(dir)
 	if ret <= 32 {
 		return fmt.Errorf("запрос прав администратора отменен или не выполнен (code %d: %v)", ret, callErr)
 	}
@@ -295,10 +308,13 @@ func RunWindowsService() error {
 	if IsRunningAsWindowsService() {
 		return svc.Run(WindowsServiceName, &valtisSCMHandler{server: srv})
 	}
-	// Interactive console fallback for manual debugging (still cleans up TUN & WFP on exit).
+	// Interactive console fallback for manual debugging (cleans up TUN & WFP on Ctrl+C / SIGTERM).
 	if err := srv.Start(); err != nil {
 		return err
 	}
 	defer srv.Close()
-	select {}
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	<-sigCh
+	return nil
 }

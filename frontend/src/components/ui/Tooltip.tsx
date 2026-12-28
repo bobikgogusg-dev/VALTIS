@@ -54,9 +54,11 @@ export const Tooltip: React.FC<TooltipProps> = ({
       left = rect.right + gap
     }
 
-    // Clamp horizontally within viewport margins for top/bottom placements
+    // Clamp horizontally for top/bottom and vertically for left/right so tall tooltips never clip offscreen
     if (actualSide === 'top' || actualSide === 'bottom') {
       left = Math.max(96, Math.min(vw - 96, left))
+    } else {
+      top = Math.max(48, Math.min(vh - 48, top))
     }
 
     setCoords({ top, left, actualSide })

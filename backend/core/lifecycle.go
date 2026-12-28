@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -56,10 +57,12 @@ type SingBoxEngine struct {
 	lastUpBytes  int64
 	lastDnBytes  int64
 	lastSampleAt time.Time
-	remoteTUN    RemoteTUNRunner
-	remoteActive bool
-	reloading    bool
-	sessionGen   uint64
+	remoteTUN       RemoteTUNRunner
+	remoteActive    bool
+	remoteFailCount int
+	reloading       bool
+	killSwitchArmed bool
+	sessionGen      uint64
 	xraySidecar  *XraySidecar
 	onCrash      func(reason string)
 	lastCfg      RuntimeConfig
@@ -196,13 +199,50 @@ func (e *SingBoxEngine) handleXrayUnexpectedExit(sc *XraySidecar, errText string
 	if keepKillSwitch {
 		e.appendLogLocked("WARN", "[KILLSWITCH] Fail-closed: WFP-блокировка остается активной после сбоя Xray до переподключения или нажатия «Отключить»")
 	}
-	e.stopLockedWithOptions(keepKillSwitch)
+	_ = e.stopLockedWithOptions(keepKillSwitch)
+	e.killSwitchArmed = keepKillSwitch
+	e.metrics.KillSwitchLocked = keepKillSwitch
 	e.metrics.LastError = msg
+	crashGen := e.sessionGen
 	cb := e.onCrash
 	e.mu.Unlock()
 	if cb != nil {
-		cb(msg)
+		// Guard against delayed crash handler clearing a newer session that already started.
+		e.mu.Lock()
+		stillSame := e.sessionGen == crashGen
+		e.mu.Unlock()
+		if stillSame {
+			cb(msg)
+		}
 	}
+}
+
+func scrubRuntimeError(err error, cfg RuntimeConfig) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	if !cfg.HideServerIP {
+		return msg
+	}
+	for _, h := range append([]string{cfg.Profile.Address, cfg.XrayBypassHost}, cfg.XrayBypassHosts...) {
+		h = strings.TrimSpace(h)
+		if len(h) >= 4 {
+			msg = strings.ReplaceAll(msg, h, "[скрыто]")
+		}
+	}
+	return msg
+}
+
+func scrubRuntimeErrObj(err error, cfg RuntimeConfig) error {
+	if err == nil {
+		return nil
+	}
+	safe := scrubRuntimeError(err, cfg)
+	if safe == err.Error() {
+		return err
+	}
+	return errors.New(safe)
 }
 
 // Start launches the embedded sing-box core with the supplied RuntimeConfig.
@@ -211,14 +251,38 @@ func (e *SingBoxEngine) Start(cfg RuntimeConfig) error {
 	defer e.mu.Unlock()
 
 	if e.inst != nil || e.remoteActive {
-		e.stopLocked()
+		if stopErr := e.stopLockedWithOptions(e.lastCfg.KillSwitch && cfg.KillSwitch); stopErr != nil {
+			safeErr := scrubRuntimeError(stopErr, cfg)
+			e.metrics.LastError = safeErr
+			e.appendLogLocked("ERR", "cannot start new session before previous core stops: "+safeErr)
+			return fmt.Errorf("не удалось остановить предыдущую сессию: %s", safeErr)
+		}
+	}
+	// If switching from KillSwitch-armed state (or post-crash WFP lockout) to a mode without KillSwitch (e.g. System Proxy),
+	// explicitly disarm lingering WFP filters BEFORE starting the new session (fail closed if WFP disarm fails!)
+	if !cfg.KillSwitch && e.killSwitchArmed {
+		for _, h := range e.hooks {
+			if herr := h(state.StateIdle, e.lastCfg); herr != nil {
+				e.metrics.KillSwitchLocked = true
+				safeErr := scrubRuntimeError(herr, cfg)
+				e.metrics.LastError = safeErr
+				e.appendLogLocked("ERR", "[KILLSWITCH] failed to disarm WFP before switching mode: "+safeErr)
+				return fmt.Errorf("не удалось снять WFP Kill Switch перед сменой режима: %s", safeErr)
+			}
+		}
+		e.killSwitchArmed = false
+		e.metrics.KillSwitchLocked = false
 	}
 	e.sessionGen++
 
 	if _, err := e.stateSvc.Transition(state.EventConnectRequested, ""); err != nil {
 		return err
 	}
-	e.appendLogLocked("INFO", fmt.Sprintf("starting core: profile=%s protocol=%s mode=%s", cfg.Profile.Name, cfg.Profile.Protocol, cfg.Mode))
+	safeLogName := cfg.Profile.Name
+	if cfg.HideServerIP {
+		safeLogName = scrubLockedProfileName(safeLogName, cfg.Profile.Address)
+	}
+	e.appendLogLocked("INFO", fmt.Sprintf("starting core: profile=%s protocol=%s mode=%s", safeLogName, cfg.Profile.Protocol, cfg.Mode))
 
 	// Dual-Core routing: profiles using Xray-only transports/encryption (XHTTP / SplitHTTP / ML-KEM-768)
 	// launch bundled Xray-core on a local loopback SOCKS5 port and chain into sing-box for TUN, routing & live stats.
@@ -267,24 +331,29 @@ func (e *SingBoxEngine) Start(cfg RuntimeConfig) error {
 		iface, serr := e.remoteTUN.StartTUN(raw)
 		if serr != nil {
 			stopLaunchedXray()
-			_, _ = e.stateSvc.Transition(state.EventConnectError, serr.Error())
+			safeErr := scrubRuntimeError(serr, cfg)
+			_, _ = e.stateSvc.Transition(state.EventConnectError, safeErr)
 			e.metrics.State = state.StateIdle
-			e.metrics.LastError = serr.Error()
-			e.appendLogLocked("ERR", "service TUN start failed: "+serr.Error())
-			return serr
+			e.metrics.LastError = safeErr
+			e.appendLogLocked("ERR", "service TUN start failed: "+safeErr)
+			return scrubRuntimeErrObj(serr, cfg)
 		}
 		for _, h := range e.hooks {
 			if err := h(state.StateConnecting, cfg); err != nil {
 				_ = e.remoteTUN.StopTUN()
 				stopLaunchedXray()
-				_, _ = e.stateSvc.Transition(state.EventConnectError, err.Error())
+				safeErr := scrubRuntimeError(err, cfg)
+				_, _ = e.stateSvc.Transition(state.EventConnectError, safeErr)
 				e.metrics.State = state.StateIdle
-				e.metrics.LastError = err.Error()
-				e.appendLogLocked("ERR", "fail-closed platform hook rejected service TUN: "+err.Error())
-				return err
+				e.metrics.LastError = safeErr
+				e.appendLogLocked("ERR", "fail-closed platform hook rejected service TUN: "+safeErr)
+				return scrubRuntimeErrObj(err, cfg)
 			}
 		}
 		e.remoteActive = true
+		e.remoteFailCount = 0
+		e.killSwitchArmed = cfg.KillSwitch
+		e.metrics.KillSwitchLocked = false
 		e.xraySidecar = launchedXray
 		if launchedXray != nil {
 			scRef := launchedXray
@@ -299,7 +368,7 @@ func (e *SingBoxEngine) Start(cfg RuntimeConfig) error {
 		e.lastSampleAt = time.Now()
 		_, _ = e.stateSvc.Transition(state.EventConnectSucceeded, "")
 		e.metrics.State = state.StateConnected
-		e.metrics.ActiveProfile = cfg.Profile.Name
+		e.metrics.ActiveProfile = safeLogName
 		e.metrics.Protocol = cfg.Profile.Protocol
 		e.metrics.LastError = ""
 		e.appendLogLocked("INFO", fmt.Sprintf("sing-box TUN adapter active via ValtisNext service (%s)", iface))
@@ -358,11 +427,12 @@ func (e *SingBoxEngine) Start(cfg RuntimeConfig) error {
 			if needsTUN && (strings.Contains(strings.ToLower(err.Error()), "access is denied") || strings.Contains(strings.ToLower(err.Error()), "wintun") || strings.Contains(strings.ToLower(err.Error()), "tun")) {
 				err = fmt.Errorf("не удалось создать TUN-адаптер valtis-tun0: служба ValtisNext не запущена (установите через VALTIS-Setup или кнопку «Установить TUN-службу» в Настройки -> Туннель). Детали: %w", err)
 			}
-			_, _ = e.stateSvc.Transition(state.EventConnectError, err.Error())
+			safeErr := scrubRuntimeError(err, cfg)
+			_, _ = e.stateSvc.Transition(state.EventConnectError, safeErr)
 			e.metrics.State = state.StateIdle
-			e.metrics.LastError = err.Error()
-			e.appendLogLocked("ERR", "sing-box start failed: "+err.Error())
-			return err
+			e.metrics.LastError = safeErr
+			e.appendLogLocked("ERR", "sing-box start failed: "+safeErr)
+			return scrubRuntimeErrObj(err, cfg)
 		}
 	}
 
@@ -372,16 +442,19 @@ func (e *SingBoxEngine) Start(cfg RuntimeConfig) error {
 			_ = inst.Close()
 			cancel()
 			stopLaunchedXray()
-			_, _ = e.stateSvc.Transition(state.EventConnectError, err.Error())
+			safeErr := scrubRuntimeError(err, cfg)
+			_, _ = e.stateSvc.Transition(state.EventConnectError, safeErr)
 			e.metrics.State = state.StateIdle
-			e.metrics.LastError = err.Error()
-			e.appendLogLocked("ERR", "fail-closed platform hook rejected connection: "+err.Error())
-			return err
+			e.metrics.LastError = safeErr
+			e.appendLogLocked("ERR", "fail-closed platform hook rejected connection: "+safeErr)
+			return scrubRuntimeErrObj(err, cfg)
 		}
 	}
 
 	e.inst = inst
 	e.cancel = cancel
+	e.killSwitchArmed = cfg.KillSwitch
+	e.metrics.KillSwitchLocked = false
 	e.xraySidecar = launchedXray
 	if launchedXray != nil {
 		scRef := launchedXray
@@ -398,7 +471,7 @@ func (e *SingBoxEngine) Start(cfg RuntimeConfig) error {
 	_, _ = e.stateSvc.Transition(state.EventConnectSucceeded, "")
 
 	e.metrics.State = state.StateConnected
-	e.metrics.ActiveProfile = cfg.Profile.Name
+	e.metrics.ActiveProfile = safeLogName
 	e.metrics.Protocol = cfg.Profile.Protocol
 	e.metrics.LastError = ""
 	e.appendLogLocked("INFO", "sing-box core connected")
@@ -425,23 +498,52 @@ func (e *SingBoxEngine) EndReload() {
 	e.mu.Unlock()
 }
 
-// Stop shuts down the active sing-box instance cleanly and notifies platform hooks.
+// MarkKillSwitchLocked explicitly surfaces an active fail-closed WFP lockout to the UI
+// (e.g. after a failed server switch while Kill Switch stayed armed).
+func (e *SingBoxEngine) MarkKillSwitchLocked() {
+	e.mu.Lock()
+	e.killSwitchArmed = true
+	e.metrics.KillSwitchLocked = true
+	e.mu.Unlock()
+}
+
+// SessionGen returns the monotonic session generation counter for crash-callback staleness checks.
+func (e *SingBoxEngine) SessionGen() uint64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.sessionGen
+}
+
+// Stop shuts down the active sing-box instance cleanly, disarms WFP Kill Switch, and propagates teardown errors.
 func (e *SingBoxEngine) Stop() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.stopLocked()
-	return nil
+	return e.stopLocked()
 }
 
-func (e *SingBoxEngine) stopLocked() {
-	e.stopLockedWithOptions(false)
+// stopWithFailClosed stops the running core while keeping WFP Kill Switch armed fail-closed.
+func (e *SingBoxEngine) stopWithFailClosed() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.reloading = false
+	return e.stopLockedWithOptions(true)
 }
 
-func (e *SingBoxEngine) stopLockedWithOptions(keepKillSwitch bool) {
+func (e *SingBoxEngine) stopLocked() error {
+	return e.stopLockedWithOptions(false)
+}
+
+func (e *SingBoxEngine) stopLockedWithOptions(keepKillSwitch bool) error {
 	e.sessionGen++
+	var firstErr error
 	if e.remoteActive && e.remoteTUN != nil {
-		_ = e.remoteTUN.StopTUN()
-		e.remoteActive = false
+		if err := e.remoteTUN.StopTUN(); err != nil {
+			firstErr = fmt.Errorf("stop service TUN failed: %w", err)
+			e.appendLogLocked("ERR", "[TUN] "+firstErr.Error())
+		} else {
+			e.remoteActive = false
+			e.remoteFailCount = 0
+		}
 	}
 	if e.trafficMgr != nil {
 		e.trafficMgr.CloseAllConnections()
@@ -475,16 +577,47 @@ func (e *SingBoxEngine) stopLockedWithOptions(keepKillSwitch bool) {
 	// During atomic hot-reload, autopilot gear shift, or unexpected Xray crash with Kill Switch ON,
 	// keep WFP Kill Switch ARMED fail-closed (never drop firewall to StateIdle until explicit Disconnect!).
 	if !e.reloading && !keepKillSwitch {
+		hookFailed := false
 		for _, h := range e.hooks {
-			_ = h(state.StateIdle, e.lastCfg)
+			if herr := h(state.StateIdle, e.lastCfg); herr != nil {
+				hookFailed = true
+				if firstErr == nil {
+					firstErr = fmt.Errorf("kill switch disarm failed: %w", herr)
+				}
+				e.appendLogLocked("ERR", "[KILLSWITCH] disarm failed: "+herr.Error())
+			}
 		}
+		if !hookFailed {
+			e.killSwitchArmed = false
+			e.metrics.KillSwitchLocked = false
+		} else {
+			e.metrics.KillSwitchLocked = e.killSwitchArmed
+		}
+	} else if keepKillSwitch {
+		e.killSwitchArmed = true
+		e.metrics.KillSwitchLocked = true
 	}
+	return firstErr
 }
 
-// Reload atomically stops and restarts the core with updated configuration.
+// Reload atomically stops and restarts the core with updated configuration while keeping WFP Kill Switch armed.
 func (e *SingBoxEngine) Reload(cfg RuntimeConfig) error {
-	_ = e.Stop()
-	return e.Start(cfg)
+	e.mu.Lock()
+	keepKS := e.lastCfg.KillSwitch || cfg.KillSwitch
+	e.reloading = true
+	_ = e.stopLockedWithOptions(keepKS)
+	e.mu.Unlock()
+
+	err := e.Start(cfg)
+
+	e.mu.Lock()
+	e.reloading = false
+	if err != nil && (cfg.KillSwitch || e.killSwitchArmed) {
+		e.killSwitchArmed = true
+		e.metrics.KillSwitchLocked = true
+	}
+	e.mu.Unlock()
+	return err
 }
 
 // Status returns the authoritative state machine status.
@@ -523,14 +656,68 @@ func (e *SingBoxEngine) TrafficSnapshot() TrafficSnapshot {
 		// Perform LocalSystem named-pipe IPC strictly OUTSIDE e.mu.Lock() so UI/Stop never stall on IPC!
 		snap, err := remoteClient.TUNMetrics()
 		if err != nil {
-			e.mu.Lock()
-			stillValid := e.metrics.State == state.StateConnected && e.sessionGen == gen
-			e.mu.Unlock()
-			if !stillValid {
-				return TrafficSnapshot{Connections: []ActiveConnection{}}
+			confirmedDead := strings.Contains(strings.ToLower(err.Error()), "tun session inactive")
+			if !confirmedDead {
+				e.mu.Lock()
+				stillValid := e.metrics.State == state.StateConnected && e.sessionGen == gen
+				if stillValid {
+					e.remoteFailCount++
+				}
+				fails := e.remoteFailCount
+				e.mu.Unlock()
+				if !stillValid {
+					return TrafficSnapshot{Connections: []ActiveConnection{}}
+				}
+				if fails < 2 {
+					return fallbackSnap
+				}
+				// Verify with explicit TUNStatus before tearing down so two slow telemetry timeouts never kill a healthy TUN!
+				if act, _, serr := remoteClient.TUNStatus(); serr == nil && act {
+					e.mu.Lock()
+					if e.sessionGen == gen {
+						e.remoteFailCount = 0
+					}
+					e.mu.Unlock()
+					return fallbackSnap
+				}
+				// Best-effort cleanup of any wedged service TUN before transitioning out of CONNECTED
+				_ = remoteClient.StopTUN()
 			}
-			return fallbackSnap
+			var crashCB func(string)
+			var crashMsg string
+			e.mu.Lock()
+			if e.metrics.State == state.StateConnected && e.sessionGen == gen {
+				e.remoteActive = false
+				e.remoteFailCount = 0
+				if e.xraySidecar != nil {
+					e.xraySidecar.Stop()
+					e.xraySidecar = nil
+				}
+				e.metrics.State = state.StateIdle
+				e.metrics.DownBps = 0
+				e.metrics.UpBps = 0
+				e.metrics.ActiveConns = 0
+				e.metrics.KillSwitchLocked = e.killSwitchArmed
+				crashMsg = "Служба ValtisNext остановлена или перезапущена: TUN-туннель отключен"
+				e.metrics.LastError = crashMsg
+				_, _ = e.stateSvc.Transition(state.EventDisconnect, crashMsg)
+				e.appendLogLocked("ERR", "[TUN] "+crashMsg)
+				crashCB = e.onCrash
+			}
+			e.mu.Unlock()
+			if crashCB != nil {
+				e.mu.Lock()
+				stillSame := e.sessionGen == gen && e.metrics.State == state.StateIdle
+				e.mu.Unlock()
+				if stillSame {
+					crashCB(crashMsg)
+				}
+			}
+			return TrafficSnapshot{Connections: []ActiveConnection{}}
 		}
+		e.mu.Lock()
+		e.remoteFailCount = 0
+		e.mu.Unlock()
 		totalUp = snap.TotalUpBytes
 		totalDown = snap.TotalDownBytes
 		directUp = snap.DirectUpBytes

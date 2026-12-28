@@ -193,7 +193,9 @@ func effectiveSubTSPUIsolated(sub Subscription, globalTSPU SubscriptionTSPUConfi
 			c.Normalize()
 			return c, true
 		}
-		c := globalTSPU
+		// Fail-closed (13m6): when LockTSPU=true without explicit OwnerTSPU, enforce safe built-in TSPU defaults
+		// (NEVER inherit user-mutable globalTSPU!).
+		c := tuningToSubscriptionTSPU(packet.DefaultTuningConfig())
 		c.Enabled = true
 		c.Normalize()
 		return c, true
@@ -368,10 +370,13 @@ func (s *CoreService) UpdateSubscriptionTSPU(subID string, cfg SubscriptionTSPUC
 	s.saveToDiskLocked()
 
 	shouldReload := false
-	activeID := s.activeProfileID
-	if s.engine != nil && s.engine.Status().State == state.StateConnected && activeID != "" {
+	runID := strings.TrimSpace(s.runningProfileID)
+	if runID == "" {
+		runID = strings.TrimSpace(s.activeProfileID)
+	}
+	if s.engine != nil && s.engine.Status().State == state.StateConnected && runID != "" {
 		for _, p := range s.profiles {
-			if p.ID == activeID && p.SubID == target {
+			if p.ID == runID && p.SubID == target {
 				shouldReload = true
 				break
 			}
@@ -420,10 +425,13 @@ func (s *CoreService) ResetSubscriptionTSPU(subID string) (TSPUGovernanceView, e
 	s.subscriptions[foundIdx].TSPUUserTouched = false
 	s.saveToDiskLocked()
 	shouldReload := false
-	activeID := s.activeProfileID
-	if s.engine != nil && s.engine.Status().State == state.StateConnected && activeID != "" {
+	runID := strings.TrimSpace(s.runningProfileID)
+	if runID == "" {
+		runID = strings.TrimSpace(s.activeProfileID)
+	}
+	if s.engine != nil && s.engine.Status().State == state.StateConnected && runID != "" {
 		for _, p := range s.profiles {
-			if p.ID == activeID && p.SubID == target {
+			if p.ID == runID && p.SubID == target {
 				shouldReload = true
 				break
 			}

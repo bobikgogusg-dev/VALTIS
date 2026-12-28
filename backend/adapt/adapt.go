@@ -93,11 +93,21 @@ func CompareDevices(local, peer DeviceProbeSummary) ComparisonVerdict {
 			}
 		}
 		if local.TCPOK && !local.ProtoOK {
+			pLow := strings.ToLower(strings.TrimSpace(local.Protocol))
+			isUDPProto := pLow == "hysteria2" || pLow == "hy2" || pLow == "tuic" || pLow == "wireguard" || pLow == "wg" || pLow == "quic"
+			if isUDPProto {
+				return ComparisonVerdict{
+					Diverged:   true,
+					CauseCode:  "udp_blocked",
+					Summary:    fmt.Sprintf("На этом устройстве: TCP OK, %s FAIL; на %s: %s OK -> причина: оператор или файрвол блокирует UDP", protoName, peer.DeviceName, protoName),
+					Suggestion: "Переключитесь на TCP-протокол (XHTTP Anti-16KB, Vision REALITY или AnyTLS)",
+				}
+			}
 			return ComparisonVerdict{
 				Diverged:   true,
-				CauseCode:  "udp_blocked",
-				Summary:    fmt.Sprintf("На этом устройстве: TCP OK, %s FAIL; на %s: %s OK -> причина: оператор или файрвол блокирует UDP", protoName, peer.DeviceName, protoName),
-				Suggestion: "Переключите передачу VALTIS-Aegis на XHTTP Anti-16KB или AnyTLS (TCP)",
+				CauseCode:  "protocol_dpi_block",
+				Summary:    fmt.Sprintf("На этом устройстве: TCP OK, %s FAIL; на %s: %s OK -> причина: DPI режет рукопожатие протокола или неверный ключ/время ОС", protoName, peer.DeviceName, protoName),
+				Suggestion: "Синхронизируйте системное время, обновите подписку или переключите транспорт (XHTTP / gRPC / RU-мост)",
 			}
 		}
 		if !local.TCPOK {
@@ -265,11 +275,14 @@ var knownQueryParams = map[string]bool{
 var supportedSchemes = map[string]bool{
 	"vless": true, "vmess": true, "ss": true, "trojan": true,
 	"hysteria2": true, "hy2": true, "tuic": true,
+	"wireguard": true, "wg": true, "vpn": true,
+	"socks": true, "socks5": true,
 	"valtis-aegis": true, "aegis": true, "anytls": true,
 	"http": true, "https": true, "happ": true, "v2raytun": true,
+	"valtis": true, "hiddify": true, "streisand": true, "v2box": true, "throne": true,
 }
 
-// ValidateURI checks URI / Base64 / JSON subscription input with friendly diagnostics
+// ValidateURI checks URI / multiline URI list / Base64 / JSON subscription input with friendly diagnostics
 // (never "unknown deeplink") and logs unknown query parameters without failing.
 func ValidateURI(raw string) URIValidationResult {
 	s := strings.TrimSpace(raw)
@@ -283,6 +296,23 @@ func ValidateURI(raw string) URIValidationResult {
 			return URIValidationResult{Valid: false, Scheme: "json", ErrorMsg: fmt.Sprintf("Некорректный JSON-конфиг: %v", err)}
 		}
 		return URIValidationResult{Valid: true, Scheme: "json"}
+	}
+	// Multiline list of URIs / comments: validate the first non-comment URI line cleanly
+	if strings.ContainsAny(s, "\r\n") {
+		var firstLine string
+		for _, ln := range strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n") {
+			t := strings.TrimSpace(ln)
+			if t == "" || strings.HasPrefix(t, "#") {
+				continue
+			}
+			if strings.Contains(t, "://") {
+				firstLine = t
+				break
+			}
+		}
+		if firstLine != "" {
+			return ValidateURI(firstLine)
+		}
 	}
 	// Base64 subscription blob (no scheme prefix)
 	if !strings.Contains(s, "://") {

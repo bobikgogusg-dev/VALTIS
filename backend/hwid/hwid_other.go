@@ -52,10 +52,8 @@ func detectDeviceInfo() DeviceInfo {
 	case "freebsd":
 		osName = "FreeBSD"
 	}
-	model := strings.TrimSpace(host)
-	if model == "" {
-		model = osName + " " + runtime.GOARCH
-	}
+	// Never leak the user's real OS hostname in HTTP headers (match Windows privacy policy).
+	model := osName + " " + runtime.GOARCH
 
 	return DeviceInfo{
 		HWID:        hashHWID(seed),

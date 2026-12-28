@@ -19,6 +19,7 @@ import (
 	utls "github.com/metacubex/utls"
 
 	"valtis-next/backend/packet"
+	"valtis-next/backend/probe"
 )
 
 var (
@@ -104,17 +105,23 @@ func (c *SubscriptionTSPUConfig) Normalize() {
 	}
 }
 
-// SubscriptionUpdateCard represents an owner-authored update / changelog card
+// SubscriptionUpdateCard represents an owner-authored update / announcement card
 // delivered via subscription headers (`valtis-updates` / `x-valtis-updates` / `valtis-update-title`).
-// Users can hide/collapse the card; unread updates glow the notification bell badge on the subscription header.
+// Owners can set priority: "optional" (по желанию), "prominent" (заметный значок !), or "mandatory"
+// (принудительный: открывает окно объявления и требует подтвердить прочтение).
 type SubscriptionUpdateCard struct {
-	ID    string `json:"id"`
-	Title string `json:"title"`
-	Body  string `json:"body"`
-	Badge string `json:"badge,omitempty"` // e.g. "NEW", "ВАЖНО", "v2.0"
-	Tone  string `json:"tone,omitempty"`  // "info" | "success" | "warn"
-	Date  string `json:"date,omitempty"`  // e.g. "26.12.2026"
-	URL   string `json:"url,omitempty"`   // validated https:// / http:// / tg:// link
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Body        string `json:"body"`
+	Badge       string `json:"badge,omitempty"`       // e.g. "NEW", "ВАЖНО", "v2.0"
+	Tone        string `json:"tone,omitempty"`        // "info" | "success" | "warn"
+	Priority    string `json:"priority,omitempty"`    // "optional" | "prominent" | "mandatory"
+	Mandatory   bool   `json:"mandatory,omitempty"`   // true when owner requires opening/acknowledging
+	AccentColor string `json:"accentColor,omitempty"` // optional #RRGGBB custom owner accent
+	Icon        string `json:"icon,omitempty"`        // "exclamation" | "bell" | "megaphone" | "sparkles" | "shield" | "flame"
+	ButtonLabel string `json:"buttonLabel,omitempty"` // optional CTA button text for URL
+	Date        string `json:"date,omitempty"`        // e.g. "26.12.2026"
+	URL         string `json:"url,omitempty"`         // validated https:// / http:// / tg:// link
 }
 
 // SubscriptionRefreshDiff records exact additions, removals, parameter updates, and preserved user edits after refreshing a subscription.
@@ -179,6 +186,7 @@ type Subscription struct {
 	UpdatesHash         string                   `json:"updatesHash,omitempty"`
 	UpdatesReadHash     string                   `json:"updatesReadHash,omitempty"`
 	UpdatesHidden       bool                     `json:"updatesHidden,omitempty"`
+	usedFallbackUA      bool
 }
 
 // FetchOptions controls HWID, User-Agent spoofing, and optional active-tunnel proxy routing
@@ -288,8 +296,11 @@ func IsSubscriptionURL(s string) bool {
 	if u.User != nil && (u.Path == "" || u.Path == "/") && u.RawQuery == "" {
 		return false
 	}
-	if net.ParseIP(u.Hostname()) != nil && u.Port() != "" && (u.Path == "" || u.Path == "/") && u.RawQuery == "" {
-		return false
+	if p := u.Port(); p != "" && (u.Path == "" || u.Path == "/") && u.RawQuery == "" {
+		// Standalone HTTP(S) proxy on explicit non-standard port (or IP:port) is a proxy node, not a subscription URL.
+		if net.ParseIP(u.Hostname()) != nil || (p != "80" && p != "443") {
+			return false
+		}
 	}
 	return true
 }
@@ -309,6 +320,7 @@ func FetchSubscriptionContext(ctx context.Context, subURL string, opts FetchOpti
 		ctx = context.Background()
 	}
 	uaList := []string{
+		"Valtis/1.5.0",
 		"Valtis/1.5.0 (Happ/4.7.2; sing-box; v2rayN; HiddifyNext)",
 		"Happ/4.7.2/Windows",
 		"v2rayN/7.10",
@@ -335,6 +347,9 @@ func FetchSubscriptionContext(ctx context.Context, subURL string, opts FetchOpti
 		// First try Chrome uTLS fingerprint on public HTTPS, falling back to standard TLS if needed.
 		sub, profs, err := fetchSubOnce(ctx, subURL, ua, opts, true)
 		if err == nil {
+			if sub != nil && idx > 0 {
+				sub.usedFallbackUA = true
+			}
 			return sub, profs, nil
 		}
 		if strings.Contains(err.Error(), "HTTP 503") || strings.Contains(err.Error(), "HTTP 502") || strings.Contains(err.Error(), "HTTP 429") || strings.Contains(err.Error(), "utls") {
@@ -345,6 +360,9 @@ func FetchSubscriptionContext(ctx context.Context, subURL string, opts FetchOpti
 			case <-time.After(time.Duration(250+idx*150) * time.Millisecond):
 			}
 			if sub2, profs2, err2 := fetchSubOnce(ctx, subURL, ua, opts, false); err2 == nil {
+				if sub2 != nil && idx > 0 {
+					sub2.usedFallbackUA = true
+				}
 				return sub2, profs2, nil
 			} else {
 				err = err2
@@ -364,46 +382,107 @@ func FetchSubscriptionContext(ctx context.Context, subURL string, opts FetchOpti
 	return nil, nil, lastErr
 }
 
-func dialUTLSChromeHTTP11(ctx context.Context, network, addr string) (net.Conn, error) {
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		host = addr
+var errURLScrubRe = regexp.MustCompile(`(?i)\b(?:https?|socks5?)://[^\s"'<>]+`)
+
+func sanitizeNetworkError(err error, subURL string) string {
+	if err == nil {
+		return ""
 	}
-	rawConn, err := (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext(ctx, network, addr)
-	if err != nil {
-		return nil, err
+	s := err.Error()
+	if subURL != "" {
+		s = strings.ReplaceAll(s, subURL, redactURLForLog(subURL))
 	}
-	spec, err := utls.UTLSIdToSpec(utls.HelloChrome_Auto)
-	if err != nil {
-		_ = rawConn.Close()
-		return nil, err
-	}
-	for _, ext := range spec.Extensions {
-		if alpn, ok := ext.(*utls.ALPNExtension); ok {
-			alpn.AlpnProtocols = []string{"http/1.1"}
-		}
-	}
-	uConn := utls.UClient(rawConn, &utls.Config{
-		ServerName: host,
-		MinVersion: tls.VersionTLS12,
-	}, utls.HelloCustom)
-	if err := uConn.ApplyPreset(&spec); err != nil {
-		_ = rawConn.Close()
-		return nil, err
-	}
-	if err := uConn.HandshakeContext(ctx); err != nil {
-		_ = rawConn.Close()
-		return nil, fmt.Errorf("utls handshake: %w", err)
-	}
-	return uConn, nil
+	s = errURLScrubRe.ReplaceAllStringFunc(s, func(m string) string {
+		return redactURLForLog(m)
+	})
+	return s
 }
 
-func buildSubscriptionHTTPTransport(proxyRaw string, useChromeUTLS bool, targetHost string) (*http.Transport, error) {
+func dialSafePublicTCP(ctx context.Context, dialer *net.Dialer, network, addr string, allowLoopback bool) (net.Conn, error) {
+	if allowLoopback {
+		return dialer.DialContext(ctx, network, addr)
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" || h == "localhost" || strings.HasSuffix(h, ".localhost") ||
+		strings.HasSuffix(h, ".local") || strings.HasSuffix(h, ".internal") ||
+		strings.HasSuffix(h, ".lan") || strings.HasSuffix(h, ".home.arpa") {
+		return nil, errors.New("connection to internal host blocked (SSRF protection)")
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		if probe.IsPrivateOrRestrictedIP(ip) {
+			return nil, errors.New("connection to private/restricted IP blocked (SSRF protection)")
+		}
+		return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+	}
+	ips, err := net.DefaultResolver.LookupIPAddr(ctx, h)
+	if err != nil || len(ips) == 0 {
+		if err != nil {
+			return nil, err
+		}
+		return nil, errors.New("dns lookup returned no addresses")
+	}
+	var allowed net.IP
+	for _, ip := range ips {
+		if probe.IsPrivateOrRestrictedIP(ip.IP) {
+			return nil, errors.New("resolved private/restricted IP blocked (SSRF protection)")
+		}
+		if allowed == nil {
+			allowed = ip.IP
+		}
+	}
+	return dialer.DialContext(ctx, network, net.JoinHostPort(allowed.String(), port))
+}
+
+func dialUTLSChromeHTTP11Safe(allowLoopback bool) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			host = addr
+		}
+		rawConn, err := dialSafePublicTCP(ctx, dialer, network, addr, allowLoopback)
+		if err != nil {
+			return nil, err
+		}
+		spec, err := utls.UTLSIdToSpec(utls.HelloChrome_Auto)
+		if err != nil {
+			_ = rawConn.Close()
+			return nil, err
+		}
+		for _, ext := range spec.Extensions {
+			if alpn, ok := ext.(*utls.ALPNExtension); ok {
+				alpn.AlpnProtocols = []string{"http/1.1"}
+			}
+		}
+		uConn := utls.UClient(rawConn, &utls.Config{
+			ServerName: host,
+			MinVersion: tls.VersionTLS12,
+		}, utls.HelloCustom)
+		if err := uConn.ApplyPreset(&spec); err != nil {
+			_ = rawConn.Close()
+			return nil, err
+		}
+		if err := uConn.HandshakeContext(ctx); err != nil {
+			_ = rawConn.Close()
+			return nil, fmt.Errorf("utls handshake: %w", err)
+		}
+		return uConn, nil
+	}
+}
+
+func buildSubscriptionHTTPTransport(proxyRaw string, useChromeUTLS bool, targetHost string, allowLoopback bool) (*http.Transport, error) {
+	baseDialer := &net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
 	tr := &http.Transport{
-		DialContext: (&net.Dialer{
-			Timeout:   10 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return dialSafePublicTCP(ctx, baseDialer, network, addr, allowLoopback)
+		},
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 15 * time.Second,
 		ForceAttemptHTTP2:     true,
@@ -412,8 +491,9 @@ func buildSubscriptionHTTPTransport(proxyRaw string, useChromeUTLS bool, targetH
 	if p := strings.TrimSpace(proxyRaw); p != "" {
 		pu, err := url.Parse(p)
 		if err != nil || pu.Host == "" {
-			return nil, fmt.Errorf("некорректный адрес локального VPN-прокси %q (прямой обход заблокирован)", p)
+			return nil, errors.New("некорректный адрес локального VPN-прокси (прямой обход заблокирован)")
 		}
+		tr.DialContext = baseDialer.DialContext
 		tr.Proxy = http.ProxyURL(pu)
 		return tr, nil
 	}
@@ -432,9 +512,12 @@ func buildSubscriptionHTTPTransport(proxyRaw string, useChromeUTLS bool, targetH
 	}
 	if useChromeUTLS && !isLocal && !hasEnvProxy {
 		tr.ForceAttemptHTTP2 = false
-		tr.DialTLSContext = dialUTLSChromeHTTP11
+		tr.DialTLSContext = dialUTLSChromeHTTP11Safe(allowLoopback)
 	} else {
 		tr.Proxy = http.ProxyFromEnvironment
+		if hasEnvProxy {
+			tr.DialContext = baseDialer.DialContext
+		}
 	}
 	return tr, nil
 }
@@ -444,14 +527,12 @@ func fetchSubOnce(ctx context.Context, subURL, ua string, opts FetchOptions, use
 	if perr != nil || origURL.Host == "" {
 		return nil, nil, fmt.Errorf("некорректный URL подписки")
 	}
-	// Reject plaintext http:// for non-loopback subscription hosts (prevents ISP HWID/token interception)
-	if strings.EqualFold(origURL.Scheme, "http") {
-		h := strings.ToLower(origURL.Hostname())
-		if h != "127.0.0.1" && h != "localhost" && h != "::1" {
-			return nil, nil, errors.New("незащищенная подписка http:// заблокирована (используйте https://)")
-		}
+	origHostLow := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(origURL.Hostname()), "."))
+	origIsLoopback := origHostLow == "127.0.0.1" || origHostLow == "localhost" || origHostLow == "::1"
+	if strings.EqualFold(origURL.Scheme, "http") && !origIsLoopback {
+		return nil, nil, errors.New("незащищенная подписка http:// заблокирована (используйте https://)")
 	}
-	tr, terr := buildSubscriptionHTTPTransport(opts.ProxyURL, useChromeUTLS && strings.EqualFold(origURL.Scheme, "https"), origURL.Hostname())
+	tr, terr := buildSubscriptionHTTPTransport(opts.ProxyURL, useChromeUTLS && strings.EqualFold(origURL.Scheme, "https"), origURL.Hostname(), origIsLoopback)
 	if terr != nil {
 		return nil, nil, terr
 	}
@@ -463,16 +544,32 @@ func fetchSubOnce(ctx context.Context, subURL, ua string, opts FetchOptions, use
 			if len(via) >= 5 {
 				return errors.New("too many redirects")
 			}
-			// Block HTTPS -> HTTP protocol downgrade on redirects
-			if strings.EqualFold(origURL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
-				return errors.New("redirect downgrade from https to http blocked")
+			// Block HTTPS -> HTTP protocol downgrade and loopback-http -> external-http redirect
+			if !strings.EqualFold(req.URL.Scheme, "https") {
+				rh := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(req.URL.Hostname()), "."))
+				if !origIsLoopback || (rh != "127.0.0.1" && rh != "localhost" && rh != "::1") {
+					return errors.New("redirect to plaintext http blocked")
+				}
 			}
-			// Strip device fingerprint headers on cross-origin redirects
+			// Block SSRF redirects to loopback/private/link-local/metadata addresses when original URL was public
+			if !origIsLoopback {
+				rh := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(req.URL.Hostname()), "."))
+				if rh == "" || rh == "localhost" || strings.HasSuffix(rh, ".localhost") ||
+					strings.HasSuffix(rh, ".local") || strings.HasSuffix(rh, ".internal") ||
+					strings.HasSuffix(rh, ".lan") || strings.HasSuffix(rh, ".home.arpa") {
+					return errors.New("redirect to internal host blocked (SSRF protection)")
+				}
+				if rip := net.ParseIP(rh); rip != nil && probe.IsPrivateOrRestrictedIP(rip) {
+					return errors.New("redirect to private IP blocked (SSRF protection)")
+				}
+			}
+			// Strip device fingerprint headers and Referer (prevents subscription token leak!) on cross-origin redirects
 			if !strings.EqualFold(req.URL.Host, origURL.Host) {
 				req.Header.Del("x-hwid")
 				req.Header.Del("x-device-os")
 				req.Header.Del("x-ver-os")
 				req.Header.Del("x-device-model")
+				req.Header.Del("Referer")
 			}
 			return nil
 		},
@@ -499,13 +596,20 @@ func fetchSubOnce(ctx context.Context, subURL, ua string, opts FetchOptions, use
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, nil, fmt.Errorf("Ошибка сети: %w", err)
+		return nil, nil, fmt.Errorf("Ошибка сети: %s", sanitizeNetworkError(err, subURL))
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 16*1024*1024))
+	const maxSubBodyBytes = 16 * 1024 * 1024
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSubBodyBytes+1))
 	if err != nil {
-		return nil, nil, fmt.Errorf("Ошибка чтения ответа: %w", err)
+		return nil, nil, fmt.Errorf("Ошибка чтения ответа: %s", sanitizeNetworkError(err, subURL))
+	}
+	if len(body) > maxSubBodyBytes {
+		return nil, nil, errors.New("размер подписки превышает безопасный лимит 16 МБ (обновление отменено во избежание потери локаций)")
+	}
+	if resp.StatusCode == http.StatusPartialContent || strings.TrimSpace(resp.Header.Get("Content-Range")) != "" {
+		return nil, nil, errors.New("сервер подписки вернул неполный ответ (HTTP 206 Partial Content); обновление отменено ради сохранности локаций")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, nil, fmt.Errorf("Сервер подписки вернул HTTP %d", resp.StatusCode)
@@ -545,11 +649,11 @@ func looksLikeHTML(s string) bool {
 }
 
 func extractSubTitle(h http.Header, rawURL string) string {
-	if t := decodeSubMetaValue(h.Get("profile-title")); t != "" {
+	if t := sanitizeMetadataText(decodeSubMetaValue(h.Get("profile-title")), 128); t != "" {
 		return t
 	}
 	if u, err := url.Parse(rawURL); err == nil && u.Hostname() != "" {
-		return u.Hostname()
+		return sanitizeMetadataText(u.Hostname(), 128)
 	}
 	return "Subscription"
 }
@@ -561,12 +665,15 @@ func decodeSubMetaValue(raw string) string {
 	if t == "" {
 		return ""
 	}
+	wasBase64 := false
 	if strings.HasPrefix(strings.ToLower(t), "base64:") {
 		if dec, ok := tryDecodeBase64Any(strings.TrimSpace(t[7:])); ok && strings.TrimSpace(dec) != "" {
 			t = strings.TrimSpace(dec)
+			wasBase64 = true
 		}
 	}
-	if strings.Contains(t, "%") && !strings.HasPrefix(strings.ToLower(t), "http://") && !strings.HasPrefix(strings.ToLower(t), "https://") && !strings.HasPrefix(strings.ToLower(t), "tg://") {
+	// Never double-unescape base64 payloads (preserves valid percent-encoded URLs like %D0%... inside JSON updates!)
+	if !wasBase64 && strings.Contains(t, "%") && !strings.HasPrefix(strings.ToLower(t), "http://") && !strings.HasPrefix(strings.ToLower(t), "https://") && !strings.HasPrefix(strings.ToLower(t), "tg://") {
 		if unesc, err := url.PathUnescape(t); err == nil && strings.TrimSpace(unesc) != "" {
 			t = strings.TrimSpace(unesc)
 		}
@@ -623,23 +730,61 @@ func parseOwnerUpdatesMetadata(pickMeta func(keys ...string) string, sub *Subscr
 		}
 	}
 
-	// Format B: Simple individual headers (`valtis-update-title` + `valtis-update-body` + optional badge/tone/date/url)
+	// Format B: Simple individual headers (`valtis-update-title` + `valtis-update-body` + optional badge/tone/priority/mandatory/color/icon/date/url)
 	uTitle := strings.TrimSpace(pickMeta("valtis-update-title", "x-valtis-update-title", "update-title", "announce-title"))
 	uBody := strings.TrimSpace(pickMeta("valtis-update-body", "x-valtis-update-body", "update-body", "announce-body"))
+	defaultPriority := strings.ToLower(strings.TrimSpace(pickMeta("valtis-update-priority", "x-valtis-update-priority", "update-priority", "announce-priority")))
+	defaultMandatory := false
+	if rawMand := pickMeta("valtis-update-mandatory", "x-valtis-update-mandatory", "update-mandatory", "announce-mandatory"); rawMand != "" {
+		if v, ok := parseMetaBool(rawMand); ok && v {
+			defaultMandatory = true
+		}
+	}
+	defaultColor := strings.ToUpper(strings.TrimSpace(pickMeta("valtis-update-color", "x-valtis-update-color", "announce-color")))
+	defaultIcon := strings.ToLower(strings.TrimSpace(pickMeta("valtis-update-icon", "x-valtis-update-icon", "announce-icon")))
+	defaultBtnLabel := strings.TrimSpace(pickMeta("valtis-update-button", "x-valtis-update-button", "announce-button"))
+
 	if uTitle != "" || uBody != "" {
 		uBody = strings.ReplaceAll(uBody, `\n`, "\n")
 		parsed = append(parsed, SubscriptionUpdateCard{
-			Title: firstNonEmpty(uTitle, "Объявление"),
-			Body:  uBody,
-			Badge: strings.TrimSpace(pickMeta("valtis-update-badge", "x-valtis-update-badge")),
-			Tone:  strings.TrimSpace(pickMeta("valtis-update-tone", "x-valtis-update-tone")),
-			Date:  strings.TrimSpace(pickMeta("valtis-update-date", "x-valtis-update-date")),
-			URL:   strings.TrimSpace(pickMeta("valtis-update-url", "x-valtis-update-url", "announce-url")),
+			Title:       firstNonEmpty(uTitle, "Объявление"),
+			Body:        uBody,
+			Badge:       strings.TrimSpace(pickMeta("valtis-update-badge", "x-valtis-update-badge")),
+			Tone:        strings.TrimSpace(pickMeta("valtis-update-tone", "x-valtis-update-tone")),
+			Priority:    defaultPriority,
+			Mandatory:   defaultMandatory,
+			AccentColor: defaultColor,
+			Icon:        defaultIcon,
+			ButtonLabel: defaultBtnLabel,
+			Date:        strings.TrimSpace(pickMeta("valtis-update-date", "x-valtis-update-date")),
+			URL:         strings.TrimSpace(pickMeta("valtis-update-url", "x-valtis-update-url", "announce-url")),
 		})
 	}
 
 	if len(parsed) == 0 {
 		return
+	}
+
+	normalizeUpdatePriority := func(raw string, mandatory bool) (string, bool) {
+		if mandatory {
+			return "mandatory", true
+		}
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "mandatory", "force", "required", "critical", "принудительно":
+			return "mandatory", true
+		case "prominent", "high", "important", "notice", "заметно":
+			return "prominent", false
+		default:
+			return "optional", false
+		}
+	}
+	normalizeUpdateIcon := func(raw string) string {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "exclamation", "bell", "megaphone", "sparkles", "shield", "flame":
+			return strings.ToLower(strings.TrimSpace(raw))
+		default:
+			return ""
+		}
 	}
 
 	const maxUpdateCards = 5
@@ -660,22 +805,35 @@ func parseOwnerUpdatesMetadata(pickMeta func(keys ...string) string, sub *Subscr
 		badge := sanitizeMetadataText(c.Badge, 24)
 		dateStr := sanitizeMetadataText(c.Date, 32)
 		tone := sanitizeUpdateTone(c.Tone)
+		rawPrio := firstNonEmpty(c.Priority, defaultPriority)
+		prio, isMand := normalizeUpdatePriority(rawPrio, c.Mandatory || defaultMandatory)
+		color := strings.ToUpper(strings.TrimSpace(firstNonEmpty(c.AccentColor, defaultColor)))
+		if !hexColorRe.MatchString(color) {
+			color = ""
+		}
+		icon := normalizeUpdateIcon(firstNonEmpty(c.Icon, defaultIcon))
+		btnLabel := sanitizeMetadataText(firstNonEmpty(c.ButtonLabel, defaultBtnLabel), 32)
 		safeURL := sanitizeMetaURL(c.URL)
 		cid := sanitizeMetadataText(c.ID, 48)
 		if cid == "" {
 			cid = shortID(fmt.Sprintf("upd|%d|%s|%s|%s", i, title, body, dateStr))
 		}
 		card := SubscriptionUpdateCard{
-			ID:    cid,
-			Title: title,
-			Body:  body,
-			Badge: badge,
-			Tone:  tone,
-			Date:  dateStr,
-			URL:   safeURL,
+			ID:          cid,
+			Title:       title,
+			Body:        body,
+			Badge:       badge,
+			Tone:        tone,
+			Priority:    prio,
+			Mandatory:   isMand,
+			AccentColor: color,
+			Icon:        icon,
+			ButtonLabel: btnLabel,
+			Date:        dateStr,
+			URL:         safeURL,
 		}
 		clean = append(clean, card)
-		// Hash ALL rendered fields so badge, tone, or URL updates also trigger the unread bell!
+		// Hash ALL rendered & priority fields so owner edits/escalations re-trigger the unread bell!
 		hashBuf.WriteString(card.ID)
 		hashBuf.WriteByte('|')
 		hashBuf.WriteString(card.Title)
@@ -685,6 +843,14 @@ func parseOwnerUpdatesMetadata(pickMeta func(keys ...string) string, sub *Subscr
 		hashBuf.WriteString(card.Badge)
 		hashBuf.WriteByte('|')
 		hashBuf.WriteString(card.Tone)
+		hashBuf.WriteByte('|')
+		hashBuf.WriteString(card.Priority)
+		hashBuf.WriteByte('|')
+		hashBuf.WriteString(card.AccentColor)
+		hashBuf.WriteByte('|')
+		hashBuf.WriteString(card.Icon)
+		hashBuf.WriteByte('|')
+		hashBuf.WriteString(card.ButtonLabel)
 		hashBuf.WriteByte('|')
 		hashBuf.WriteString(card.Date)
 		hashBuf.WriteByte('|')
@@ -746,8 +912,46 @@ func parseSubMetadata(h http.Header, rawBody string, sub *Subscription) {
 	}
 
 	// Collect optional `#key: value` metadata directives from subscription body comments
-	// (supports unlimited multiline `#description:` / `#announce:` continuation lines).
+	// (supports unlimited multiline `#description:` / `#announce:` continuation lines using O(n) builders).
 	bodyMeta := map[string]string{}
+	descBuilders := map[string]*strings.Builder{}
+	isKnownDirectiveKey := func(k string) bool {
+		if strings.HasPrefix(k, "valtis-") || strings.HasPrefix(k, "x-") ||
+			strings.HasPrefix(k, "lock-") || strings.HasPrefix(k, "tspu-") ||
+			strings.HasPrefix(k, "profile-") || strings.HasPrefix(k, "subscription-") ||
+			strings.HasPrefix(k, "sub-") || strings.HasPrefix(k, "routing-") ||
+			strings.HasPrefix(k, "ping-") || strings.HasPrefix(k, "dns-") ||
+			strings.HasPrefix(k, "tunnel-") || strings.HasPrefix(k, "hide-") ||
+			strings.HasPrefix(k, "update-") || strings.HasPrefix(k, "announce-") ||
+			strings.HasPrefix(k, "quota-") || strings.HasPrefix(k, "traffic-") ||
+			strings.HasPrefix(k, "expiry-") {
+			return true
+		}
+		switch k {
+		case "description", "announce", "notice", "title", "support-url", "web-page-url",
+			"changelog", "routing", "dns", "tunnel", "tags", "order", "pinned", "icon":
+			return true
+		}
+		return false
+	}
+	appendDesc := func(key, text string) {
+		b := descBuilders[key]
+		if b == nil {
+			b = &strings.Builder{}
+			descBuilders[key] = b
+		}
+		if b.Len() >= 65536 {
+			return
+		}
+		if b.Len() > 0 {
+			b.WriteByte('\n')
+		}
+		rem := 65536 - b.Len()
+		if len(text) > rem {
+			text = text[:rem]
+		}
+		b.WriteString(text)
+	}
 	lastDescKey := ""
 	for _, line := range strings.Split(strings.ReplaceAll(bodyText, "\r\n", "\n"), "\n") {
 		l := strings.TrimSpace(line)
@@ -759,16 +963,15 @@ func parseSubMetadata(h http.Header, rawBody string, sub *Subscription) {
 		if kv := strings.SplitN(bodyLine, ":", 2); len(kv) == 2 {
 			k := strings.ToLower(strings.TrimSpace(kv[0]))
 			v := strings.TrimSpace(kv[1])
-			// Treat as key:value only when key is a real metadata token (NEVER split `#https://...` URLs or `#LTE: 75 МБ / 15 ГБ` description lines!)
+			// Inside a multiline #announce/#description block, keep prose lines with colons
+			// (e.g. `#Важно: ...`, `#12:00: ...`, `#LTE: 75 МБ / 15 ГБ`) as continuation text unless key is a known directive!
 			isURLScheme := k == "http" || k == "https" || k == "tg" || k == "mailto"
 			isQuotaContinuation := lastDescKey != "" && quotaLineRe.MatchString(bodyLine)
-			if k != "" && !isURLScheme && !isQuotaContinuation && !strings.ContainsAny(k, " \t/\\") && v != "" {
+			treatAsDirective := k != "" && !isURLScheme && !isQuotaContinuation && !strings.ContainsAny(k, " \t/\\") && v != "" &&
+				(lastDescKey == "" || isKnownDirectiveKey(k))
+			if treatAsDirective {
 				if k == "description" || k == "announce" || k == "profile-description" || k == "subscription-description" || k == "x-description" || k == "notice" {
-					if prev, exists := bodyMeta[k]; exists {
-						bodyMeta[k] = prev + "\n" + v
-					} else {
-						bodyMeta[k] = v
-					}
+					appendDesc(k, v)
 					lastDescKey = k
 				} else {
 					if _, exists := bodyMeta[k]; !exists {
@@ -781,8 +984,11 @@ func parseSubMetadata(h http.Header, rawBody string, sub *Subscription) {
 		}
 		// Continuation comment line for multiline description (`# ...`), skipping separator lines (`#--- ... ---`)
 		if lastDescKey != "" && bodyLine != "" && !strings.HasPrefix(bodyLine, "---") && !strings.HasPrefix(bodyLine, "===") {
-			bodyMeta[lastDescKey] = bodyMeta[lastDescKey] + "\n" + bodyLine
+			appendDesc(lastDescKey, bodyLine)
 		}
+	}
+	for k, b := range descBuilders {
+		bodyMeta[k] = b.String()
 	}
 
 	pickMeta := func(keys ...string) string {
@@ -1110,7 +1316,7 @@ func parseSubQuotaBars(h http.Header, bodyMeta map[string]string, sub *Subscript
 			addBar(b)
 		}
 	}
-	if len(bars) == 0 && (sub.Upload > 0 || sub.Download > 0 || sub.Total > 0 || strings.TrimSpace(h.Get("subscription-userinfo")) != "") {
+	if len(bars) == 0 && (sub.Upload > 0 || sub.Download > 0 || sub.Total > 0 || pick("subscription-userinfo", "x-subscription-userinfo") != "") {
 		title := sanitizeMetadataText(pick("traffic-bar-title", "x-traffic-title", "x-valtis-bar-1-title"), 48)
 		used := sub.Upload + sub.Download
 		addBar(SubscriptionQuotaBar{
@@ -1224,7 +1430,10 @@ func parseSubUserInfo(header string, sub *Subscription) {
 // Additional protocol parsers: VMess, Trojan, TUIC, WireGuard, SOCKS5, HTTP proxy.
 
 func parseVMessURI(raw string) (Profile, error) {
-	b64 := strings.TrimSpace(strings.TrimPrefix(raw, "vmess://"))
+	b64 := strings.TrimSpace(raw)
+	if len(b64) >= 8 && strings.EqualFold(b64[:8], "vmess://") {
+		b64 = strings.TrimSpace(b64[8:])
+	}
 	// Support both standard base64-JSON vmess:// and URI-style vmess://uuid@host:port?...#Name
 	if strings.Contains(b64, "@") {
 		if u, rawFrag, _, err := parseTolerantProxyURI(raw); err == nil && u.Hostname() != "" && u.User != nil && u.User.Username() != "" {
@@ -1242,10 +1451,33 @@ func parseVMessURI(raw string) (Profile, error) {
 				"alter_id":    0,
 			}
 			if strings.EqualFold(q.Get("security"), "tls") || strings.EqualFold(q.Get("tls"), "1") {
-				ob["tls"] = map[string]any{"enabled": true, "server_name": firstNonEmpty(q.Get("sni"), host)}
+				ob["tls"] = map[string]any{"enabled": true, "server_name": firstNonEmpty(q.Get("sni"), firstNonEmpty(q.Get("host"), host))}
 			}
-			if strings.EqualFold(q.Get("type"), "ws") {
-				ob["transport"] = map[string]any{"type": "ws", "path": firstNonEmpty(q.Get("path"), "/")}
+			switch strings.ToLower(strings.TrimSpace(q.Get("type"))) {
+			case "ws":
+				tr := map[string]any{"type": "ws", "path": firstNonEmpty(q.Get("path"), "/")}
+				if h := strings.TrimSpace(q.Get("host")); h != "" {
+					tr["headers"] = map[string]any{"Host": h}
+				}
+				ob["transport"] = tr
+			case "grpc":
+				tr := map[string]any{"type": "grpc"}
+				if sn := firstNonEmpty(strings.TrimSpace(q.Get("serviceName")), strings.TrimSpace(q.Get("path"))); sn != "" {
+					tr["service_name"] = sn
+				}
+				ob["transport"] = tr
+			case "httpupgrade":
+				tr := map[string]any{"type": "httpupgrade", "path": firstNonEmpty(strings.TrimSpace(q.Get("path")), "/")}
+				if h := strings.TrimSpace(q.Get("host")); h != "" {
+					tr["host"] = h
+				}
+				ob["transport"] = tr
+			case "xhttp", "splithttp":
+				tr := map[string]any{"type": "xhttp", "path": firstNonEmpty(strings.TrimSpace(q.Get("path")), "/"), "mode": firstNonEmpty(strings.TrimSpace(q.Get("mode")), "auto")}
+				if h := strings.TrimSpace(q.Get("host")); h != "" {
+					tr["host"] = h
+				}
+				ob["transport"] = tr
 			}
 			return Profile{
 				ID: shortID(raw), Name: name, Protocol: "vmess",
@@ -1265,9 +1497,9 @@ func parseVMessURI(raw string) (Profile, error) {
 	if err := json.Unmarshal([]byte(dec), &m); err != nil {
 		return Profile{}, fmt.Errorf("vmess: invalid json: %w", err)
 	}
-	host := fmt.Sprint(m["add"])
-	uuid := fmt.Sprint(m["id"])
-	if host == "" || host == "<nil>" || uuid == "" || uuid == "<nil>" {
+	host := strings.TrimSpace(asJSONString(m["add"]))
+	uuid := strings.TrimSpace(asJSONString(m["id"]))
+	if host == "" || uuid == "" {
 		return Profile{}, errors.New("vmess: missing add or id")
 	}
 	portStr := ""
@@ -1277,32 +1509,66 @@ func parseVMessURI(raw string) (Profile, error) {
 	case string:
 		portStr = pv
 	default:
-		portStr = fmt.Sprint(pv)
+		portStr = asJSONString(pv)
 	}
 	port := parsePortOr(portStr, 443)
-	name := firstNonEmpty(fmt.Sprint(m["ps"]), "VMess "+host)
-	if name == "<nil>" {
-		name = "VMess " + host
-	}
+	name := firstNonEmpty(strings.TrimSpace(asJSONString(m["ps"])), "VMess "+host)
 	ob := map[string]any{
 		"type":        "vmess",
 		"server":      host,
 		"server_port": port,
 		"uuid":        uuid,
-		"security":    "auto",
+		"security":    firstNonEmpty(strings.TrimSpace(asJSONString(m["scy"])), "auto"),
 		"alter_id":    0,
 	}
-	if strings.EqualFold(fmt.Sprint(m["tls"]), "tls") {
-		ob["tls"] = map[string]any{
-			"enabled":     true,
-			"server_name": firstNonEmpty(fmt.Sprint(m["sni"]), host),
+	if aidStr := strings.TrimSpace(asJSONString(m["aid"])); aidStr != "" {
+		if aid, err := strconv.Atoi(aidStr); err == nil && aid >= 0 && aid <= 64 {
+			ob["alter_id"] = aid
 		}
 	}
-	if strings.EqualFold(fmt.Sprint(m["net"]), "ws") {
-		ob["transport"] = map[string]any{
-			"type": "ws",
-			"path": firstNonEmpty(fmt.Sprint(m["path"]), "/"),
+	wsHost := strings.TrimSpace(asJSONString(m["host"]))
+	sni := firstNonEmpty(firstNonEmpty(strings.TrimSpace(asJSONString(m["sni"])), wsHost), host)
+	if strings.EqualFold(strings.TrimSpace(asJSONString(m["tls"])), "tls") {
+		ob["tls"] = map[string]any{
+			"enabled":     true,
+			"server_name": sni,
 		}
+	}
+	switch strings.ToLower(strings.TrimSpace(asJSONString(m["net"]))) {
+	case "ws":
+		tr := map[string]any{
+			"type": "ws",
+			"path": firstNonEmpty(strings.TrimSpace(asJSONString(m["path"])), "/"),
+		}
+		if wsHost != "" {
+			tr["headers"] = map[string]any{"Host": wsHost}
+		}
+		ob["transport"] = tr
+	case "grpc":
+		tr := map[string]any{"type": "grpc"}
+		if sn := firstNonEmpty(strings.TrimSpace(asJSONString(m["path"])), strings.TrimSpace(asJSONString(m["serviceName"]))); sn != "" {
+			tr["service_name"] = sn
+		}
+		ob["transport"] = tr
+	case "httpupgrade":
+		tr := map[string]any{
+			"type": "httpupgrade",
+			"path": firstNonEmpty(strings.TrimSpace(asJSONString(m["path"])), "/"),
+		}
+		if wsHost != "" {
+			tr["host"] = wsHost
+		}
+		ob["transport"] = tr
+	case "xhttp", "splithttp":
+		tr := map[string]any{
+			"type": "xhttp",
+			"path": firstNonEmpty(strings.TrimSpace(asJSONString(m["path"])), "/"),
+			"mode": firstNonEmpty(strings.TrimSpace(asJSONString(m["mode"])), "auto"),
+		}
+		if wsHost != "" {
+			tr["host"] = wsHost
+		}
+		ob["transport"] = tr
 	}
 	return Profile{
 		ID:       shortID(raw),
@@ -1321,7 +1587,14 @@ func parseTrojanURI(raw string) (Profile, error) {
 	if err != nil {
 		return Profile{}, fmt.Errorf("trojan: invalid uri: %w", err)
 	}
-	pass := strings.TrimSpace(u.User.Username())
+	pass := ""
+	if u.User != nil {
+		pass = u.User.Username()
+		if pw, hasPw := u.User.Password(); hasPw {
+			pass = pass + ":" + pw
+		}
+		pass = strings.TrimSpace(pass)
+	}
 	host := strings.TrimSpace(u.Hostname())
 	if pass == "" || host == "" {
 		return Profile{}, errors.New("trojan: missing password or host")
@@ -1390,6 +1663,9 @@ func parseTUICURI(raw string) (Profile, error) {
 	u, rawFrag, _, err := parseTolerantProxyURI(raw)
 	if err != nil {
 		return Profile{}, fmt.Errorf("tuic: invalid uri: %w", err)
+	}
+	if u.User == nil {
+		return Profile{}, errors.New("tuic: missing uuid or host")
 	}
 	uuid := strings.TrimSpace(u.User.Username())
 	pass, _ := u.User.Password()

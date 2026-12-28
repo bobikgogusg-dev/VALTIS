@@ -14,11 +14,17 @@ const DNS_MODES = [
 export const DNSTab: React.FC = () => {
   const [cfg, setCfg] = useState<DNSConfig | null>(null)
   const [msg, setMsg] = useState('')
+  const [msgErr, setMsgErr] = useState(false)
+  const [loadErr, setLoadErr] = useState('')
+  const [saving, setSaving] = useState(false)
 
   const load = useCallback(async () => {
+    setLoadErr('')
     try {
       setCfg(await GetDNSConfig())
-    } catch {}
+    } catch (e: unknown) {
+      setLoadErr(e instanceof Error ? e.message : String(e))
+    }
   }, [])
 
   useEffect(() => {
@@ -26,18 +32,41 @@ export const DNSTab: React.FC = () => {
   }, [load])
 
   const handleSave = async () => {
-    if (!cfg) return
+    if (!cfg || saving) return
+    const needsCustom = cfg.mode === DNSMode.ModeCustom || (cfg.mode !== DNSMode.ModeDefault && cfg.dohPreset === DoHPreset.DoHCustom)
+    if (needsCustom && !(cfg.customUrl || '').trim()) {
+      setMsgErr(true)
+      setMsg('Укажите адрес Custom DNS (например https://1.1.1.1/dns-query или 9.9.9.9).')
+      return
+    }
+    setSaving(true)
     setMsg('')
+    setMsgErr(false)
     try {
       const updated = await UpdateDNSConfig(cfg)
       setCfg(updated)
       setMsg('Настройки DNS и AdBlock sinkhole применены (Hot Reload).')
     } catch (e: unknown) {
+      setMsgErr(true)
       setMsg(e instanceof Error ? e.message : String(e))
+    } finally {
+      setSaving(false)
     }
   }
 
-  if (!cfg) return null
+  if (!cfg) {
+    if (loadErr) {
+      return (
+        <div className="vt-panel rounded-xl p-4 space-y-2 text-xs">
+          <div className="text-rose-300 font-mono">Не удалось загрузить DNS-настройки: {loadErr}</div>
+          <button type="button" onClick={() => void load()} className="vt-btn vt-btn-secondary px-3 py-1.5">
+            Повторить
+          </button>
+        </div>
+      )
+    }
+    return <div className="py-6 text-xs text-[#94A3B8]">Загрузка настроек DNS...</div>
+  }
 
   return (
     <div className="space-y-4 text-xs">
@@ -54,12 +83,12 @@ export const DNSTab: React.FC = () => {
           </div>
           <button
             type="button"
-            disabled={cfg.locked}
+            disabled={cfg.locked || saving}
             onClick={() => void handleSave()}
             className="vt-btn vt-btn-primary px-3.5 py-1.5"
           >
             <Save className="w-3.5 h-3.5" />
-            <span>Сохранить</span>
+            <span>{saving ? 'Сохранение...' : 'Сохранить'}</span>
           </button>
         </div>
 
@@ -154,7 +183,17 @@ export const DNSTab: React.FC = () => {
           </label>
         </div>
 
-        {msg && <div className="p-2 rounded-xl bg-black/50 border border-white/10 font-mono text-[11px] text-valtis-mint">{msg}</div>}
+        {msg && (
+          <div
+            className={`p-2 rounded-xl border font-mono text-[11px] ${
+              msgErr
+                ? 'bg-rose-500/10 border-rose-500/40 text-rose-300'
+                : 'bg-black/50 border-white/10 text-valtis-mint'
+            }`}
+          >
+            {msg}
+          </div>
+        )}
       </section>
     </div>
   )

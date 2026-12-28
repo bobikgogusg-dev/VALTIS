@@ -194,9 +194,9 @@ func validateCustomRuleSetURL(raw string) (*url.URL, error) {
 	if scheme != "https" && !(allowLoop && scheme == "http") {
 		return nil, errors.New("routing: поддерживаются только защищенные HTTPS-ссылки (GitHub / свой сервер)")
 	}
-	host := strings.ToLower(u.Hostname())
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
 	if !allowLoop {
-		if host == "localhost" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
+		if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
 			return nil, errors.New("routing: локальные адреса запрещены")
 		}
 		if ip := net.ParseIP(host); ip != nil && isPrivateOrRestrictedIP(ip) {
@@ -652,6 +652,12 @@ func (b *ruleBucket) addIPOrCIDR(raw string) bool {
 	}
 	if strings.Contains(s, "/") {
 		if _, ipNet, err := net.ParseCIDR(s); err == nil && ipNet != nil {
+			// Security: reject catch-all 0.0.0.0/0 and ::/0 CIDRs from untrusted custom rule-sets so a remote list
+			// or Happ deep-link cannot silently hijack 100% of user traffic into direct bypass!
+			ones, _ := ipNet.Mask.Size()
+			if ones == 0 {
+				return false
+			}
 			norm := ipNet.String()
 			k := "ip:" + norm
 			if _, ok := b.seen[k]; !ok {

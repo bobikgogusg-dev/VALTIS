@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Bell, Lock, Power, RefreshCw, Save, Sparkles, Wifi } from 'lucide-react'
 import {
   GetAutoProtocolState,
@@ -12,6 +12,7 @@ import {
   UpdateAutomationConfig,
 } from '../../wailsjs/valtis-next/backend/core/coreservice'
 import type { BackgroundRefreshStatus } from '../../wailsjs/valtis-next/backend/core/models'
+import { useServersStore } from '../stores/useServersStore'
 import { InfoButton } from './ui/InfoButton'
 import type { Config as AutomationConfig } from '../../wailsjs/valtis-next/backend/automation/models'
 import { AutoConnectMode } from '../../wailsjs/valtis-next/backend/automation/models'
@@ -34,6 +35,14 @@ export const AutomationTab: React.FC = () => {
   const [protoSel, setProtoSel] = useState<NetSelectResult | null>(null)
   const [switches, setSwitches] = useState(0)
   const [msg, setMsg] = useState('')
+  const [msgErr, setMsgErr] = useState(false)
+  const sliderRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (sliderRef.current !== null) window.clearTimeout(sliderRef.current)
+    }
+  }, [])
 
   const load = useCallback(async () => {
     try {
@@ -57,24 +66,32 @@ export const AutomationTab: React.FC = () => {
   }, [load])
 
   const saveAutoSwitch = async (next: AutoSwitchConfig) => {
+    const prev = cfg
     setCfg(next)
     setMsg('')
+    setMsgErr(false)
     try {
       const updated = await UpdateAutoSwitchConfig(next)
       setCfg(updated)
     } catch (e: unknown) {
+      if (prev) setCfg(prev)
+      setMsgErr(true)
       setMsg(e instanceof Error ? e.message : String(e))
     }
   }
 
   const saveAutomation = async (next: AutomationConfig, toastMsg?: string) => {
+    const prev = autoCfg
     setAutoCfg(next)
     setMsg('')
+    setMsgErr(false)
     try {
       const upAuto = await UpdateAutomationConfig(next)
       setAutoCfg(upAuto)
       if (toastMsg) setMsg(toastMsg)
     } catch (e: unknown) {
+      if (prev) setAutoCfg(prev)
+      setMsgErr(true)
       setMsg(e instanceof Error ? e.message : String(e))
     }
   }
@@ -173,12 +190,30 @@ export const AutomationTab: React.FC = () => {
             max={20}
             disabled={cfg.locked}
             value={cfg.triggerTimeoutSec}
-            onChange={(e) => void saveAutoSwitch({ ...cfg, triggerTimeoutSec: Number(e.target.value) })}
+            onChange={(e) => {
+              const next = { ...cfg, triggerTimeoutSec: Number(e.target.value) }
+              setCfg(next)
+              if (sliderRef.current !== null) window.clearTimeout(sliderRef.current)
+              sliderRef.current = window.setTimeout(() => {
+                sliderRef.current = null
+                void saveAutoSwitch(next)
+              }, 240)
+            }}
             className="w-full accent-valtis-cyan"
           />
         </label>
 
-        {msg && <div className="p-2 rounded-xl bg-black/50 border border-white/10 font-mono text-[11px] text-valtis-mint">{msg}</div>}
+        {msg && (
+          <div
+            className={`p-2 rounded-xl border font-mono text-[11px] ${
+              msgErr
+                ? 'bg-rose-500/10 border-rose-500/40 text-rose-300'
+                : 'bg-black/50 border-white/10 text-valtis-mint'
+            }`}
+          >
+            {msg}
+          </div>
+        )}
       </section>
 
       {autoCfg && (
@@ -332,6 +367,7 @@ export const AutomationTab: React.FC = () => {
                     try {
                       const st = await TriggerBackgroundSubRefreshNow()
                       setBgStatus(st)
+                      await useServersStore.getState().sync()
                       setMsg(
                         st.refreshedWhileVpnConnected
                           ? 'Подписки обновлены в фоне при активном VPN (без разрыва соединения).'
@@ -392,7 +428,15 @@ export const AutomationTab: React.FC = () => {
                 max={24}
                 disabled={autoCfg.locked || !autoCfg.subAutoUpdate}
                 value={autoCfg.subIntervalHours}
-                onChange={(e) => void saveAutomation({ ...autoCfg, subIntervalHours: Number(e.target.value) })}
+                onChange={(e) => {
+                  const next = { ...autoCfg, subIntervalHours: Number(e.target.value) }
+                  setAutoCfg(next)
+                  if (sliderRef.current !== null) window.clearTimeout(sliderRef.current)
+                  sliderRef.current = window.setTimeout(() => {
+                    sliderRef.current = null
+                    void saveAutomation(next)
+                  }, 240)
+                }}
                 className="w-full accent-valtis-cyan"
               />
             </label>
@@ -411,7 +455,7 @@ export const AutomationTab: React.FC = () => {
                 <input
                   type="checkbox"
                   checked={autoCfg.notifyOnSubUpdate}
-                  onChange={(e) => setAutoCfg({ ...autoCfg, notifyOnSubUpdate: e.target.checked })}
+                  onChange={(e) => void saveAutomation({ ...autoCfg, notifyOnSubUpdate: e.target.checked })}
                   className="accent-valtis-cyan"
                 />
                 <span>Подписки</span>
@@ -420,7 +464,7 @@ export const AutomationTab: React.FC = () => {
                 <input
                   type="checkbox"
                   checked={autoCfg.notifyOnConnectError}
-                  onChange={(e) => setAutoCfg({ ...autoCfg, notifyOnConnectError: e.target.checked })}
+                  onChange={(e) => void saveAutomation({ ...autoCfg, notifyOnConnectError: e.target.checked })}
                   className="accent-rose-400"
                 />
                 <span>Ошибки</span>

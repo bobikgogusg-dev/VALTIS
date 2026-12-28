@@ -36,6 +36,7 @@ type Engine struct {
 	sysProxy         *SystemProxyManager
 	storagePath      string
 	loadedFromDisk   bool
+	configReadOnly   bool
 	active           bool
 	activeMode       TunnelMode
 	activePorts      map[string]int
@@ -94,60 +95,90 @@ func (e *Engine) loadLocked() error {
 	}
 	raw, err := os.ReadFile(e.storagePath)
 	if err != nil {
+		if !os.IsNotExist(err) {
+			e.configReadOnly = true
+		}
 		return err
 	}
+	if len(raw) == 0 {
+		return nil
+	}
+	backupCorrupt := func() {
+		e.configReadOnly = true
+		bakPath := fmt.Sprintf("%s.unreadable-%d.bak", e.storagePath, time.Now().UTC().Unix())
+		_ = os.WriteFile(bakPath, raw, 0o600)
+	}
+	wasProtected := secretstore.IsProtected(raw)
 	b, err := secretstore.Unprotect(raw)
 	if err != nil {
+		backupCorrupt()
 		return err
 	}
 	var cfg TunnelConfig
 	if err := json.Unmarshal(b, &cfg); err != nil {
+		backupCorrupt()
 		return err
 	}
 	if err := cfg.NormalizeAndValidate(); err != nil {
+		backupCorrupt()
 		return err
 	}
 	e.cfg = cfg
+	if !wasProtected {
+		// Migrate legacy plaintext tunnel_config.json (which may carry proxy passwords) to DPAPI/AES-GCM immediately on startup!
+		_ = e.saveLockedErr()
+	}
 	return nil
 }
 
 func (e *Engine) saveLocked() {
+	_ = e.saveLockedErr()
+}
+
+func (e *Engine) saveLockedErr() error {
 	if e.storagePath == "" {
-		return
+		return nil
+	}
+	if e.configReadOnly {
+		return errors.New("tunnel: tunnel_config.json is read-only after decryption error")
 	}
 	b, err := json.MarshalIndent(e.cfg, "", "  ")
 	if err != nil {
-		return
+		return err
 	}
 	enc, err := secretstore.Protect(b)
 	if err != nil {
-		return
+		return err
 	}
 	dir := filepath.Dir(e.storagePath)
-	_ = os.MkdirAll(dir, 0o700)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
 	f, err := os.CreateTemp(dir, ".tunnel-cfg-*")
 	if err != nil {
-		return
+		return err
 	}
 	tmp := f.Name()
 	if _, err := f.Write(enc); err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmp)
-		return
+		return err
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmp)
-		return
+		return err
 	}
 	if err := f.Close(); err != nil {
 		_ = os.Remove(tmp)
-		return
+		return err
 	}
 	_ = os.Chmod(tmp, 0o600)
 	if err := os.Rename(tmp, e.storagePath); err != nil {
 		_ = os.Remove(tmp)
+		return err
 	}
+	return nil
 }
 
 // Config returns a copy of the persisted TunnelConfig.
@@ -186,8 +217,11 @@ func (e *Engine) SetProviderPolicy(policy ProviderPolicy) bool {
 	}
 	e.policy = policy
 
-	// If current mode violates provider allowlist, automatically switch to provider default or first allowed mode.
-	if !e.policy.IsAllowed(e.cfg.Mode) {
+	// If provider locked a specific DefaultMode or current mode violates allowlist, switch immediately.
+	if e.policy.Locked && e.policy.DefaultMode != "" && e.policy.IsAllowed(e.policy.DefaultMode) && e.cfg.Mode != e.policy.DefaultMode {
+		e.cfg.Mode = e.policy.DefaultMode
+		e.saveLocked()
+	} else if !e.policy.IsAllowed(e.cfg.Mode) {
 		if e.policy.DefaultMode != "" && e.policy.IsAllowed(e.policy.DefaultMode) {
 			e.cfg.Mode = e.policy.DefaultMode
 		} else if len(e.policy.AllowedModes) > 0 {
@@ -239,6 +273,16 @@ func (e *Engine) UpdateConfig(next TunnelConfig) (TunnelStatus, error) {
 		e.mu.Unlock()
 		return e.Status(), ce
 	}
+	if e.policy.Locked && e.cfg.Mode == ModeMixed && e.cfg.Mixed.EnableTUN && !next.Mixed.EnableTUN {
+		ce := &ConflictError{
+			Kind:          "provider",
+			Message:       "Отключение TUN внутри зафиксированного Mixed-режима запрещено политикой провайдера.",
+			SuggestedMode: e.cfg.Mode,
+		}
+		e.lastConflict = ce
+		e.mu.Unlock()
+		return e.Status(), ce
+	}
 	if !e.policy.IsAllowed(next.Mode) {
 		sug := e.policy.DefaultMode
 		if sug == "" && len(e.policy.AllowedModes) > 0 {
@@ -259,9 +303,14 @@ func (e *Engine) UpdateConfig(next TunnelConfig) (TunnelStatus, error) {
 	} else {
 		next.ProfileModes = cloneProfileModes(next.ProfileModes)
 	}
+	prevCfg := cloneConfig(e.cfg)
 	e.cfg = next
 	e.lastConflict = nil
-	e.saveLocked()
+	if err := e.saveLockedErr(); err != nil {
+		e.cfg = prevCfg
+		e.mu.Unlock()
+		return e.Status(), err
+	}
 	e.mu.Unlock()
 	return e.Status(), nil
 }
@@ -316,7 +365,7 @@ func (e *Engine) EffectiveConfig(profileID string) TunnelConfig {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	eff := cloneConfig(e.cfg)
-	if profileID != "" {
+	if profileID != "" && !e.policy.Locked {
 		if pm, ok := e.cfg.ProfileModes[profileID]; ok && IsValidMode(pm) && e.policy.IsAllowed(pm) {
 			eff.Mode = pm
 		}
@@ -473,7 +522,7 @@ func (e *Engine) ApplyPostStart(eff TunnelConfig, killSwitchRequested bool) erro
 			return fmt.Errorf("tunnel: failed to clear stale localhost system proxy before activating %s: %w", eff.Mode, err)
 		}
 	} else {
-		addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(eff.HTTPPort))
+		addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(eff.SysProxyPort()))
 		if err := e.sysProxy.Apply(addr); err != nil {
 			e.guardTargetAddr = ""
 			e.active = false
@@ -522,18 +571,23 @@ func (e *Engine) startProxyGuardLocked(addr string) {
 			case <-stop:
 				return
 			case <-ticker.C:
-				// Hold e.mu across exact guard-instance & provider-policy validation and repair!
+				// Snapshot state under e.mu, then execute OS VerifyLive/Apply OUTSIDE e.mu so slow macOS/Linux tools never stall UI!
 				e.mu.Lock()
 				policyOK := (!e.policy.Locked || e.activeMode == e.cfg.Mode) && e.policy.IsAllowed(e.activeMode)
 				stillActive := e.guardStop == stop && e.active && e.proxyGuard && e.guardTargetAddr == target && policyOK
+				sp := e.sysProxy
+				e.mu.Unlock()
 				if !stillActive {
-					e.mu.Unlock()
 					return
 				}
-				if e.sysProxy != nil && !e.sysProxy.VerifyLive(target) {
-					_ = e.sysProxy.Apply(target)
+				if sp != nil && !sp.VerifyLive(target) {
+					e.mu.Lock()
+					stillOK := e.guardStop == stop && e.active && e.proxyGuard && e.guardTargetAddr == target
+					e.mu.Unlock()
+					if stillOK {
+						_ = sp.Apply(target)
+					}
 				}
-				e.mu.Unlock()
 			}
 		}
 	}(addr, stopCh)
@@ -581,9 +635,14 @@ func (e *Engine) Status() TunnelStatus {
 	}
 
 	sysApplied, sysAddr := e.sysProxy.IsApplied()
-	allowed := append([]TunnelMode(nil), e.policy.AllowedModes...)
-	if len(allowed) == 0 {
-		allowed = AllModeIDs()
+	var allowed []TunnelMode
+	if e.policy.DenyAll {
+		allowed = []TunnelMode{}
+	} else {
+		allowed = append([]TunnelMode(nil), e.policy.AllowedModes...)
+		if len(allowed) == 0 {
+			allowed = AllModeIDs()
+		}
 	}
 
 	portsCopy := make(map[string]int, len(e.activePorts))
@@ -623,6 +682,9 @@ func (e *Engine) requiredPorts(cfg TunnelConfig) map[string]int {
 		ports["socks5"] = cfg.SOCKS5Port
 	case ModeHTTP, ModeSystemProxy:
 		ports["http"] = cfg.HTTPPort
+		if sp := cfg.SysProxyPort(); sp != cfg.HTTPPort {
+			ports["http_sys"] = sp
+		}
 	case ModeTProxy:
 		ports["tproxy"] = cfg.TProxyPort
 	case ModeMixed:
@@ -631,6 +693,9 @@ func (e *Engine) requiredPorts(cfg TunnelConfig) map[string]int {
 		}
 		if cfg.Mixed.EnableHTTP || cfg.Mixed.EnableSystemProxy {
 			ports["http"] = cfg.HTTPPort
+			if sp := cfg.SysProxyPort(); sp != cfg.HTTPPort {
+				ports["http_sys"] = sp
+			}
 		}
 	}
 	return ports
@@ -696,16 +761,20 @@ func BuildSingBoxInbounds(cfg TunnelConfig, killSwitch bool) []map[string]any {
 		if mtu < 576 || mtu > 9000 {
 			mtu = 1420
 		}
-		return map[string]any{
-			"type":           "tun",
-			"tag":            "tun-in",
-			"interface_name": "valtis-tun0",
-			"address":        []string{"172.19.0.1/30", "fdfe:dcba:9876::1/126"},
-			"mtu":            mtu,
-			"auto_route":     true,
-			"strict_route":   true,
-			"stack":          "mixed",
+		m := map[string]any{
+			"type":         "tun",
+			"tag":          "tun-in",
+			"address":      []string{"172.19.0.1/30", "fdfe:dcba:9876::1/126"},
+			"mtu":          mtu,
+			"auto_route":   true,
+			"strict_route": true,
+			"stack":        "mixed",
 		}
+		// macOS kernel requires utunN auto-allocation; custom names like valtis-tun0 fail on Darwin.
+		if runtime.GOOS != "darwin" {
+			m["interface_name"] = "valtis-tun0"
+		}
+		return m
 	}
 	makeSOCKS := func() map[string]any {
 		m := map[string]any{
@@ -726,7 +795,8 @@ func BuildSingBoxInbounds(cfg TunnelConfig, killSwitch bool) []map[string]any {
 			"listen":      listen,
 			"listen_port": cfg.HTTPPort,
 		}
-		if len(users) > 0 {
+		// Never attach proxy auth to loopback-only System Proxy (OS WinINET/browsers do not send Basic auth -> HTTP 407).
+		if len(users) > 0 && (!cfg.UsesSystemProxy() || cfg.AllowLAN) {
 			m["users"] = users
 		}
 		return m
@@ -754,7 +824,15 @@ func BuildSingBoxInbounds(cfg TunnelConfig, killSwitch bool) []map[string]any {
 		return m
 	}
 
-	inbounds := make([]map[string]any, 0, 4)
+	makeSysProxyHTTP := func() map[string]any {
+		return map[string]any{
+			"type":        "http",
+			"tag":         "http-sys-in",
+			"listen":      "127.0.0.1",
+			"listen_port": cfg.SysProxyPort(),
+		}
+	}
+	inbounds := make([]map[string]any, 0, 5)
 	switch cfg.Mode {
 	case ModeTUN:
 		inbounds = append(inbounds, makeTUN())
@@ -764,6 +842,9 @@ func BuildSingBoxInbounds(cfg TunnelConfig, killSwitch bool) []map[string]any {
 		inbounds = append(inbounds, makeSOCKS())
 	case ModeHTTP, ModeSystemProxy:
 		inbounds = append(inbounds, makeHTTP())
+		if cfg.UsesSystemProxy() && len(users) > 0 && cfg.SysProxyPort() != cfg.HTTPPort {
+			inbounds = append(inbounds, makeSysProxyHTTP())
+		}
 	case ModeMixed:
 		if cfg.Mixed.EnableTUN {
 			inbounds = append(inbounds, makeTUN())
@@ -773,6 +854,9 @@ func BuildSingBoxInbounds(cfg TunnelConfig, killSwitch bool) []map[string]any {
 		}
 		if cfg.Mixed.EnableHTTP || cfg.Mixed.EnableSystemProxy {
 			inbounds = append(inbounds, makeHTTP())
+			if cfg.UsesSystemProxy() && len(users) > 0 && cfg.SysProxyPort() != cfg.HTTPPort {
+				inbounds = append(inbounds, makeSysProxyHTTP())
+			}
 		}
 	default:
 		inbounds = append(inbounds, makeSOCKS())

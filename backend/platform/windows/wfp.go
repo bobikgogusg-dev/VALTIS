@@ -62,12 +62,11 @@ func (k *KillSwitchManager) Enable(serverIP, tunInterface string) error {
 }
 
 // Disable removes WFP kill-switch filters cleanly.
+// Always forwards to the backend even when local active==false so orphaned WFP filters left by a
+// prior GUI crash or IPC timeout are reliably cleared (idempotent crash recovery).
 func (k *KillSwitchManager) Disable() error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if !k.active && !k.suspended {
-		return nil
-	}
 	if err := k.backend.RemoveKillSwitch(); err != nil {
 		return err
 	}
@@ -89,21 +88,25 @@ func (k *KillSwitchManager) SuspendForSleep() {
 }
 
 // ResumeFromWake restores kill-switch enforcement after WM_POWERBROADCAST(PBT_APMRESUMEAUTOMATIC) without false triggers.
+// Preserves suspended=true if InstallKillSwitch fails (e.g. TUN still coming up on first wake event)
+// so a subsequent PBT_APMRESUMESUSPEND event can retry cleanly.
 func (k *KillSwitchManager) ResumeFromWake() error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if !k.suspended {
 		return nil
 	}
-	k.suspended = false
 	if k.lastServerIP != "" {
 		if err := k.backend.InstallKillSwitch(k.lastServerIP, k.lastTunIface); err != nil {
 			k.falseTriggers++
 			return err
 		}
 		k.active = true
+		k.suspended = false
 		k.events = append(k.events, "wfp_resumed:"+k.lastServerIP)
+		return nil
 	}
+	k.suspended = false
 	return nil
 }
 

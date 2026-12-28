@@ -14,6 +14,7 @@ interface ConnectionStore {
   status: Status | null
   metrics: Metrics | null
   killSwitchService: KillSwitchServiceStatus | null
+  connectedProfileId: string
   logs: string[]
   busy: boolean
   error: string
@@ -25,50 +26,92 @@ interface ConnectionStore {
   refreshKillSwitchService: () => Promise<void>
 }
 
-export const useConnectionStore = create<ConnectionStore>((set) => ({
+let connOpSeq = 0
+
+export const useConnectionStore = create<ConnectionStore>((set, get) => ({
   status: null,
   metrics: null,
   killSwitchService: null,
+  connectedProfileId: '',
   logs: [],
   busy: false,
   error: '',
 
   sync: async () => {
+    const seq = ++connOpSeq
     try {
       const [status, metrics, killSwitchService] = await Promise.all([
         GetState(),
         GetMetrics(),
         GetKillSwitchServiceStatus(),
       ])
-      set({ status, metrics, killSwitchService, error: '' })
+      if (seq !== connOpSeq) return
+      const st = status?.state || 'IDLE'
+      const keepId = st === 'CONNECTED' || st === 'CONNECTING' || st === 'RECONNECTING'
+      set({
+        status,
+        metrics,
+        killSwitchService,
+        connectedProfileId: keepId ? get().connectedProfileId : '',
+        error: '',
+      })
     } catch (e: unknown) {
+      if (seq !== connOpSeq) return
       set({ error: e instanceof Error ? e.message : String(e) })
     }
   },
 
   syncLive: async () => {
+    const seq = connOpSeq
     try {
       const [status, metrics] = await Promise.all([GetState(), GetMetrics()])
-      set({ status, metrics, error: '' })
-    } catch (e: unknown) {
-      set({ error: e instanceof Error ? e.message : String(e) })
+      if (seq !== connOpSeq) return
+      const st = status?.state || 'IDLE'
+      const keepId = st === 'CONNECTED' || st === 'CONNECTING' || st === 'RECONNECTING'
+      set({
+        status,
+        metrics,
+        connectedProfileId: keepId ? get().connectedProfileId : '',
+      })
+    } catch {
+      // Preserve last known live snapshot on transient poll errors
     }
   },
 
   connect: async (uriOrId: string) => {
-    set({ busy: true, error: '' })
+    const seq = ++connOpSeq
+    set({ busy: true, error: '', connectedProfileId: uriOrId })
     try {
       const metrics = await StartProfile(uriOrId)
-      const [status, killSwitchService] = await Promise.all([GetState(), GetKillSwitchServiceStatus()])
-      set({ status, metrics, killSwitchService, busy: false })
-    } catch (e: unknown) {
       const [status, killSwitchService] = await Promise.all([
-        GetState().catch(() => null),
-        GetKillSwitchServiceStatus().catch(() => null),
+        GetState().catch(() => get().status),
+        GetKillSwitchServiceStatus().catch(() => get().killSwitchService),
       ])
+      if (seq !== connOpSeq) return
+      const st = status?.state || 'IDLE'
+      const keepId = st === 'CONNECTED' || st === 'CONNECTING' || st === 'RECONNECTING'
       set({
         status,
+        metrics,
         killSwitchService,
+        connectedProfileId: keepId ? uriOrId : '',
+        busy: false,
+        error: '',
+      })
+    } catch (e: unknown) {
+      const [status, metrics, killSwitchService] = await Promise.all([
+        GetState().catch(() => get().status),
+        GetMetrics().catch(() => get().metrics),
+        GetKillSwitchServiceStatus().catch(() => get().killSwitchService),
+      ])
+      if (seq !== connOpSeq) return
+      const st = status?.state || 'IDLE'
+      const keepId = st === 'CONNECTED' || st === 'CONNECTING' || st === 'RECONNECTING'
+      set({
+        status,
+        metrics,
+        killSwitchService,
+        connectedProfileId: keepId ? get().connectedProfileId : '',
         busy: false,
         error: e instanceof Error ? e.message : String(e),
       })
@@ -76,17 +119,32 @@ export const useConnectionStore = create<ConnectionStore>((set) => ({
   },
 
   disconnect: async () => {
+    const seq = ++connOpSeq
     set({ busy: true, error: '' })
     try {
       await Stop()
       const [status, metrics, killSwitchService] = await Promise.all([
-        GetState(),
-        GetMetrics(),
-        GetKillSwitchServiceStatus(),
+        GetState().catch(() => get().status),
+        GetMetrics().catch(() => get().metrics),
+        GetKillSwitchServiceStatus().catch(() => get().killSwitchService),
       ])
-      set({ status, metrics, killSwitchService, busy: false })
+      if (seq !== connOpSeq) return
+      set({ status, metrics, killSwitchService, connectedProfileId: '', busy: false, error: '' })
     } catch (e: unknown) {
-      set({ busy: false, error: e instanceof Error ? e.message : String(e) })
+      const [status, metrics, killSwitchService] = await Promise.all([
+        GetState().catch(() => get().status),
+        GetMetrics().catch(() => get().metrics),
+        GetKillSwitchServiceStatus().catch(() => get().killSwitchService),
+      ])
+      if (seq !== connOpSeq) return
+      set({
+        status,
+        metrics,
+        killSwitchService,
+        connectedProfileId: '',
+        busy: false,
+        error: e instanceof Error ? e.message : String(e),
+      })
     }
   },
 

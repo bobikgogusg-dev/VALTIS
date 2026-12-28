@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -74,9 +75,26 @@ func (s *CoreService) ResetToSafeDefaults() error {
 	if _, err := s.UpdateAutomationConfig(automation.DefaultConfig()); err != nil {
 		capture(err)
 	}
+	if _, err := s.SetServiceRoutingToggles(routing.DefaultServiceRoutingToggles()); err != nil {
+		capture(err)
+	}
 	st := s.GetSettings()
 	st.KillSwitch = false
-	st.DNSMode = "doh"
+	if s.dnsMgr != nil {
+		// Keep settings.DNSMode strictly synchronized with the actual DNS manager (even if provider-locked!)
+		switch s.dnsMgr.Config().Mode {
+		case dnsconfig.ModeCustom:
+			st.DNSMode = "custom"
+		case dnsconfig.ModeDefault:
+			st.DNSMode = "default"
+		case dnsconfig.ModeFakeDNS:
+			st.DNSMode = "fakedns"
+		default:
+			st.DNSMode = "doh"
+		}
+	} else {
+		st.DNSMode = "doh"
+	}
 	s.UpdateSettings(st)
 	return firstErr
 }
@@ -87,21 +105,25 @@ func (s *CoreService) GetLocationCustomizations() LocationCustomizationSnapshot 
 	s.ensureCustomStoreLocked()
 	st := s.customStore
 	anyLockedIP := false
+	lockedSubIP := make(map[string]bool, len(s.subscriptions))
 	for _, sub := range s.subscriptions {
 		if sub.HideServerIP {
 			anyLockedIP = true
-			break
+			lockedSubIP[sub.ID] = true
 		}
 	}
 	s.mu.Unlock()
 	deleted := st.ListDeleted()
-	if anyLockedIP && len(deleted) > 0 {
+	if len(deleted) > 0 {
 		redacted := make([]custom.DeletedLocation, len(deleted))
 		for i, d := range deleted {
-			d.Name = scrubLockedProfileName(d.Name, d.Address)
-			d.Address = "IP скрыт владельцем"
-			d.RawURI = ""
-			d.RawXrayJSON = ""
+			if d.HideServerIP || anyLockedIP || (d.SubID != "" && lockedSubIP[d.SubID]) {
+				d.Name = scrubLockedProfileName(d.Name, d.Address)
+				d.Address = "IP скрыт владельцем"
+				d.Port = 0
+				d.RawURI = ""
+				d.RawXrayJSON = ""
+			}
 			redacted[i] = d
 		}
 		deleted = redacted
@@ -117,6 +139,15 @@ func (s *CoreService) GetLocationCustomizations() LocationCustomizationSnapshot 
 // SetLocationOverride saves local rename, tags, and group folder (survives subscription refreshes).
 func (s *CoreService) SetLocationOverride(profileID string, ov custom.LocationOverride) (LocationCustomizationSnapshot, error) {
 	s.mu.Lock()
+	for _, p := range s.profiles {
+		if p.ID == profileID {
+			if locked, reason := s.isSubCustomizationLockedLocked(p.SubID); locked {
+				s.mu.Unlock()
+				return s.GetLocationCustomizations(), errors.New(reason)
+			}
+			break
+		}
+	}
 	s.ensureCustomStoreLocked()
 	st := s.customStore
 	s.mu.Unlock()
@@ -142,13 +173,43 @@ func (s *CoreService) SetLocationOrder(ids []string) ([]Profile, error) {
 }
 
 // RestoreDeletedLocations restores archived locations from deleted_cache.json back into active profiles.
+// Security: archived locations from a hide-server-ip=1 subscription CANNOT be restored as unlocked standalone
+// profiles after their owning subscription was deleted; when their subscription still exists, SubID is preserved!
 func (s *CoreService) RestoreDeletedLocations(ids []string) ([]Profile, error) {
 	s.mu.Lock()
 	s.ensureCustomStoreLocked()
 	st := s.customStore
+	activeSubs := make(map[string]bool, len(s.subscriptions))
+	for _, sub := range s.subscriptions {
+		activeSubs[sub.ID] = true
+	}
 	s.mu.Unlock()
 
-	items, err := st.Restore(ids)
+	// Filter out locked-sub entries whose owning subscription no longer exists BEFORE removing them from archive.
+	allDeleted := st.ListDeleted()
+	delByID := make(map[string]custom.DeletedLocation, len(allDeleted))
+	for _, d := range allDeleted {
+		delByID[d.ID] = d
+	}
+	allowedIDs := make([]string, 0, len(ids))
+	blockedLocked := false
+	for _, id := range ids {
+		if d, ok := delByID[id]; ok {
+			if d.HideServerIP && (d.SubID == "" || !activeSubs[d.SubID]) {
+				blockedLocked = true
+				continue
+			}
+		}
+		allowedIDs = append(allowedIDs, id)
+	}
+	if len(allowedIDs) == 0 {
+		if blockedLocked {
+			return s.GetProfiles(), errors.New("невозможно восстановить локацию удаленной подписки с защитой IP (добавьте подписку заново)")
+		}
+		return s.GetProfiles(), nil
+	}
+
+	items, err := st.Restore(allowedIDs)
 	if err != nil {
 		return s.GetProfiles(), err
 	}
@@ -159,6 +220,11 @@ func (s *CoreService) RestoreDeletedLocations(ids []string) ([]Profile, error) {
 		}
 		if rawSrc != "" {
 			if parsed, perr := ParseSubscription(rawSrc); perr == nil && len(parsed) > 0 {
+				if it.SubID != "" && activeSubs[it.SubID] {
+					for i := range parsed {
+						parsed[i].SubID = it.SubID
+					}
+				}
 				s.upsertProfiles(parsed)
 			}
 		}
@@ -237,15 +303,36 @@ func (s *CoreService) applyCustomOrderLocked() {
 		_ = s.customStore.SetOrder(nil)
 		return
 	}
-	slices.SortStableFunc(s.profiles, func(a, b Profile) int {
-		if a.SubID != b.SubID || !validSubOrder[a.SubID] {
-			return 0
+	// Sort strictly WITHIN each subscription while preserving exact subscription block positions
+	// (satisfies strict weak ordering for slices.SortStableFunc and never scrambles cross-subscription order!).
+	subOrder := make([]string, 0, len(subCounts))
+	bySub := make(map[string][]Profile, len(subCounts))
+	for _, p := range s.profiles {
+		if _, exists := bySub[p.SubID]; !exists {
+			subOrder = append(subOrder, p.SubID)
 		}
-		ra, oka := rank[a.ID]
-		rb, okb := rank[b.ID]
-		if oka && okb {
-			return ra - rb
+		bySub[p.SubID] = append(bySub[p.SubID], p)
+	}
+	rebuilt := make([]Profile, 0, len(s.profiles))
+	for _, sid := range subOrder {
+		grp := bySub[sid]
+		if validSubOrder[sid] && len(grp) > 1 {
+			slices.SortStableFunc(grp, func(a, b Profile) int {
+				ra, oka := rank[a.ID]
+				rb, okb := rank[b.ID]
+				if oka && okb {
+					return ra - rb
+				}
+				if oka && !okb {
+					return -1
+				}
+				if !oka && okb {
+					return 1
+				}
+				return 0
+			})
 		}
-		return 0
-	})
+		rebuilt = append(rebuilt, grp...)
+	}
+	s.profiles = rebuilt
 }

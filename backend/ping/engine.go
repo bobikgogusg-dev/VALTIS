@@ -389,7 +389,10 @@ func probeCustomProtocol(uri string, timeout time.Duration, _ int64) (float64, e
 			return 0, fmt.Errorf("protocol ping (%s) write: %w", scheme, err)
 		}
 		var buf [64]byte
-		_, _ = conn.Read(buf[:])
+		n, rerr := conn.Read(buf[:])
+		if rerr != nil || n == 0 {
+			return 0, fmt.Errorf("protocol ping (%s) no reply: %v", scheme, rerr)
+		}
 		return float64(time.Since(start).Microseconds()) / 1000.0, nil
 	default:
 		return probeTCP(addr, timeout)
@@ -469,8 +472,7 @@ func isICMPPermissionError(err error) bool {
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "access is denied") ||
 		strings.Contains(msg, "permission denied") ||
-		strings.Contains(msg, "operation not permitted") ||
-		strings.Contains(msg, "icmpsendecho failed")
+		strings.Contains(msg, "operation not permitted")
 }
 
 func round2(v float64) float64 {

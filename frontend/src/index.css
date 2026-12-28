@@ -26,8 +26,57 @@
   --valtis-secondary-rgb: 16 185 129;
   --valtis-bg-rgb: 9 11 14;
   --valtis-surface-rgb: 17 21 27;
+  --vt-scrim-rgb: 5 10 16;
+  --vt-dimming: 0.56;
+  --vt-glass-shell: 64%;
+  --vt-glass-panel: 78%;
+  --vt-glass-inset: 86%;
+  --vt-glass-raised: 90%;
+  --vt-fg: #F1F5F9;
+  --vt-fg-secondary: #C4CFDD;
+  --vt-fg-muted: #B8C6D8;
+  --vt-glass-edge: rgb(255 255 255 / 0.11);
+  --vt-glass-light: rgb(255 255 255 / 0.06);
   --ease-ui: cubic-bezier(0.2, 0, 0, 1);
   --ease-spring: cubic-bezier(0.175, 0.885, 0.32, 1.275);
+}
+
+/* Curated Surface Theme Presets (global appearance customization) */
+html.vt-theme-midnight {
+  --valtis-bg: #070C18;
+  --valtis-surface: #0D1526;
+  --valtis-elevated: #131F36;
+  --valtis-raised: #1B2B48;
+}
+html.vt-theme-carbon {
+  --valtis-bg: #0A0D0B;
+  --valtis-surface: #101613;
+  --valtis-elevated: #16201B;
+  --valtis-raised: #1D2B24;
+}
+html.vt-theme-slate {
+  --valtis-bg: #0E1116;
+  --valtis-surface: #151A22;
+  --valtis-elevated: #1C232E;
+  --valtis-raised: #242D3B;
+}
+html.vt-theme-amoled {
+  --valtis-bg: #000000;
+  --valtis-surface: #07080A;
+  --valtis-elevated: #0E1014;
+  --valtis-raised: #161A20;
+}
+
+/* Corner Radius Presets */
+html.vt-radius-sharp .vt-panel,
+html.vt-radius-sharp .vt-btn {
+  border-radius: 4px !important;
+}
+html.vt-radius-soft .vt-panel {
+  border-radius: 16px !important;
+}
+html.vt-radius-soft .vt-btn {
+  border-radius: 12px !important;
 }
 
 @layer base {
@@ -285,9 +334,7 @@
 }
 
 .vt-map-plane {
-  transform-style: preserve-3d;
-  transition: transform 380ms var(--ease-ui);
-  will-change: transform;
+  transition: transform 320ms var(--ease-ui);
 }
 
 @keyframes vtOrbitSpin {
@@ -447,4 +494,135 @@
 .vt-density-spacious .vt-server-row {
   padding-top: 0.72rem !important;
   padding-bottom: 0.72rem !important;
+}
+
+/* ==========================================================================
+   VALTIS Obsidian Glass & Scenic Wallpaper Compositing System
+   (Co-architected with Codex gpt-6.3-astra for WebView2 60 FPS + WCAG AA)
+   ========================================================================== */
+#root {
+  position: relative;
+  isolation: isolate;
+}
+
+html[data-wallpaper="on"] body,
+html[data-wallpaper="on"] #root {
+  background-color: transparent;
+}
+
+.vt-app-shell {
+  position: relative;
+  background-color: var(--valtis-bg);
+}
+
+html[data-wallpaper="on"] .vt-app-shell {
+  background-color: transparent;
+}
+
+.vt-wallpaper {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background-color: var(--valtis-bg);
+}
+
+.vt-wallpaper-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: var(--vt-wallpaper-position, 50% 50%);
+  transition: opacity 260ms var(--ease-ui);
+}
+
+html[data-render-mode="quality"] .vt-wallpaper-img {
+  transition-duration: 360ms;
+}
+
+.vt-wallpaper::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(90deg, rgb(0 0 0 / 0.28), transparent 58%),
+    linear-gradient(0deg, rgb(0 0 0 / 0.32), transparent 45%),
+    rgb(var(--vt-scrim-rgb) / var(--vt-dimming));
+}
+
+.vt-shell {
+  background-color: #0D1016;
+}
+
+.vt-server-stage {
+  background-color: var(--valtis-bg);
+}
+
+.vt-raised {
+  background-color: #141414;
+}
+
+.vt-row-surface {
+  background-color: #0A0A0A;
+}
+
+.vt-row-surface:hover {
+  background-color: #1A1A1A;
+}
+
+.vt-row-surface-active {
+  background-color: #141414;
+}
+
+html[data-wallpaper="on"] .vt-shell {
+  background: color-mix(in srgb, var(--valtis-bg) var(--vt-glass-shell), transparent);
+}
+
+html[data-wallpaper="on"] .vt-server-stage {
+  background: color-mix(in srgb, var(--valtis-bg) calc(var(--vt-glass-shell) - 10%), transparent);
+}
+
+html[data-wallpaper="on"] .vt-panel {
+  background:
+    linear-gradient(180deg, rgb(255 255 255 / 0.04), transparent 40%),
+    color-mix(in srgb, var(--valtis-surface) max(var(--vt-glass-panel), 70%), transparent);
+  border-color: var(--vt-glass-edge);
+  box-shadow:
+    inset 0 1px 0 var(--vt-glass-light),
+    0 8px 24px -12px rgb(0 0 0 / 0.52);
+}
+
+html[data-wallpaper="on"] .vt-panel-inset {
+  background: color-mix(in srgb, var(--valtis-bg) max(var(--vt-glass-inset), 78%), transparent);
+  border-color: var(--vt-glass-edge);
+}
+
+html[data-wallpaper="on"] .vt-raised {
+  background: color-mix(in srgb, var(--valtis-elevated) max(var(--vt-glass-raised), 82%), transparent);
+}
+
+html[data-wallpaper="on"] .vt-row-surface {
+  background: color-mix(in srgb, var(--valtis-bg) max(calc(var(--vt-glass-panel) - 8%), 68%), transparent);
+}
+
+html[data-wallpaper="on"] .vt-row-surface:hover {
+  background: color-mix(in srgb, var(--valtis-elevated) max(var(--vt-glass-panel), 74%), transparent);
+}
+
+html[data-wallpaper="on"] .vt-row-surface-active {
+  background: color-mix(in srgb, var(--valtis-elevated) max(var(--vt-glass-raised), 80%), transparent);
+}
+
+/* Codex #15: Performance Mode MUST disable backdrop-filter everywhere including portals & Tailwind backdrop-blur-* */
+html[data-render-mode="performance"] .vt-glass,
+html[data-render-mode="performance"] [class*="backdrop-blur"] {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+@supports (backdrop-filter: blur(1px)) {
+  html[data-wallpaper="on"][data-render-mode="quality"] .vt-glass[data-blur="true"] {
+    backdrop-filter: blur(8px) saturate(112%);
+    -webkit-backdrop-filter: blur(8px) saturate(112%);
+  }
 }

@@ -52,9 +52,9 @@ func TestV120PingModeCatalogOrderAndPersistence(t *testing.T) {
 		t.Fatalf("expected 5 ping orders starting with fast_priority, got %+v", orders)
 	}
 
-	// Default settings: Smart Universal + Fast-Priority
+	// Default settings: Clash Unified (#2) + Fast-Priority
 	def := svc.GetProbeSettings()
-	if def.QuickPingMode != probe.QuickModeSmartUniversal || def.PingOrder != probe.PingOrderFastPriority {
+	if def.QuickPingMode != probe.QuickModeClashUnified || def.PingOrder != probe.PingOrderFastPriority {
 		t.Fatalf("unexpected defaults: mode=%s order=%s", def.QuickPingMode, def.PingOrder)
 	}
 

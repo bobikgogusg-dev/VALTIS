@@ -28,7 +28,7 @@ Template for all entries:
 
 ## ADR-004: SVG-Only Country Flags (Zero Emoji Flags)
 
-- **Context:** Windows 10/11 WebView2 (`Segoe UI Emoji`) does not render Unicode regional-indicator country flags (`🇩🇪`, `🇳🇱`, `🇺🇸`), degrading them into monochrome two-letter ISO strings (`DE`, `NL`, `US`).
+- **Context:** Windows 10/11 WebView2 (`Segoe UI Emoji`) does not render Unicode regional-indicator country flags (U+1F1E6..U+1F1FF pairs for DE, NL, US), degrading them into monochrome two-letter ISO strings (`DE`, `NL`, `US`).
 - **Decision:** Forbid emoji flags across the entire UI. Render offline vector SVG flags (`frontend/src/assets/`) and support user-uploaded custom icons (`128x128` normalized data URIs / local assets).
 - **Consequences:** Crisp, consistent visuals across all Windows builds and DPI scales with zero external CDN requests that could leak telemetry.
 

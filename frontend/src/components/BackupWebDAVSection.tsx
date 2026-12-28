@@ -6,7 +6,10 @@ import {
   WebDAVSyncPull,
   WebDAVSyncPush,
 } from '../../wailsjs/valtis-next/backend/core/coreservice'
+import { useAppearanceStore } from '../stores/useAppearanceStore'
+import { useNotificationsStore } from '../stores/useNotificationsStore'
 import { useServersStore } from '../stores/useServersStore'
+import { useSettingsStore } from '../stores/useSettingsStore'
 import { useToastStore } from '../stores/useToastStore'
 import { TactileButton } from './ui/Controls'
 
@@ -20,6 +23,14 @@ export const BackupWebDAVSection: React.FC = () => {
   const [err, setErr] = useState('')
   const fileRef = useRef<HTMLInputElement | null>(null)
   const sync = useServersStore((s) => s.sync)
+  const syncAllStores = async () => {
+    await Promise.all([
+      sync(),
+      useSettingsStore.getState().sync(),
+      useAppearanceStore.getState().sync(),
+      useNotificationsStore.getState().sync(),
+    ])
+  }
 
   const handleExportLocal = async () => {
     setBusy(true)
@@ -52,10 +63,19 @@ export const BackupWebDAVSection: React.FC = () => {
     setErr('')
     setMsg('')
     const reader = new FileReader()
+    reader.onerror = () => {
+      setErr('Не удалось прочитать файл резервной копии')
+      setBusy(false)
+      if (fileRef.current) fileRef.current.value = ''
+    }
+    reader.onabort = () => {
+      setBusy(false)
+      if (fileRef.current) fileRef.current.value = ''
+    }
     reader.onload = async () => {
       try {
         const res = await ImportBackupJSON(String(reader.result || ''))
-        await sync()
+        await syncAllStores()
         setMsg(res.message)
         useToastStore.getState().push({ kind: 'success', title: 'Бэкап восстановлен', message: res.message })
       } catch (e: unknown) {
@@ -89,7 +109,7 @@ export const BackupWebDAVSection: React.FC = () => {
     setMsg('')
     try {
       const res = await WebDAVSyncPull({ url: davUrl, username: davUser, password: davPass, filename: davFile })
-      await sync()
+      await syncAllStores()
       setMsg(res.message)
       useToastStore.getState().push({ kind: 'success', title: 'WebDAV Sync', message: res.message })
     } catch (e: unknown) {

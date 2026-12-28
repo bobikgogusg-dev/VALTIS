@@ -25,13 +25,18 @@ func ListRunningProcesses() []ProcessInfo {
 		return nil
 	}
 
+	keepAllPIDs := func(low string) bool {
+		return low == "xray.exe" || low == "sing-box.exe" || low == "happ.exe" || low == "happd.exe" || low == "v2ray.exe"
+	}
 	seen := make(map[string]struct{})
 	out := make([]ProcessInfo, 0, 64)
 	for {
 		name := strings.TrimSpace(windows.UTF16ToString(entry.ExeFile[:]))
 		low := strings.ToLower(name)
 		if name != "" && low != "[system process]" && low != "system" && low != "registry" {
-			if _, ok := seen[low]; !ok {
+			if keepAllPIDs(low) {
+				out = append(out, ProcessInfo{Name: name, PID: entry.ProcessID})
+			} else if _, ok := seen[low]; !ok {
 				seen[low] = struct{}{}
 				out = append(out, ProcessInfo{
 					Name: name,

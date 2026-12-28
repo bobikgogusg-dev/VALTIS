@@ -21,6 +21,7 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 $repoRoot = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($ExePath)) {
     $candidates = @(
+        (Join-Path $env:ProgramFiles "VALTIS\ValtisNext.exe"),
         (Join-Path (Split-Path -Parent $repoRoot) "VALTIS_Builds\windows-x64\ValtisNext.exe"),
         (Join-Path $repoRoot "bin\valtis-next.exe")
     )
@@ -46,7 +47,12 @@ foreach ($name in @($serviceName, "ValtisNextService")) {
         if ($existing.Status -ne "Stopped") {
             Write-Host "Stopping existing service $name..."
             & sc.exe stop $name | Out-Null
-            Start-Sleep -Seconds 1
+            $deadline = (Get-Date).AddSeconds(15)
+            while ((Get-Date) -lt $deadline) {
+                $st = (Get-Service -Name $name -ErrorAction SilentlyContinue).Status
+                if ($st -eq "Stopped") { break }
+                Start-Sleep -Milliseconds 300
+            }
         }
         Write-Host "Removing previous registration $name..."
         & sc.exe delete $name | Out-Null
@@ -54,9 +60,10 @@ foreach ($name in @($serviceName, "ValtisNextService")) {
     }
 }
 
-$binPathArg = "`"$ExePath`" --service"
-Write-Host "Creating LocalSystem Windows Service '$serviceName' -> $binPathArg"
-& sc.exe create $serviceName binPath= $binPathArg start= auto obj= LocalSystem DisplayName= "VALTIS_NEXT VPN & WFP Kill Switch Service"
+# Properly quote ExePath with spaces for native sc.exe argv parsing (PowerShell strips unescaped inner quotes)
+$escapedBinPath = '\"' + $ExePath + '\" --service'
+Write-Host "Creating LocalSystem Windows Service '$serviceName' -> `"$ExePath`" --service"
+& sc.exe create $serviceName binPath= $escapedBinPath start= auto obj= LocalSystem DisplayName= "VALTIS TUN & WFP Service"
 if ($LASTEXITCODE -ne 0) {
     Write-Error "sc.exe create failed with exit code $LASTEXITCODE"
     exit $LASTEXITCODE

@@ -90,12 +90,15 @@ export const IconPickerModal: React.FC<IconPickerModalProps> = ({
 
   useEffect(() => {
     if (!open) return
+    setMode(currentIcon.startsWith('img:') ? 'upload' : currentIcon.startsWith('icon:') ? 'icons' : 'flags')
+    setQuery('')
+    setErr('')
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [open, onClose])
+  }, [open, currentIcon, onClose])
 
   const filteredCountries = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -125,8 +128,9 @@ export const IconPickerModal: React.FC<IconPickerModalProps> = ({
 
   const handleFile = async (file?: File | null) => {
     if (!file) return
-    if (!file.type.startsWith('image/')) {
-      setErr(t('Выберите изображение (PNG, JPG, WebP, SVG)', 'Please choose an image file (PNG, JPG, WebP, SVG)'))
+    const isIcoName = file.name.toLowerCase().endsWith('.ico')
+    if (!file.type.startsWith('image/') && !isIcoName) {
+      setErr(t('Выберите изображение (PNG, JPG, WebP, SVG, ICO)', 'Please choose an image file (PNG, JPG, WebP, SVG, ICO)'))
       return
     }
     setBusy(true)

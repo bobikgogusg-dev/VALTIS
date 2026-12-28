@@ -91,7 +91,7 @@ overrides:
   deb:
     depends:
       - libgtk-4-1
-      - libwebkitgtk-6.0-4
+      - libwebkitgtk-6.0-4 | libwebkit2gtk-4.1-0
     recommends:
       - libcap2-bin
       - libnotify-bin
@@ -186,17 +186,27 @@ EOF
 chmod 755 "${APPDIR}/AppRun"
 
 APPIMAGE_ARCH="x86_64"
+APPIMAGETOOL_TAG="${APPIMAGETOOL_TAG:-1.9.0}"
+APPIMAGETOOL_SHA256_DEFAULT="46fdd785094c7f6e545b61afcfb0f3d98d8eab243f644b4b17698c01d06083d1"
 if [[ "$ARCH" == "arm64" ]]; then
   APPIMAGE_ARCH="aarch64"
+  APPIMAGETOOL_SHA256_DEFAULT="04f45ea45b5aa07bb2b071aed9dbf7a5185d3953b11b47358c1311f11ea94a96"
 fi
-TOOL_URL="https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${APPIMAGE_ARCH}.AppImage"
+EXPECTED_TOOL_SHA="${APPIMAGETOOL_SHA256:-$APPIMAGETOOL_SHA256_DEFAULT}"
+TOOL_URL="https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_TAG}/appimagetool-${APPIMAGE_ARCH}.AppImage"
 TOOL_BIN="${TMP_WORK}/appimagetool"
-if curl -fsSL --retry 3 "$TOOL_URL" -o "$TOOL_BIN"; then
+if curl -fsSL --retry 3 --connect-timeout 15 --max-time 180 "$TOOL_URL" -o "$TOOL_BIN"; then
+  ACTUAL_TOOL_SHA="$(sha256sum "$TOOL_BIN" | awk '{print tolower($1)}')"
+  if [[ "$ACTUAL_TOOL_SHA" != "$EXPECTED_TOOL_SHA" ]]; then
+    echo "[ERR] appimagetool ${APPIMAGETOOL_TAG} (${APPIMAGE_ARCH}) SHA-256 mismatch: expected=${EXPECTED_TOOL_SHA} actual=${ACTUAL_TOOL_SHA}" >&2
+    rm -f "$TOOL_BIN"
+    exit 1
+  fi
   chmod +x "$TOOL_BIN"
   APPIMAGE_OUT="${OUT_DIR}/VALTIS-${VERSION}-linux-${ARCH}.AppImage"
   ARCH="${APPIMAGE_ARCH}" APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL_BIN" --no-appstream "$APPDIR" "$APPIMAGE_OUT"
   chmod 755 "$APPIMAGE_OUT"
-  echo "[OK] Built AppImage: $APPIMAGE_OUT"
+  echo "[OK] Built AppImage (verified appimagetool ${APPIMAGETOOL_TAG}): $APPIMAGE_OUT"
 else
-  echo "[WARN] Could not download appimagetool; skipping AppImage for ${ARCH}" >&2
+  echo "[WARN] Could not download appimagetool ${APPIMAGETOOL_TAG}; skipping AppImage for ${ARCH}" >&2
 fi

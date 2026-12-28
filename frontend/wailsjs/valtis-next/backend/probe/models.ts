@@ -155,6 +155,7 @@ export class LayerResult {
     "errorMsg"?: string;
     "probes"?: number[];
     "skipped": boolean;
+    "fromCache"?: boolean;
 
     /** Creates a new LayerResult instance. */
     constructor($$source: Partial<LayerResult> = {}) {
@@ -406,6 +407,15 @@ export class ProbeResult {
      * >=0 on ok (0 only when SubMs=true on loopback), -1 on timeout/error
      */
     "latencyMs": number;
+    "connectMs"?: number;
+    "httpStatus"?: number;
+    "connectionReused"?: boolean;
+    "responseKind"?: string;
+
+    /**
+     * Preserved positive latency across availability checks / transient timeouts
+     */
+    "lastGoodLatencyMs"?: number;
 
     /**
      * true when real elapsed < 1ms
@@ -420,12 +430,12 @@ export class ProbeResult {
     "latencyLayer": LayerName;
 
     /**
-     * Human-readable probe method label (e.g. "CF 204 via VLESS", "VALTIS-Aegis adaptive")
+     * Human-readable probe method label (e.g. "Clash Unified · VLESS")
      */
     "methodLabel"?: string;
 
     /**
-     * Winning probe endpoint: "cloudflare" | "gstatic" | "trace" | "custom" | "provider"
+     * Winning probe endpoint: "cloudflare" | "gstatic" | "trace" | "custom" | "owner"
      */
     "endpointLabel"?: string;
 
@@ -433,75 +443,24 @@ export class ProbeResult {
      * Active QuickPingMode ID
      */
     "quickMode"?: string;
-
-    /**
-     * True when run in fast availability-only mode
-     */
     "availabilityOnly"?: boolean;
-
-    /**
-     * Cloudflare POP code (e.g. FRA, AMS) from trace mode
-     */
+    "availabilityStatus"?: QuickStatus;
+    "availabilityLatencyMs"?: number;
+    "availabilityCheckedAt"?: number;
     "cloudflareColo"?: string;
-
-    /**
-     * Real exit IP parsed from Cloudflare HTTPS trace
-     */
     "exitIp"?: string;
-
-    /**
-     * True when a sudden ping spike was detected
-     */
     "spikeDetected"?: boolean;
-
-    /**
-     * True when auto-recheck verified the spike
-     */
     "spikeRechecked"?: boolean;
-
-    /**
-     * True when auto-recheck confirmed the spike was transient
-     */
     "spikeRecovered"?: boolean;
-
-    /**
-     * Previous baseline latency before jump
-     */
     "spikePrevMs"?: number;
-
-    /**
-     * Peak latency during spike
-     */
     "spikePeakMs"?: number;
-
-    /**
-     * Positive spike jump in ms
-     */
     "spikeDeltaMs"?: number;
-
-    /**
-     * Human-readable spike/recheck detail
-     */
     "spikeReason"?: string;
-
-    /**
-     * Outbound tag exercised during probe (never "direct")
-     */
     "outboundUsed"?: string;
-
-    /**
-     * True if an external TUN adapter (e.g. happ-xray) was active
-     */
     "tunActive"?: boolean;
-
-    /**
-     * True when TCP/TLS is reachable even though URLTest timed out
-     */
+    "ownVpnActive"?: boolean;
+    "externalTunActive"?: boolean;
     "tcpFallbackOk"?: boolean;
-
-    /**
-     * True when working latency >= 1000ms
-     */
     "slow"?: boolean;
     "hostKind"?: HostKind;
     "suspicious"?: boolean;
@@ -598,17 +557,17 @@ export class ProbeResult {
      */
     static createFrom($$source: any = {}): ProbeResult {
         const $$createField6_0 = $$createType2;
-        const $$createField10_0 = $$createType0;
-        const $$createField44_0 = $$createType4;
+        const $$createField15_0 = $$createType0;
+        const $$createField54_0 = $$createType4;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("layers" in $$parsedSource) {
             $$parsedSource["layers"] = $$createField6_0($$parsedSource["layers"]);
         }
         if ("rawProbes" in $$parsedSource) {
-            $$parsedSource["rawProbes"] = $$createField10_0($$parsedSource["rawProbes"]);
+            $$parsedSource["rawProbes"] = $$createField15_0($$parsedSource["rawProbes"]);
         }
         if ("history" in $$parsedSource) {
-            $$parsedSource["history"] = $$createField44_0($$parsedSource["history"]);
+            $$parsedSource["history"] = $$createField54_0($$parsedSource["history"]);
         }
         return new ProbeResult($$parsedSource as Partial<ProbeResult>);
     }
@@ -703,7 +662,7 @@ export class Settings {
     "providerEndpoint": string;
 
     /**
-     * smart_universal (default) | clash_unified | happ_proxy | cloudflare_204 | ...
+     * clash_unified (default #2) | smart_universal | happ_proxy | cloudflare_204 | ...
      */
     "quickPingMode": QuickPingMode;
 

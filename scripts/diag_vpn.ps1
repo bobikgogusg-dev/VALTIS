@@ -83,13 +83,21 @@ if ($curlExe) {
     Write-Host "  DIRECT_IP=$directIP"
 }
 
-# Step 9: VALTIS logs & persisted tunnel config
+# Step 9: VALTIS logs & persisted tunnel config (redacting secrets/passwords)
 Write-Host "`n[9/9] Persisted tunnel_config.json & startup.log:" -ForegroundColor Yellow
-foreach ($dir in @("$env:LOCALAPPDATA\VALTIS_NEXT", "C:\Projects\VALTIS\VALTIS_Builds\windows-x64\valtis_next_data")) {
+foreach ($dir in @("$env:LOCALAPPDATA\VALTIS_NEXT")) {
     if (Test-Path $dir) {
         Write-Host "  DIR: $dir"
         $tc = Join-Path $dir "tunnel_config.json"
-        if (Test-Path $tc) { Write-Host ("  tunnel_config.json: " + ((Get-Content $tc -Raw) -replace '\s+', ' ')) }
+        if (Test-Path $tc) {
+            $rawTc = Get-Content $tc -Raw -ErrorAction SilentlyContinue
+            if ($rawTc -and $rawTc.TrimStart().StartsWith("VALTIS_DPAPI_V1:")) {
+                Write-Host "  tunnel_config.json: [encrypted VALTIS_DPAPI_V1]"
+            } elseif ($rawTc) {
+                $safeTc = ($rawTc -replace '"(password|username)"\s*:\s*"[^"]*"', '"$1":"[REDACTED]"') -replace '\s+', ' '
+                Write-Host ("  tunnel_config.json: " + $safeTc)
+            }
+        }
         $sl = Join-Path $dir "startup.log"
         if (Test-Path $sl) {
             $lines = Get-Content $sl -Tail 10 -ErrorAction SilentlyContinue

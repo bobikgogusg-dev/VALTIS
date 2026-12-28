@@ -1,16 +1,15 @@
 package main
 
 import (
-	"context"
 	"flag"
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"strings"
 	"syscall"
-	"time"
 
 	"valtis-next/backend/core"
 	"valtis-next/backend/probe"
@@ -19,7 +18,7 @@ import (
 )
 
 var (
-	version   = "1.3.0"
+	version   = "1.5.0"
 	commit    = "dev"
 	buildDate = ""
 )
@@ -29,7 +28,7 @@ func usage() {
 Usage:
   valtis-cli version
   valtis-cli parse <uri-or-subscription-url>
-  valtis-cli ping <uri-or-subscription-url> [--mode cloudflare_204|cloudflare_trace|gstatic_204|dual_real|availability_only|protocol_handshake|tcp_only] [--order top_down|bottom_up|fastest_first|interleaved]
+  valtis-cli ping <uri-or-subscription-url> [--mode clash_unified|smart_universal|happ_proxy|cloudflare_204|cloudflare_trace|gstatic_204|dual_real|custom_cloudflare|availability_only|protocol_handshake|tcp_only] [--order fast_priority|top_down|bottom_up|fastest_first|interleaved]
   valtis-cli connect <uri-or-subscription-url> [--index 0] [--socks 20808] [--http 20809] [--mode mixed|socks5|http|tun]
 `, version, runtime.GOOS, runtime.GOARCH)
 }
@@ -75,8 +74,8 @@ func main() {
 		runParse(os.Args[2])
 	case "ping":
 		fs := flag.NewFlagSet("ping", flag.ExitOnError)
-		mode := fs.String("mode", string(probe.QuickModeCloudflare204), "Quick ping mode")
-		order := fs.String("order", string(probe.PingOrderTopDown), "Execution order")
+		mode := fs.String("mode", string(probe.QuickModeClashUnified), "Quick ping mode (default: clash_unified)")
+		order := fs.String("order", string(probe.PingOrderFastPriority), "Execution order")
 		customURL := fs.String("custom-url", "", "Custom Cloudflare Worker HTTPS URL")
 		_ = fs.Parse(reorderFlagsFirst(os.Args[2:]))
 		if fs.NArg() != 1 {
@@ -103,14 +102,21 @@ func main() {
 	}
 }
 
-func newHeadlessService() *core.CoreService {
+func newHeadlessService() (*core.CoreService, func()) {
 	st := state.NewStateService()
 	eng := core.NewSingBoxEngine(st)
-	return core.NewCoreService(eng)
+	svc := core.NewCoreService(eng)
+	tmpDir, err := os.MkdirTemp("", "valtis-cli-*")
+	if err == nil {
+		_ = svc.AttachStorage(filepath.Join(tmpDir, "cli_state.json"))
+		return svc, func() { _ = os.RemoveAll(tmpDir) }
+	}
+	return svc, func() {}
 }
 
 func runParse(raw string) {
-	svc := newHeadlessService()
+	svc, cleanup := newHeadlessService()
+	defer cleanup()
 	profs, err := svc.ImportProfiles(raw)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "import error: %v\n", err)
@@ -127,7 +133,8 @@ func runParse(raw string) {
 }
 
 func runPing(raw, modeRaw, orderRaw, customURL string) {
-	svc := newHeadlessService()
+	svc, cleanup := newHeadlessService()
+	defer cleanup()
 	profs, err := svc.ImportProfiles(raw)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "import error: %v\n", err)
@@ -136,34 +143,44 @@ func runPing(raw, modeRaw, orderRaw, customURL string) {
 	mode := probe.NormalizeQuickPingMode(modeRaw)
 	order := probe.NormalizePingOrder(orderRaw)
 	fmt.Printf("Probing %d location(s) [mode=%s, order=%s]...\n", len(profs), mode, order)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	core.RunRealProxyURLTestBatchWithOpts(ctx, profs, core.URLTestOptions{
-		Concurrency:   core.DefaultURLTestConcurrency,
-		Timeout:       core.DefaultURLTestTimeout,
-		QuickMode:     mode,
-		PingOrder:     order,
-		CustomPingURL: customURL,
-		Force:         true,
-	}, func(qr probe.QuickResult) {
-		if qr.Status == probe.QuickStatusOK || qr.Status == probe.QuickStatusDegraded {
-			extra := qr.EndpointLabel
-			if qr.CloudflareColo != "" {
-				extra = "CF:" + qr.CloudflareColo
+	ps := svc.GetProbeSettings()
+	ps.QuickPingMode = mode
+	ps.PingOrder = order
+	if customURL != "" {
+		ps.CustomPingURL = customURL
+	}
+	svc.UpdateProbeSettings(ps)
+	// Use svc.PingAll() so hidden-IP subscriptions probe internally with unredacted endpoints and still redact outputs (20m1)!
+	pinged := svc.PingAll()
+	resMap := svc.GetAllProbeResults()
+	for _, p := range pinged {
+		qr, hasRes := resMap[p.ID]
+		if p.LatencyMs > 0 {
+			extra := ""
+			if hasRes {
+				extra = qr.EndpointLabel
+				if qr.CloudflareColo != "" {
+					extra = "CF:" + qr.CloudflareColo
+				}
 			}
-			if qr.AvailabilityOnly {
-				fmt.Printf("  [OK]   %-30s  Available (%s)\n", qr.Name, extra)
+			if hasRes && qr.AvailabilityOnly {
+				fmt.Printf("  [OK]   %-30s  Available (%s)\n", p.Name, extra)
 			} else {
-				fmt.Printf("  [OK]   %-30s  %4dms  (%s)\n", qr.Name, qr.LatencyMs, extra)
+				fmt.Printf("  [OK]   %-30s  %4dms  (%s)\n", p.Name, p.LatencyMs, extra)
 			}
 		} else {
-			fmt.Printf("  [FAIL] %-30s  %s (%s)\n", qr.Name, qr.Status, qr.ErrorCode)
+			stLabel := "timeout"
+			if hasRes && qr.QuickStatus != "" {
+				stLabel = string(qr.QuickStatus)
+			}
+			fmt.Printf("  [FAIL] %-30s  %s\n", p.Name, stLabel)
 		}
-	})
+	}
 }
 
 func runConnect(raw string, idx, socksPort, httpPort int, modeStr string) {
-	svc := newHeadlessService()
+	svc, cleanup := newHeadlessService()
+	defer cleanup()
 	profs, err := svc.ImportProfiles(raw)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "import error: %v\n", err)

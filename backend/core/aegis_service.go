@@ -38,16 +38,18 @@ type AegisKeyPairBundle struct {
 
 // MaxPrivacySummary reports the exact state applied by the 1-click Maximum Anonymity & Protection preset.
 type MaxPrivacySummary struct {
-	Enabled         bool   `json:"enabled"`
-	TunnelMode      string `json:"tunnelMode"`
-	KillSwitch      bool   `json:"killSwitch"`
-	RoutingProfile  string `json:"routingProfile"`
-	DNSMode         string `json:"dnsMode"`
-	SendHWID        bool   `json:"sendHwid"`
-	BlockWebRTCSTUN bool   `json:"blockWebRtcStun"`
-	BlockIPv6       bool   `json:"blockIpv6"`
-	SplitMode       string `json:"splitMode"`
-	Summary         string `json:"summary"`
+	Enabled          bool   `json:"enabled"`
+	TunnelMode       string `json:"tunnelMode"`
+	KillSwitch       bool   `json:"killSwitch"`
+	RoutingProfile   string `json:"routingProfile"`
+	DNSMode          string `json:"dnsMode"`
+	SendHWID         bool   `json:"sendHwid"`
+	BlockWebRTCSTUN  bool   `json:"blockWebRtcStun"`
+	BlockIPv6        bool   `json:"blockIpv6"`
+	SplitMode        string `json:"splitMode"`
+	BlockedLocations int    `json:"blockedLocations,omitempty"`
+	TotalLocations   int    `json:"totalLocations,omitempty"`
+	Summary          string `json:"summary"`
 }
 
 func (s *CoreService) ensureAegisLocked() {
@@ -215,6 +217,10 @@ func (s *CoreService) ExportAegisCompatBundle(cfg aegis.Config) (aegis.CompatExp
 func (s *CoreService) ObserveAegisWave(sample aegis.TelemetrySample) aegis.ShiftDecision {
 	s.mu.Lock()
 	s.ensureAegisLocked()
+	if s.aegisCfg.LockedByProvider || s.aegisGearbox == nil {
+		s.mu.Unlock()
+		return aegis.ShiftDecision{}
+	}
 	gb := s.aegisGearbox
 	if gb.State() == aegis.StateIdle {
 		gb.Start(true)
@@ -285,6 +291,7 @@ func (s *CoreService) ApplyMaximumPrivacyPreset() (MaxPrivacySummary, error) {
 	tEng := s.tunnelEng
 	s.mu.Unlock()
 
+	var lockNotes []string
 	if tEng != nil {
 		tCfg := tEng.Config()
 		if s.GetTUNServiceStatus().CanUseTUN {
@@ -294,26 +301,29 @@ func (s *CoreService) ApplyMaximumPrivacyPreset() (MaxPrivacySummary, error) {
 			tMode = string(tCfg.Mode)
 		}
 		tCfg.AllowLAN = false
-		_, _ = tEng.UpdateConfig(tCfg)
+		if _, err := tEng.UpdateConfig(tCfg); err != nil {
+			lockNotes = append(lockNotes, "туннель заблокирован провайдером")
+			tMode = string(tEng.Config().Mode)
+		}
 	}
 
-	// Enforce Global routing (100% traffic through tunnel, zero RU direct bypass)
-	_, _ = s.SetRoutingProfile(string(routing.ProfileGlobal))
+	// Apply routing, toggles, split tunneling, and DNS cleanly BEFORE performing ONE unified hot-reload (10m8)!
+	if err := s.routingEng.SetProfile(routing.ProfileGlobal); err != nil {
+		lockNotes = append(lockNotes, "маршрутизация заблокирована")
+	}
 	toggles := routing.DefaultServiceRoutingToggles()
 	toggles.RUDirect = false
 	toggles.BlockAds = true
 	toggles.BlockSpyware = true
-	_, _ = s.SetServiceRoutingToggles(toggles)
 
-	// Clear split tunneling (zero apps bypassing VPN)
-	_, _ = s.UpdateSplitTunnel(SplitTunnelState{Mode: "off", Processes: []string{}})
-
-	// Enforce encrypted DoH DNS with RUDirectDNS disabled
 	dnsCfg := dnsconfig.DefaultConfig()
 	dnsCfg.Mode = dnsconfig.ModeDoH
 	dnsCfg.RUDirectDNS = false
 	dnsCfg.BlockAds = true
-	_, _ = s.UpdateDNSConfig(dnsCfg)
+	if _, err := s.dnsMgr.Update(dnsCfg); err != nil {
+		lockNotes = append(lockNotes, "DNS заблокирован")
+		dnsCfg = s.dnsMgr.Config()
+	}
 
 	// Sync LeakGuard strict policy
 	s.leakGuard.UpdatePolicy(leaks.Policy{
@@ -324,15 +334,20 @@ func (s *CoreService) ApplyMaximumPrivacyPreset() (MaxPrivacySummary, error) {
 	})
 
 	trueVal := true
-	st := s.GetSettings()
-	st.Mode = tMode
-	st.KillSwitch = tMode == "tun"
-	st.SendHWID = true // Mandatory HWID binding (cannot be disabled in VALTIS)
-	st.HideServerIPs = &trueVal
-	st.BlockWebRTCSTUN = &trueVal
-	st.PrivacyMode = "maximum"
-	st.SplitProcesses = []string{}
-	s.UpdateSettings(st)
+	s.mu.Lock()
+	s.ruleSet = s.routingEng.ActiveRuleSet()
+	tCp := toggles
+	s.settings.ServiceToggles = &tCp
+	s.splitState = SplitTunnelState{Mode: "off", Processes: []string{}}
+	s.settings.Mode = tMode
+	s.settings.KillSwitch = tMode == "tun"
+	s.settings.SendHWID = true // Mandatory HWID binding (cannot be disabled in VALTIS)
+	s.settings.HideServerIPs = &trueVal
+	s.settings.BlockWebRTCSTUN = &trueVal
+	s.settings.PrivacyMode = "maximum"
+	s.settings.SplitProcesses = []string{}
+	s.saveToDiskLocked()
+	s.mu.Unlock()
 
 	s.hotReloadIfConnected()
 
@@ -342,11 +357,14 @@ func (s *CoreService) ApplyMaximumPrivacyPreset() (MaxPrivacySummary, error) {
 	} else {
 		summary += " (установите службу TUN в Настройках для 100% системного TUN + WFP Kill Switch)"
 	}
+	if len(lockNotes) > 0 {
+		summary += " · ограничения политики: " + strings.Join(lockNotes, ", ")
+	}
 	return MaxPrivacySummary{
 		Enabled:         true,
 		TunnelMode:      tMode,
-		KillSwitch:      st.KillSwitch,
-		RoutingProfile:  string(routing.ProfileGlobal),
+		KillSwitch:      tMode == "tun",
+		RoutingProfile:  string(s.routingEng.ActiveProfileID()),
 		DNSMode:         string(dnsCfg.Mode),
 		SendHWID:        true,
 		BlockWebRTCSTUN: true,

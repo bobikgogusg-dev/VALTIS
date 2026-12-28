@@ -59,9 +59,13 @@ $folderMap = @{ x64 = "windows-x64"; arm64 = "windows-arm64"; x86 = "windows-x86
 $goArchMap = @{ x64 = "amd64"; arm64 = "arm64"; x86 = "386" }
 $pfMap = @{ x64 = "ProgramFiles64Folder"; arm64 = "ProgramFiles64Folder"; x86 = "ProgramFilesFolder" }
 
-# Remove legacy installers and older MSI versions so VALTIS_Builds\installer only contains the latest build
+# Remove legacy installers and older MSI versions ONLY for the requested architecture(s)
 Get-ChildItem $OutDir -Filter "VALTIS-Setup-*.exe" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-Get-ChildItem $OutDir -Filter "VALTIS-*.msi" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+if ($Arch -eq "all") {
+    Get-ChildItem $OutDir -Filter "VALTIS-*.msi" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+} else {
+    Get-ChildItem $OutDir -Filter "VALTIS-*-$Arch.msi" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+}
 
 foreach ($a in $archList) {
     $srcExe = Join-Path $BuildsAbs (Join-Path $folderMap[$a] "ValtisNext.exe")

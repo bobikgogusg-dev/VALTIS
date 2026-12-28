@@ -15,6 +15,10 @@ on:
         required: false
         type: boolean
         default: true
+      build_rev:
+        description: "Optional numeric Windows PE/MSI revision (4th version field)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -42,8 +46,12 @@ jobs:
             VER="${TAG#v}"
             if [[ -z "$VER" || "$VER" == "main" ]]; then VER="1.5.0"; fi
           fi
-          REV="$(git rev-list --count HEAD || echo 2)"
-          if [[ "$REV" -lt 1 ]]; then REV=2; fi
+          REV="$(( $(git rev-list --count HEAD || echo 2) + 10 ))"
+          INPUT_REV="${{ github.event.inputs.build_rev }}"
+          if [[ "$INPUT_REV" =~ ^[0-9]+$ ]]; then
+            REV="$INPUT_REV"
+          fi
+          if [[ "$REV" -lt 41 ]]; then REV=41; fi
           if [[ "$REV" -gt 65534 ]]; then REV=65534; fi
           COMMIT="$(git rev-parse --short HEAD)"
           UNIX="$(git show -s --format=%ct HEAD)"
@@ -62,8 +70,8 @@ jobs:
       commit: ${{ needs.prepare-meta.outputs.commit }}
       build_date: ${{ needs.prepare-meta.outputs.build_date }}
     env:
-      GO_TAGS: "with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,badlinkname"
-      PROD_TAGS: "production,with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,wv2runtime.browser,badlinkname"
+      GO_TAGS: "with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,with_external_windivert,with_external_usbip_drivers,badlinkname"
+      PROD_TAGS: "production,with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,with_external_windivert,with_external_usbip_drivers,wv2runtime.browser,badlinkname"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -91,7 +99,7 @@ jobs:
       - name: Generate Wails bindings and build frontend
         shell: pwsh
         run: |
-          wails3 generate bindings -ts -d frontend/wailsjs -clean=true
+          wails3 generate bindings -ts -d frontend/wailsjs -clean=true -f "-tags=$env:GO_TAGS"
           Push-Location frontend
           npm ci --no-audit --no-fund
           npm run build
@@ -178,8 +186,8 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     env:
-      GO_TAGS: "with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,badlinkname"
-      PROD_TAGS: "production,with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,badlinkname"
+      GO_TAGS: "with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,with_external_windivert,with_external_usbip_drivers,badlinkname"
+      PROD_TAGS: "production,with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,with_external_windivert,with_external_usbip_drivers,badlinkname"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -193,7 +201,8 @@ jobs:
             build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev libsoup-3.0-dev \
             libayatana-appindicator3-dev unzip curl file fuse libfuse2t64 || \
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev libsoup-3.0-dev unzip curl file
+            build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev libsoup-3.0-dev \
+            libayatana-appindicator3-dev unzip curl file
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -216,7 +225,7 @@ jobs:
       - name: Verify Linux backend tests
         run: |
           go vet -tags "${GO_TAGS}" ./backend/... ./cmd/...
-          go test -count=1 -tags "${GO_TAGS}" -ldflags "-checklinkname=0" ./backend/probe/... ./backend/routing/... ./backend/protocols/aegis/... ./backend/tunnel/...
+          go test -count=1 -tags "${GO_TAGS}" -ldflags "-checklinkname=0" ./backend/... ./cmd/...
 
       - name: Compile native Linux VALTIS binary (${{ matrix.arch }})
         run: |
@@ -250,8 +259,8 @@ jobs:
     needs: prepare-meta
     runs-on: macos-15-intel
     env:
-      GO_TAGS: "with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,badlinkname"
-      PROD_TAGS: "production,with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,badlinkname"
+      GO_TAGS: "with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,with_external_windivert,with_external_usbip_drivers,badlinkname"
+      PROD_TAGS: "production,with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,with_external_windivert,with_external_usbip_drivers,badlinkname"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -279,7 +288,7 @@ jobs:
       - name: Verify macOS backend tests
         run: |
           go vet -tags "${GO_TAGS}" ./backend/... ./cmd/...
-          go test -count=1 -tags "${GO_TAGS}" -ldflags "-checklinkname=0" ./backend/probe/... ./backend/routing/... ./backend/protocols/aegis/... ./backend/tunnel/...
+          go test -count=1 -tags "${GO_TAGS}" -ldflags "-checklinkname=0" ./backend/... ./cmd/...
 
       - name: Compile native macOS arm64 + Intel amd64 + Universal binaries
         run: |
@@ -328,7 +337,7 @@ jobs:
     needs: prepare-meta
     runs-on: ubuntu-24.04
     env:
-      GO_TAGS: "with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,badlinkname"
+      GO_TAGS: "with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,with_external_windivert,with_external_usbip_drivers,badlinkname"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -462,7 +471,9 @@ jobs:
             fi
           done
 
-          (cd release-assets && sha256sum * | sort -k2 > SHA256SUMS.txt)
+          rm -f release-assets/SHA256SUMS.txt
+          (cd release-assets && sha256sum * | sort -k2 > ../SHA256SUMS.txt)
+          mv SHA256SUMS.txt release-assets/SHA256SUMS.txt
           cat release-assets/SHA256SUMS.txt
 
       - name: Upload unified release bundle artifact

@@ -46,3 +46,42 @@ hysteria2://...
 ## 3. One-Click Export From Desktop UI
 
 Click the **palette icon** on any server card -> pick divider style, heading, font, accent color, and badge -> click **"Копировать ключ с оформлением"** to get the ready-to-share URI with all `v_*` parameters embedded.
+
+---
+
+## 4. Subscription Owner Announcements (Bell with `!` & Mandatory Mode)
+
+Key owners can publish announcements directly inside subscription HTTP response headers. VALTIS displays a dedicated Bell icon on the subscription header with a prominent `!` badge (or user-selected counter/dot) and opens a clean modal when `priority: "mandatory"` is unread.
+
+### HTTP Headers
+
+| Header | Values / Example | Effect |
+|---|---|---|
+| `valtis-updates` | JSON array (raw or `base64:`) of cards: `[{"id","title","body","badge","tone","date","url","priority","mandatory","accentColor","icon","buttonLabel"}]` | Multi-card announcements inside the Bell modal and inline banner |
+| `valtis-update-title` | `Обновление серверов` | Shorthand single announcement heading |
+| `valtis-update-body` | `Добавлены 25G локации` | Shorthand single announcement body |
+| `valtis-update-priority` | `optional`, `prominent`, `mandatory` | Controls emphasis; `mandatory` auto-opens modal until user clicks «Ознакомился» |
+| `valtis-update-mandatory` | `1` / `true` | Shorthand for `priority: mandatory` |
+| `valtis-update-color` | `#F59E0B` | Custom HEX accent color for Bell badge and modal border |
+| `valtis-update-icon` | `bell`, `exclamation`, `sparkles`, `shield`, `megaphone` | Custom icon rendered inside the announcement modal |
+| `valtis-update-button` | `Открыть кабинет` | Custom label for CTA link button |
+
+---
+
+## 5. Paid / Commercial Key Entitlements & Owner Locks
+
+Commercial VPN key owners can declare plan branding, owner identity, and fine-grained locks. VALTIS enforces every lock honestly on both backend and UI, always showing **who** set the restriction (`Владелец ключа «Имя»...`) without breaking other keys in multi-subscription setups.
+
+| Header | Values / Example | Effect |
+|---|---|---|
+| `valtis-plan` | `PRO`, `VIP`, `ULTRA` (max 16 chars) | Plan badge rendered next to subscription name |
+| `valtis-owner` | `AcmeVPN` (max 48 chars) | Brand name cited in honest restriction explanations |
+| `lock-export` / `allow-export` | `1` / `0` | Blocks copying URI, QR code export, Raw JSON view/edit, and strips raw URIs |
+| `lock-speedtest` / `allow-speedtest` | `1` / `0` | Disables built-in speedtest for this key's locations |
+| `lock-customization` / `allow-customization` | `1` / `0` | Blocks renaming locations, changing icons, card styles, and reordering |
+| `lock-autoswitch` / `allow-autoswitch` | `1` / `0` | Disables Auto-Switch / `Автовыбор` for this subscription |
+| `lock-split` / `allow-split` | `1` / `0` | Blocks Split Tunneling bypass rules while this subscription is active |
+| `lock-updates-hide` | `1` | Prevents hiding unread owner announcements without reading |
+| `allowed-protocols` | `vless,valtis-aegis,anytls` | Restricts connection to the listed protocols for this key |
+| `hide-server-ip` | `1` | Hides raw server IP/port everywhere (UI, logs, tooltips, probes) |
+| `lock-tspu`, `lock-ping`, `lock-routing`, `lock-dns`, `lock-tunnel`, `lock-auto-refresh` | `1` (plus optional `*-reason` header) | Locks individual sections while keeping other subscriptions unlocked |

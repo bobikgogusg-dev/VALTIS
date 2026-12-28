@@ -30,6 +30,7 @@ type ProbePartialEvent struct {
 	TotalSteps  int          `json:"totalSteps,omitempty"`
 	LayerResult *LayerResult `json:"layerResult,omitempty"`
 	QuickResult *QuickResult `json:"quickResult,omitempty"`
+	ProbeResult *ProbeResult `json:"probeResult,omitempty"`
 	Done        int          `json:"done,omitempty"`
 	Total       int          `json:"total,omitempty"`
 	Timestamp   time.Time    `json:"timestamp"`

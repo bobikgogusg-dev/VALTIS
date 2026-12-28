@@ -30,9 +30,23 @@ export const SpeedTestModal: React.FC<SpeedTestModalProps> = ({ open, onClose })
     } catch {}
   }, [])
 
+  const handleClose = useCallback(() => {
+    if (running) {
+      void CancelFullSpeedTest().catch(() => {})
+      setRunning(false)
+    }
+    onClose()
+  }, [running, onClose])
+
   useEffect(() => {
-    if (open) void loadHistory()
-  }, [open, loadHistory])
+    if (!open) return
+    void loadHistory()
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') handleClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open, loadHistory, handleClose])
 
   if (!open) return null
 
@@ -59,7 +73,7 @@ export const SpeedTestModal: React.FC<SpeedTestModalProps> = ({ open, onClose })
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4" onClick={handleClose}>
       <div
         role="dialog"
         aria-modal="true"
@@ -92,7 +106,7 @@ export const SpeedTestModal: React.FC<SpeedTestModalProps> = ({ open, onClose })
                 <span>Запустить</span>
               </button>
             )}
-            <button type="button" onClick={onClose} aria-label="Закрыть" className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10">
+            <button type="button" onClick={handleClose} aria-label="Закрыть" className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10">
               <X className="w-4 h-4" />
             </button>
           </div>

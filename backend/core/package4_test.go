@@ -80,6 +80,8 @@ func TestPackage4BackupWebDAVLANShareAndRawJSON(t *testing.T) {
 		}
 	}))
 	defer davSrv.Close()
+	allowLoopbackWebDAVForTest = true
+	defer func() { allowLoopbackWebDAVForTest = false }()
 
 	badCfg := WebDAVConfig{URL: davSrv.URL + "/valtis/", Username: "valtis", Password: "wrong"}
 	if _, err := svc.WebDAVSyncPush(badCfg); err == nil {

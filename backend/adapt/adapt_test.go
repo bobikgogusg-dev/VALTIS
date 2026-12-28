@@ -13,10 +13,10 @@ func TestComparativeProbeAllDivergenceModes(t *testing.T) {
 		t.Fatalf("unexpected fingerprint: %+v", fp)
 	}
 
-	// 1. UDP blocked on local device while peer works
+	// 1. UDP blocked on local device while peer works (UDP/QUIC protocol like Hysteria2)
 	vUDP := CompareDevices(
-		DeviceProbeSummary{DeviceName: "WinPC", Protocol: "valtis-aegis", TCPOK: true, TLSOK: true, ProtoOK: false},
-		DeviceProbeSummary{DeviceName: "Phone", Protocol: "valtis-aegis", TCPOK: true, TLSOK: true, ProtoOK: true, LatencyMs: 45},
+		DeviceProbeSummary{DeviceName: "WinPC", Protocol: "hysteria2", TCPOK: true, TLSOK: true, ProtoOK: false},
+		DeviceProbeSummary{DeviceName: "Phone", Protocol: "hysteria2", TCPOK: true, TLSOK: true, ProtoOK: true, LatencyMs: 45},
 	)
 	if !vUDP.Diverged || vUDP.CauseCode != "udp_blocked" || !strings.Contains(vUDP.Summary, "блокирует UDP") {
 		t.Fatalf("expected udp_blocked verdict, got %+v", vUDP)

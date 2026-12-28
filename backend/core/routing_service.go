@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"valtis-next/backend/packet"
 	"valtis-next/backend/routing"
 )
 
@@ -60,31 +61,59 @@ func (s *CoreService) GetRoutingState() RoutingSnapshot {
 }
 
 // SetRoutingProfile switches routing preset (Global / Direct / RU Direct / Smart / Custom / provider)
-// and hot-reloads sing-box without restarting the app.
+// and hot-reloads sing-box without restarting the app, rolling back on persistence or reload failure.
 func (s *CoreService) SetRoutingProfile(profileID string) (RoutingSnapshot, error) {
 	s.ensureRoutingEngine()
+	prevProfile := s.routingEng.ActiveProfileID()
 	if err := s.routingEng.SetProfile(routing.ProfileID(strings.TrimSpace(profileID))); err != nil {
 		return s.GetRoutingState(), err
 	}
 	s.mu.Lock()
+	prevRuleSet := s.ruleSet
 	s.ruleSet = s.routingEng.ActiveRuleSet()
-	s.saveToDiskLocked()
+	if err := s.saveToDiskLockedErr(); err != nil {
+		s.ruleSet = prevRuleSet
+		s.mu.Unlock()
+		_ = s.routingEng.SetProfile(prevProfile)
+		return s.GetRoutingState(), err
+	}
 	s.mu.Unlock()
-	s.hotReloadIfConnected()
+	if rerr := s.reloadActiveProfile(); rerr != nil {
+		_ = s.routingEng.SetProfile(prevProfile)
+		s.mu.Lock()
+		s.ruleSet = prevRuleSet
+		s.saveToDiskLocked()
+		s.mu.Unlock()
+		return s.GetRoutingState(), rerr
+	}
 	return s.GetRoutingState(), nil
 }
 
-// SaveUserRoutingRules validates, persists user-rules.json, and hot-reloads sing-box.
+// SaveUserRoutingRules validates, persists user-rules.json, and hot-reloads sing-box, rolling back on error.
 func (s *CoreService) SaveUserRoutingRules(rules []routing.Rule) (RoutingSnapshot, error) {
 	s.ensureRoutingEngine()
+	prevRules := s.routingEng.UserRules()
 	if err := s.routingEng.SetUserRules(rules); err != nil {
 		return s.GetRoutingState(), err
 	}
 	s.mu.Lock()
+	prevRuleSet := s.ruleSet
 	s.ruleSet = s.routingEng.ActiveRuleSet()
-	s.saveToDiskLocked()
+	if err := s.saveToDiskLockedErr(); err != nil {
+		s.ruleSet = prevRuleSet
+		s.mu.Unlock()
+		_ = s.routingEng.SetUserRules(prevRules)
+		return s.GetRoutingState(), err
+	}
 	s.mu.Unlock()
-	s.hotReloadIfConnected()
+	if rerr := s.reloadActiveProfile(); rerr != nil {
+		_ = s.routingEng.SetUserRules(prevRules)
+		s.mu.Lock()
+		s.ruleSet = prevRuleSet
+		s.saveToDiskLocked()
+		s.mu.Unlock()
+		return s.GetRoutingState(), rerr
+	}
 	return s.GetRoutingState(), nil
 }
 
@@ -99,7 +128,7 @@ func (s *CoreService) EvaluateRoute(domain, ip, process string, port int) routin
 	})
 }
 
-// SyncGeoDatabases downloads and caches Loyalsoldier geosite.dat + geoip.dat locally.
+// SyncGeoDatabases downloads and caches Loyalsoldier geosite.dat + geoip.dat locally (via active VPN proxy if connected).
 func (s *CoreService) SyncGeoDatabases() (RoutingSnapshot, error) {
 	s.ensureRoutingEngine()
 	cacheDir := "."
@@ -108,7 +137,7 @@ func (s *CoreService) SyncGeoDatabases() (RoutingSnapshot, error) {
 		cacheDir = filepath.Join(filepath.Dir(s.storagePath), "geo")
 	}
 	s.mu.RUnlock()
-	err := s.routingEng.Geo().SyncDatFiles(context.Background(), cacheDir, "", "")
+	err := s.routingEng.Geo().SyncDatFilesWithProxy(context.Background(), cacheDir, "", "", s.activeLocalSubscriptionProxyURL())
 	return s.GetRoutingState(), err
 }
 
@@ -151,7 +180,7 @@ func (s *CoreService) GetRuleSetSnapshot() SRSSyncSnapshot {
 // SyncSingBoxRuleSets downloads official SagerNet binary .srs rule-sets into %LOCALAPPDATA%\VALTIS_NEXT\rulesets.
 func (s *CoreService) SyncSingBoxRuleSets() (SRSSyncSnapshot, error) {
 	dir := s.srsCacheDir()
-	entries, err := routing.SyncRuleSets(context.Background(), dir, nil)
+	entries, err := routing.SyncRuleSetsWithProxy(context.Background(), dir, nil, s.activeLocalSubscriptionProxyURL())
 	snap := SRSSyncSnapshot{
 		CacheDir: dir,
 		Entries:  entries,
@@ -166,11 +195,26 @@ func (s *CoreService) SyncSingBoxRuleSets() (SRSSyncSnapshot, error) {
 // SetServiceRoutingToggles updates 1-click YouTube/Discord/ChatGPT/Telegram/RU/Ads routing toggles and hot-reloads sing-box.
 func (s *CoreService) SetServiceRoutingToggles(toggles routing.ServiceRoutingToggles) (SRSSyncSnapshot, error) {
 	s.mu.Lock()
+	var prev *routing.ServiceRoutingToggles
+	if s.settings.ServiceToggles != nil {
+		cpPrev := *s.settings.ServiceToggles
+		prev = &cpPrev
+	}
 	cp := toggles
 	s.settings.ServiceToggles = &cp
-	s.saveToDiskLocked()
+	if err := s.saveToDiskLockedErr(); err != nil {
+		s.settings.ServiceToggles = prev
+		s.mu.Unlock()
+		return s.GetRuleSetSnapshot(), err
+	}
 	s.mu.Unlock()
-	s.hotReloadIfConnected()
+	if rerr := s.reloadActiveProfile(); rerr != nil {
+		s.mu.Lock()
+		s.settings.ServiceToggles = prev
+		s.saveToDiskLocked()
+		s.mu.Unlock()
+		return s.GetRuleSetSnapshot(), rerr
+	}
 	return s.GetRuleSetSnapshot(), nil
 }
 
@@ -198,26 +242,72 @@ func (s *CoreService) ImportCustomRuleSet(rawInput, name, action string) ([]rout
 	return s.importCustomRuleSetInternal(rawInput, name, action, "", true, false)
 }
 
+func sanitizeSubDirSegment(subID string) string {
+	var b strings.Builder
+	for _, r := range subID {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	out := strings.Trim(b.String(), "_")
+	if out == "" {
+		return "sub"
+	}
+	if len(out) > 48 {
+		out = out[:48]
+	}
+	return out
+}
+
 func (s *CoreService) importCustomRuleSetInternal(rawInput, name, action, subID string, defaultEnabled, skipReload bool) ([]routing.CustomRuleSet, error) {
+	cleanSubID := strings.TrimSpace(subID)
+	targetDir := s.customRuleSetsDir()
+	if cleanSubID != "" {
+		// Isolate per-subscription compiled rule-sets in a dedicated subdir so two subscriptions
+		// importing the same routing URL never overwrite or delete each other's .srs/.json files.
+		targetDir = filepath.Join(targetDir, "sub_"+sanitizeSubDirSegment(cleanSubID))
+	}
 	proxyURL := s.activeLocalSubscriptionProxyURL()
 	crs, err := routing.FetchAndCompileCustomRuleSet(
 		context.Background(),
 		rawInput,
 		name,
 		routing.Action(action),
-		s.customRuleSetsDir(),
+		targetDir,
 		proxyURL,
 	)
 	if err != nil {
 		return s.GetCustomRuleSets(), err
 	}
-	crs.SubID = strings.TrimSpace(subID)
+	crs.SubID = cleanSubID
 	if crs.SubID != "" {
 		crs.Source = "subscription"
+		crs.ID = "sub_" + sanitizeSubDirSegment(crs.SubID) + "_" + crs.ID
 	}
 	crs.Enabled = defaultEnabled
 
 	s.mu.Lock()
+	// Guard against TOCTOU race where the subscription was deleted while its remote routing pack was fetching.
+	if crs.SubID != "" {
+		subExists := false
+		for _, sub := range s.subscriptions {
+			if sub.ID == crs.SubID {
+				subExists = true
+				break
+			}
+		}
+		if !subExists {
+			s.mu.Unlock()
+			for _, p := range []string{crs.LocalPath, crs.DirectPath, crs.ProxyPath, crs.RejectPath} {
+				if strings.TrimSpace(p) != "" {
+					_ = os.Remove(p)
+				}
+			}
+			return s.GetCustomRuleSets(), nil
+		}
+	}
 	prevSnapshot := append([]routing.CustomRuleSet(nil), s.customRuleSets...)
 	replaced := false
 	for i := range s.customRuleSets {
@@ -235,7 +325,11 @@ func (s *CoreService) importCustomRuleSetInternal(rawInput, name, action, subID 
 		}
 		s.customRuleSets = append(s.customRuleSets, crs)
 	}
-	s.saveToDiskLocked()
+	if err := s.saveToDiskLockedErr(); err != nil {
+		s.customRuleSets = prevSnapshot
+		s.mu.Unlock()
+		return s.GetCustomRuleSets(), err
+	}
 	s.mu.Unlock()
 
 	if !skipReload {
@@ -267,7 +361,11 @@ func (s *CoreService) ToggleCustomRuleSet(id string, enabled bool) ([]routing.Cu
 		}
 	}
 	if found {
-		s.saveToDiskLocked()
+		if err := s.saveToDiskLockedErr(); err != nil {
+			s.customRuleSets = prevSnapshot
+			s.mu.Unlock()
+			return s.GetCustomRuleSets(), err
+		}
 	}
 	s.mu.Unlock()
 	if !found {
@@ -320,7 +418,11 @@ func (s *CoreService) DeleteCustomRuleSet(id string) ([]routing.CustomRuleSet, e
 	}
 	if removed != nil {
 		s.customRuleSets = kept
-		s.saveToDiskLocked()
+		if err := s.saveToDiskLockedErr(); err != nil {
+			s.customRuleSets = prevSnapshot
+			s.mu.Unlock()
+			return s.GetCustomRuleSets(), err
+		}
 	}
 	s.mu.Unlock()
 	if removed == nil {
@@ -383,11 +485,23 @@ func (s *CoreService) SetDefaultChainEntry(entryProfileID string) (ClientSetting
 			return s.GetSettings(), fmt.Errorf("entry profile %q not found", id)
 		}
 	}
+	prevID := s.settings.DefaultChainEntryID
 	s.settings.DefaultChainEntryID = id
-	s.saveToDiskLocked()
+	if err := s.saveToDiskLockedErr(); err != nil {
+		s.settings.DefaultChainEntryID = prevID
+		s.mu.Unlock()
+		return s.GetSettings(), err
+	}
 	out := s.settings
 	s.mu.Unlock()
-	s.hotReloadIfConnected()
+	if rerr := s.reloadActiveProfile(); rerr != nil {
+		s.mu.Lock()
+		s.settings.DefaultChainEntryID = prevID
+		s.saveToDiskLocked()
+		out = s.settings
+		s.mu.Unlock()
+		return out, rerr
+	}
 	return out, nil
 }
 
@@ -420,8 +534,12 @@ func (s *CoreService) SetProfileChainHop(profileID, entryProfileID string) ([]Pr
 		}
 	}
 	updated := false
+	prevEid := ""
+	idx := -1
 	for i := range s.profiles {
 		if s.profiles[i].ID == pid {
+			prevEid = s.profiles[i].ChainEntryID
+			idx = i
 			s.profiles[i].ChainEntryID = eid
 			updated = true
 			break
@@ -431,28 +549,70 @@ func (s *CoreService) SetProfileChainHop(profileID, entryProfileID string) ([]Pr
 		s.mu.Unlock()
 		return s.GetProfiles(), fmt.Errorf("profile %q not found", pid)
 	}
-	s.saveToDiskLocked()
+	if err := s.saveToDiskLockedErr(); err != nil {
+		s.profiles[idx].ChainEntryID = prevEid
+		s.mu.Unlock()
+		return s.GetProfiles(), err
+	}
 	s.mu.Unlock()
-	s.hotReloadIfConnected()
+	if rerr := s.reloadActiveProfile(); rerr != nil {
+		s.mu.Lock()
+		if idx < len(s.profiles) && s.profiles[idx].ID == pid {
+			s.profiles[idx].ChainEntryID = prevEid
+			s.saveToDiskLocked()
+		}
+		s.mu.Unlock()
+		return s.GetProfiles(), rerr
+	}
 	return s.GetProfiles(), nil
 }
 
-// SetSubscriptionRoutingProfile assigns a dedicated routing preset ("", "global", "ru-direct", "smart", "direct")
-// to a specific subscription without altering global routing settings for other subscriptions.
+// SetSubscriptionRoutingProfile assigns a dedicated user routing override ("", "global", "ru_direct"/"ru-direct", "smart", "direct")
+// to a specific subscription while enforcing OwnerPolicy.LockRouting and keeping owner sub.RoutingProfile untouched.
 func (s *CoreService) SetSubscriptionRoutingProfile(subID, routingProfile string) ([]Subscription, error) {
-	rp := strings.TrimSpace(routingProfile)
+	rp := strings.ToLower(strings.TrimSpace(routingProfile))
+	if rp == "ru-direct" {
+		rp = string(routing.ProfileRUDirect)
+	}
 	if rp != "" {
 		switch routing.ProfileID(rp) {
 		case routing.ProfileGlobal, routing.ProfileDirect, routing.ProfileRUDirect, routing.ProfileSmart, routing.ProfileCustom:
 		default:
-			return s.GetSubscriptions(), fmt.Errorf("unsupported routing profile %q", rp)
+			return s.GetSubscriptions(), fmt.Errorf("unsupported routing profile %q", routingProfile)
 		}
 	}
 	s.mu.Lock()
 	found := false
+	isRunningSub := false
+	for _, pr := range s.profiles {
+		if pr.ID == s.runningProfileID && pr.SubID == subID {
+			isRunningSub = true
+			break
+		}
+	}
+	var prevPolicy *SubscriptionPolicy
+	var subIdx int
 	for i := range s.subscriptions {
 		if s.subscriptions[i].ID == subID {
-			s.subscriptions[i].RoutingProfile = rp
+			if s.subscriptions[i].OwnerPolicy != nil && s.subscriptions[i].OwnerPolicy.LockRouting {
+				reason := s.subscriptions[i].OwnerPolicy.LockRoutingReason
+				if reason == "" {
+					reason = "администратор подписки «" + s.subscriptions[i].Name + "» заблокировал изменение маршрутизации"
+				}
+				s.mu.Unlock()
+				return s.GetSubscriptions(), fmt.Errorf("%s", reason)
+			}
+			if s.subscriptions[i].Policy != nil {
+				cp := *s.subscriptions[i].Policy
+				prevPolicy = &cp
+			}
+			subIdx = i
+			if s.subscriptions[i].Policy == nil {
+				s.subscriptions[i].Policy = &SubscriptionPolicy{}
+			}
+			// Write strictly into user override Policy (NEVER overwrite owner sub.RoutingProfile!)
+			s.subscriptions[i].Policy.RoutingProfile = rp
+			s.subscriptions[i].Policy.RoutingUserTouched = rp != ""
 			found = true
 			break
 		}
@@ -461,34 +621,63 @@ func (s *CoreService) SetSubscriptionRoutingProfile(subID, routingProfile string
 		s.mu.Unlock()
 		return s.GetSubscriptions(), fmt.Errorf("subscription %q not found", subID)
 	}
-	s.saveToDiskLocked()
+	if err := s.saveToDiskLockedErr(); err != nil {
+		s.subscriptions[subIdx].Policy = prevPolicy
+		s.mu.Unlock()
+		return s.GetSubscriptions(), err
+	}
 	s.mu.Unlock()
-	s.hotReloadIfConnected()
+	if isRunningSub {
+		if rerr := s.reloadActiveProfile(); rerr != nil {
+			s.mu.Lock()
+			if subIdx < len(s.subscriptions) && s.subscriptions[subIdx].ID == subID {
+				s.subscriptions[subIdx].Policy = prevPolicy
+				s.saveToDiskLocked()
+			}
+			s.mu.Unlock()
+			return s.GetSubscriptions(), rerr
+		}
+	}
 	return s.GetSubscriptions(), nil
 }
 
-func (s *CoreService) resolveProfileRoutingAndChain(chosen Profile) (*routing.Engine, routing.ProfileID, map[string]any, string, error) {
+func (s *CoreService) resolveProfileRoutingAndChain(chosen Profile) (*routing.Engine, routing.ProfileID, map[string]any, *packet.TuningConfig, string, bool, error) {
 	s.ensureRoutingEngine()
 	s.mu.RLock()
 	baseEng := s.routingEng
 	defChain := s.settings.DefaultChainEntryID
 	subRP := s.effectiveRoutingForSubLocked(chosen.SubID)
+	subRoutingLocked := false
+	for _, sub := range s.subscriptions {
+		if sub.ID == chosen.SubID && sub.OwnerPolicy != nil && sub.OwnerPolicy.LockRouting {
+			subRoutingLocked = true
+			break
+		}
+	}
 	entryID := strings.TrimSpace(chosen.ChainEntryID)
 	if entryID == "" {
 		entryID = strings.TrimSpace(defChain)
 	}
 	var chainOb map[string]any
+	var chainTuning *packet.TuningConfig
 	var chainName string
 	var chainErr error
-	if entryID != "" && entryID != chosen.ID {
-		if RequiresXrayCore(chosen) {
+	if entryID != "" {
+		if entryID == chosen.ID {
+			chainErr = fmt.Errorf("нельзя использовать ту же самую локацию одновременно как Entry и Exit в цепочке Multi-Hop")
+		} else if RequiresXrayCore(chosen) {
 			// FAIL CLOSED: never silently drop Multi-Hop (e.g. Moscow -> Italy) and dial EU exit directly from Wi-Fi!
 			chainErr = fmt.Errorf("Multi-Hop (мост) не поддерживается напрямую поверх Xray XHTTP; переключите выходной узел на Gear 2 (Vision) / Gear 5 (RU-мост) или отключите цепочку")
 		} else {
 			for _, p := range s.profiles {
 				if p.ID == entryID && p.Outbound != nil && !RequiresXrayCore(p) {
 					chainOb = cloneMap(p.Outbound)
+					tc := s.effectivePacketTuningForProfileLocked(p)
+					chainTuning = &tc
 					chainName = p.Name
+					if s.isSubIPLockedLocked(p.SubID) {
+						chainName = scrubLockedProfileName(chainName, p.Address)
+					}
 					break
 				}
 			}
@@ -501,13 +690,26 @@ func (s *CoreService) resolveProfileRoutingAndChain(chosen Profile) (*routing.En
 
 	effEng := baseEng
 	effProf := baseEng.ActiveProfileID()
-	if subRP != "" && !baseEng.IsProfileLocked() {
-		tmp := routing.NewEngine("")
+	if subRoutingLocked {
+		// Enforce OwnerPolicy.LockRouting strictly: isolate locked subscription from mutable user global rules!
+		tmp := routing.NewEngineWithGeo("", baseEng.Geo())
+		targetProf := routing.ProfileID(subRP)
+		if targetProf == "" {
+			targetProf = routing.ProfileSmart
+		}
+		if err := tmp.SetProfile(targetProf); err != nil {
+			_ = tmp.SetProfile(routing.ProfileSmart)
+			targetProf = routing.ProfileSmart
+		}
+		effEng = tmp
+		effProf = targetProf
+	} else if subRP != "" && !baseEng.IsProfileLocked() {
+		tmp := routing.NewEngineWithGeo("", baseEng.Geo())
 		_ = tmp.SetUserRules(baseEng.UserRules())
 		if err := tmp.SetProfile(routing.ProfileID(subRP)); err == nil {
 			effEng = tmp
 			effProf = routing.ProfileID(subRP)
 		}
 	}
-	return effEng, effProf, chainOb, chainName, chainErr
+	return effEng, effProf, chainOb, chainTuning, chainName, subRoutingLocked, chainErr
 }

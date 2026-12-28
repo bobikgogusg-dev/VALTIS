@@ -2,7 +2,7 @@ import React, { useEffect } from 'react'
 import { AlertTriangle, CheckCircle2, Gauge, Loader2, RefreshCw, ShieldAlert, Square, TrendingUp, X, XCircle } from 'lucide-react'
 import type { Profile } from '../../wailsjs/valtis-next/backend/core/models'
 import type { GraphPoint, LayerResult, ProbeResult } from '../../wailsjs/valtis-next/backend/probe/models'
-import { Health, LayerName } from '../../wailsjs/valtis-next/backend/probe/models'
+import { Health, LayerName, ProbeMode } from '../../wailsjs/valtis-next/backend/probe/models'
 import type { FullProbeProgress } from '../stores/useServersStore'
 import { stripFlagEmojis } from './ServerIcon'
 import { InfoButton } from './ui/InfoButton'
@@ -15,6 +15,7 @@ interface ProbeDetailsModalProps {
   streamedLayers?: Partial<Record<LayerName, LayerResult>>
   fullProgress?: FullProbeProgress
   speedTesting: boolean
+  hideIp?: boolean
   onReprobe: (profileId: string) => Promise<void>
   onCancel: (profileId: string) => Promise<void>
   onSpeedTest: (profileId: string) => Promise<void>
@@ -43,7 +44,7 @@ function formatLayerValue(layer: LayerResult | undefined, name: LayerName): {
       status: 'skip',
       text: layer.errorMsg || 'skipped',
       tooltip: isAdminSkip
-        ? 'ICMP на Windows требует прав администратора (пропущен).'
+        ? 'ICMP заблокирован политикой ОС или файрволом (пропущен; TCP/TLS/Protocol работают).'
         : layer.errorMsg,
     }
   }
@@ -76,11 +77,15 @@ function formatLayerValue(layer: LayerResult | undefined, name: LayerName): {
         text: `${layer.detail || 'OK'} ${layer.latencyMs}ms${layer.jitterMs > 0 ? ` (jitter ${layer.jitterMs}ms)` : ''}`,
       }
     case LayerName.LayerData: {
-      const kb = layer.bytesRead ? Math.round(layer.bytesRead / 1024) : 100
+      const bytes = layer.bytesRead || 0
+      if (bytes <= 0) {
+        return { status: 'fail', text: '0 B (пустой ответ)' }
+      }
+      const kb = bytes >= 1024 ? `${Math.round(bytes / 1024)}KB` : `${bytes}B`
       const mbps = layer.throughputMbps ? layer.throughputMbps.toFixed(1) : '0.0'
       return {
         status: 'ok',
-        text: `${kb}KB in ${layer.latencyMs}ms (${mbps} Mbps)`,
+        text: `${kb} in ${layer.latencyMs}ms (${mbps} Mbps)`,
       }
     }
     default:
@@ -103,39 +108,64 @@ const LatencyHistoryGraph: React.FC<{ points?: GraphPoint[] }> = ({ points }) =>
     )
   }
 
-  const maxMs = Math.max(120, ...list.map((p) => p.latencyMs || 0)) * 1.15
-  const stepX = list.length > 1 ? (width - padX * 2) / (list.length - 1) : 0
+  const validLatencies = list.map((p) => p.latencyMs || 0).filter((v) => v >= 0)
+  const actualMax = validLatencies.length > 0 ? Math.max(...validLatencies) : 0
+  const axisMax = Math.max(120, actualMax) * 1.15
+  const minTs = list[0]?.timestampUnixMs || 0
+  const maxTs = list[list.length - 1]?.timestampUnixMs || minTs
+  const tsSpan = maxTs > minTs ? maxTs - minTs : 0
+
   const coords = list.map((p, idx) => {
-    const x = list.length === 1 ? width / 2 : padX + idx * stepX
-    const y = padY + (height - padY * 2) * (1 - Math.min(1, Math.max(0, (p.latencyMs || 0) / maxMs)))
-    return { x, y, point: p }
+    const frac =
+      list.length === 1
+        ? 0.5
+        : tsSpan > 0 && p.timestampUnixMs
+          ? (p.timestampUnixMs - minTs) / tsSpan
+          : idx / (list.length - 1)
+    const x = padX + (width - padX * 2) * Math.min(1, Math.max(0, frac))
+    const valid = p.ok && (p.latencyMs ?? -1) >= 0
+    const y = valid
+      ? padY + (height - padY * 2) * (1 - Math.min(1, Math.max(0, (p.latencyMs || 0) / axisMax)))
+      : height - padY
+    return { x, y, valid, point: p }
   })
-  const polyline = coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ')
-  const area = `${padX},${height - padY} ${polyline} ${coords[coords.length - 1].x.toFixed(1)},${height - padY}`
-  const y100 = padY + (height - padY * 2) * (1 - Math.min(1, 100 / maxMs))
+
+  // Build contiguous valid line segments (never draw negative/failed points near 0ms!)
+  const segments: string[] = []
+  let curSeg: string[] = []
+  for (const c of coords) {
+    if (c.valid) {
+      curSeg.push(`${c.x.toFixed(1)},${c.y.toFixed(1)}`)
+    } else if (curSeg.length > 0) {
+      if (curSeg.length > 1) segments.push(curSeg.join(' '))
+      curSeg = []
+    }
+  }
+  if (curSeg.length > 1) segments.push(curSeg.join(' '))
+  const y100 = padY + (height - padY * 2) * (1 - Math.min(1, 100 / axisMax))
 
   return (
     <div className="rounded-xl bg-black/50 border border-valtis-cyan/15 p-2.5 space-y-1">
       <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
         <span>График задержки (5 мин · {list.length} замеров)</span>
-        <span className="text-valtis-cyan">макс {Math.round(maxMs)} ms</span>
+        <span className="text-valtis-cyan">макс {actualMax > 0 ? `${Math.round(actualMax)} ms` : '--'}</span>
       </div>
-      <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-[84px] overflow-visible">
-        <defs>
-          <linearGradient id="probeGraphFill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#00FFFF" stopOpacity="0.32" />
-            <stop offset="100%" stopColor="#00FFAA" stopOpacity="0.02" />
-          </linearGradient>
-        </defs>
+      <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-[84px] overflow-visible" role="img" aria-label="График задержки за последние 5 минут">
         <line x1={padX} y1={y100} x2={width - padX} y2={y100} stroke="#00FFAA" strokeOpacity="0.25" strokeDasharray="4 4" />
-        {coords.length > 1 && <polygon points={area} fill="url(#probeGraphFill)" />}
-        {coords.length > 1 && (
-          <polyline fill="none" stroke="#00FFFF" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" points={polyline} />
-        )}
+        {segments.map((seg, i) => (
+          <polyline key={i} fill="none" stroke="#00FFFF" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" points={seg} />
+        ))}
         {coords.map((c, idx) => (
-          <circle key={idx} cx={c.x} cy={c.y} r={3} fill={c.point.ok ? '#00FFAA' : '#FB7185'} stroke="#050505" strokeWidth="1">
-            <title>{`${c.point.latencyMs}ms (${c.point.layer}) · ${c.point.ok ? 'OK' : 'FAIL'}`}</title>
-          </circle>
+          <circle
+            key={idx}
+            cx={c.x}
+            cy={c.y}
+            r={3}
+            fill={c.valid ? '#00FFAA' : '#FB7185'}
+            stroke="#050505"
+            strokeWidth="1"
+            aria-label={`${c.valid ? `${c.point.latencyMs}ms` : 'fail'} (${c.point.layer})`}
+          />
         ))}
       </svg>
     </div>
@@ -149,6 +179,7 @@ export const ProbeDetailsModal: React.FC<ProbeDetailsModalProps> = ({
   streamedLayers,
   fullProgress,
   speedTesting,
+  hideIp = false,
   onReprobe,
   onCancel,
   onSpeedTest,
@@ -185,6 +216,7 @@ export const ProbeDetailsModal: React.FC<ProbeDetailsModalProps> = ({
   const dataLayer = layerByName.get(LayerName.LayerData)
 
   const protoFallbackWarn = Boolean(tcpLayer?.success && protoLayer && !protoLayer.success)
+  const workingQuickTunnel = Boolean(result?.mode === ProbeMode.ModeQuick && result.protocolWorking && result.latencyMs > 0)
   const icmpAdminSkipped = Boolean(icmpLayer?.skipped && icmpLayer?.errorCode === 'access_denied')
 
   const healthBadge = !result?.protocolTested
@@ -222,7 +254,18 @@ export const ProbeDetailsModal: React.FC<ProbeDetailsModalProps> = ({
               )}
             </div>
             <h3 className="text-sm font-semibold text-white truncate">
-              {stripFlagEmojis(profile.name)} · <span className="font-mono text-slate-400">{profile.address}</span>
+              {stripFlagEmojis(profile.name)}
+              {!hideIp && profile.address && !profile.address.includes('скрыт') ? (
+                <>
+                  {' '}
+                  · <span className="font-mono text-slate-400">{profile.address}</span>
+                </>
+              ) : (
+                <>
+                  {' '}
+                  · <span className="font-mono text-slate-500">IP скрыт</span>
+                </>
+              )}
             </h3>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
@@ -308,11 +351,20 @@ export const ProbeDetailsModal: React.FC<ProbeDetailsModalProps> = ({
           {icmpAdminSkipped && (
             <div className="rounded-xl border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200 flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0 text-amber-300" />
-              <span>ICMP пропущен (требует прав администратора). TCP, TLS и Protocol работают напрямую.</span>
+              <span>ICMP пропущен (заблокирован ОС или файрволом). TCP, TLS и Protocol работают напрямую.</span>
             </div>
           )}
 
-          {protoFallbackWarn && (
+          {protoFallbackWarn && workingQuickTunnel && (
+            <div className="rounded-xl border border-[#00FFFF]/30 bg-[#00FFFF]/8 px-3 py-2 text-[11px] text-[#CFFAFE] flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-[#00FFFF]" />
+              <span>
+                Прямой диагностический TLS/Handshake отклонен (норма для REALITY / XHTTP), но сам VPN-туннель работает через URLTest ({result?.latencyMs}ms).
+              </span>
+            </div>
+          )}
+
+          {protoFallbackWarn && !workingQuickTunnel && (
             <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200 flex items-center gap-2">
               <ShieldAlert className="w-4 h-4 shrink-0 text-rose-400" />
               <span>{profile.protocol.toUpperCase()} не работает, доступен только TCP. Локация не может быть GREEN.</span>
@@ -391,6 +443,18 @@ export const ProbeDetailsModal: React.FC<ProbeDetailsModalProps> = ({
             </button>
           </div>
 
+          {/* Warm Keep-Alive / HTTP Status Summary when available */}
+          {result && ((result.httpStatus || 0) > 0 || (result.connectMs || 0) > 0 || result.endpointLabel) && (
+            <div className="rounded-xl bg-black/45 border border-white/10 px-3 py-2 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[10px] text-slate-300">
+              {result.methodLabel && <span>Метод: <strong className="text-white">{result.methodLabel}</strong></span>}
+              {result.latencyMs > 0 && <span>Отклик: <strong className="text-valtis-cyan">{result.latencyMs}ms</strong></span>}
+              {(result.connectMs || 0) > 0 && <span>Подключение: <strong className="text-slate-200">{result.connectMs}ms</strong></span>}
+              {(result.httpStatus || 0) > 0 && <span>HTTP: <strong className="text-emerald-300">{result.httpStatus}</strong></span>}
+              {result.connectionReused && <span className="text-emerald-300">keep-alive (прогрет)</span>}
+              {result.cloudflareColo && <span>POP: <strong className="text-sky-300">{result.cloudflareColo}</strong></span>}
+            </div>
+          )}
+
           {/* Health summary */}
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white/[0.03] border border-white/10">
             <div className="flex items-center gap-2">
@@ -402,7 +466,7 @@ export const ProbeDetailsModal: React.FC<ProbeDetailsModalProps> = ({
               {result?.healthReason && <span className="font-mono text-[10px] text-slate-400">({result.healthReason})</span>}
             </div>
             <div className="font-mono text-[11px] text-slate-300">
-              Success (last 10): <strong className="text-valtis-cyan">{result?.protocolTested ? `${Math.round(result.successRatePct)}%` : '--'}</strong>
+              Success (last 10): <strong className="text-valtis-cyan">{result?.mode === 'full' && result?.protocolTested ? `${Math.round(result.successRatePct)}%` : '--'}</strong>
             </div>
           </div>
 

@@ -10,7 +10,8 @@
 param(
     [string]$Repo = "bobikgogusg-dev/VALTIS",
     [string]$Version = "latest",
-    [switch]$Silent
+    [switch]$Silent,
+    [switch]$Force
 )
 
 $ErrorActionPreference = "Stop"
@@ -20,26 +21,57 @@ function Write-Info($msg) { Write-Host "[VALTIS] $msg" -ForegroundColor Cyan }
 function Write-Ok($msg)   { Write-Host "[OK]     $msg" -ForegroundColor Green }
 function Write-Warn($msg) { Write-Host "[WARN]   $msg" -ForegroundColor Yellow }
 
-# 1. Detect Windows version & native architecture cleanly (works on Win 10 & Win 11, x64 / ARM64 / x86)
-$osArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLower()
-switch ($osArch) {
-    "x64"   { $archTag = "x64" }
-    "arm64" { $archTag = "arm64" }
-    "x86"   { $archTag = "x86" }
-    default { throw "Unsupported Windows architecture: $osArch" }
+# 1. Detect Windows version & native architecture cleanly (works on PS 5.1 + PS 7, Win 10/11, x64 / ARM64 / x86)
+$archTag = $null
+try {
+    $envArch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    switch ($envArch.ToUpperInvariant()) {
+        "ARM64" { $archTag = "arm64" }
+        "AMD64" { $archTag = "x64" }
+        "X86"   { $archTag = "x86" }
+    }
+} catch {}
+if (-not $archTag) {
+    try {
+        $cpuArch = (Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1).Architecture
+        switch ([int]$cpuArch) {
+            12 { $archTag = "arm64" }
+            9  { $archTag = "x64" }
+            0  { $archTag = "x86" }
+        }
+    } catch {}
+}
+if (-not $archTag) {
+    $osArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLower()
+    switch ($osArch) {
+        "x64"   { $archTag = "x64" }
+        "arm64" { $archTag = "arm64" }
+        "x86"   { $archTag = "x86" }
+        default { throw "Unsupported Windows architecture: $osArch" }
+    }
 }
 $osCaption = (Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue).Caption
 if (-not $osCaption) { $osCaption = "Windows" }
 Write-Info "Detected: $osCaption ($archTag)"
 
-# 2. Check existing installation & remind user data is preserved
+# 2. Check existing installation (both 64-bit and WOW6432Node hives) & remind user data is preserved
 $existingPath = $null
-try {
-    $existingPath = (Get-ItemProperty "HKLM:\Software\VALTIS" -Name "InstalledPath" -ErrorAction SilentlyContinue).InstalledPath
-} catch {}
+$installedExeVer = $null
+foreach ($regKey in @("HKLM:\Software\VALTIS", "HKLM:\Software\WOW6432Node\VALTIS")) {
+    try {
+        $p = (Get-ItemProperty $regKey -Name "InstalledPath" -ErrorAction SilentlyContinue).InstalledPath
+        if ($p) { $existingPath = $p; break }
+    } catch {}
+}
+if ($existingPath) {
+    $exeFile = Join-Path $existingPath "ValtisNext.exe"
+    if (Test-Path $exeFile) {
+        try { $installedExeVer = (Get-Item $exeFile).VersionInfo.ProductVersion } catch {}
+    }
+}
 $dataDir = Join-Path $env:LOCALAPPDATA "VALTIS_NEXT"
 if ($existingPath) {
-    Write-Info "Existing VALTIS installation found at: $existingPath (in-place upgrade mode)."
+    Write-Info "Existing VALTIS installation found at: $existingPath (version=$installedExeVer, in-place upgrade mode)."
 }
 if (Test-Path (Join-Path $dataDir "valtis_next_data.json")) {
     Write-Ok "Existing keys, subscriptions & settings found in $dataDir and will be preserved 100%."
@@ -102,8 +134,15 @@ try {
         try { return ($_.Path -and ($_.Path.ToLower() -eq $expectedExe.ToLower())) } catch { return $false }
     })
     if ($running.Count -gt 0) {
-        Write-Info "Requesting graceful close of running VALTIS window before upgrade..."
-        foreach ($p in $running) { $p.CloseMainWindow() | Out-Null }
+        Write-Info "Requesting graceful quit of running VALTIS desktop GUI (works even when minimized to tray)..."
+        $quitExe = $expectedExe
+        if (-not $quitExe -or -not (Test-Path $quitExe)) {
+            try { $quitExe = $running[0].Path } catch { $quitExe = $null }
+        }
+        if ($quitExe -and (Test-Path $quitExe)) {
+            try { Start-Process -FilePath $quitExe -ArgumentList "--quit" -WindowStyle Hidden -ErrorAction SilentlyContinue | Out-Null } catch {}
+        }
+        foreach ($p in $running) { try { $p.CloseMainWindow() | Out-Null } catch {} }
         $deadline = (Get-Date).AddSeconds(8)
         while ((Get-Date) -lt $deadline) {
             $still = @($running | Where-Object { -not $_.HasExited })

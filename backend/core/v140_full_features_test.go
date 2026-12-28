@@ -28,11 +28,11 @@ func TestV140Ping20AllModesStrictVsSmartAndExitIP(t *testing.T) {
 	if len(cat) != 11 {
 		t.Fatalf("expected 11 ping modes in catalog, got %d", len(cat))
 	}
-	if cat[0].ID != probe.QuickModeSmartUniversal || cat[0].TopRank != 1 || !cat[0].Recommended {
-		t.Fatalf("expected smart_universal as Top #1 recommended default, got %+v", cat[0])
+	if cat[0].ID != probe.QuickModeClashUnified || cat[0].TopRank != 2 || !cat[0].Recommended {
+		t.Fatalf("expected clash_unified (#2) as recommended default, got %+v", cat[0])
 	}
-	if probe.DefaultSettings().QuickPingMode != probe.QuickModeSmartUniversal {
-		t.Fatalf("expected DefaultSettings().QuickPingMode=smart_universal, got %s", probe.DefaultSettings().QuickPingMode)
+	if probe.DefaultSettings().QuickPingMode != probe.QuickModeClashUnified {
+		t.Fatalf("expected DefaultSettings().QuickPingMode=clash_unified, got %s", probe.DefaultSettings().QuickPingMode)
 	}
 
 	// Strict modes must NEVER silently include fallback endpoints from other providers

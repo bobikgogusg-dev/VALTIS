@@ -24,6 +24,8 @@ export enum CustomizationMode {
  */
 export class DeletedLocation {
     "id": string;
+    "subId"?: string;
+    "hideServerIp"?: boolean;
     "name": string;
     "protocol": string;
     "address": string;

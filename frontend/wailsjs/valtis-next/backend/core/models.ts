@@ -266,6 +266,16 @@ export class AppearanceSettings {
     "accentColor": string;
 
     /**
+     * "obsidian" (default) | "midnight" | "carbon" | "slate" | "amoled"
+     */
+    "themePreset"?: string;
+
+    /**
+     * "rounded" (default) | "sharp" | "soft"
+     */
+    "cornerRadius"?: string;
+
+    /**
      * "compact" | "normal" | "spacious"
      */
     "listDensity": string;
@@ -306,6 +316,26 @@ export class AppearanceSettings {
     "showStatusBar": boolean;
 
     /**
+     * Show protocol column in server list (default true)
+     */
+    "showProtocolColumn"?: boolean | null;
+
+    /**
+     * Show country flags/icons in server list (default true)
+     */
+    "showFlags"?: boolean | null;
+
+    /**
+     * "question" (? default) | "na" (Н/Д)
+     */
+    "pingErrorStyle"?: string;
+
+    /**
+     * "exclamation" (! default) | "count" | "dot"
+     */
+    "announcementBadgeStyle"?: string;
+
+    /**
      * Tracks completion of "Я новичок" tour
      */
     "beginnerTourCompleted": boolean;
@@ -329,6 +359,51 @@ export class AppearanceSettings {
      * Optional custom prefix before expiry date/days (max 24 chars)
      */
     "expiryLabel": string;
+
+    /**
+     * "exact_source" | "signal_ms" | "quality_ms" | "detailed" | "minimal" | "availability"
+     */
+    "pingDisplayStyle": string;
+
+    /**
+     * Master on/off toggle for background wallpaper (false by default!)
+     */
+    "wallpaperEnabled": boolean;
+
+    /**
+     * "valtis-obsidian-peaks" (remembered preset) | "none" | "custom" | 58 preset IDs
+     */
+    "wallpaperId"?: string;
+
+    /**
+     * 20..90 (default 56) dark scrim opacity %
+     */
+    "wallpaperDimming": number;
+
+    /**
+     * 0..20 (default 2) px background blur (no omitempty so 0 round-trips!)
+     */
+    "wallpaperBlur": number;
+
+    /**
+     * 45..95 (default 78) surface opacity %
+     */
+    "wallpaperGlassOpacity": number;
+
+    /**
+     * Auto-adapt surface theme & accent to chosen wallpaper (default true)
+     */
+    "wallpaperSyncTheme"?: boolean | null;
+
+    /**
+     * Disable backdrop-filter blur for max FPS on low-end GPUs
+     */
+    "wallpaperPerformanceMode": boolean;
+
+    /**
+     * Filename of uploaded custom wallpaper
+     */
+    "customWallpaperName"?: string;
 
     /**
      * Customizable protocol & transport filter bar
@@ -379,6 +454,24 @@ export class AppearanceSettings {
         if (!("expiryLabel" in $$source)) {
             this["expiryLabel"] = "";
         }
+        if (!("pingDisplayStyle" in $$source)) {
+            this["pingDisplayStyle"] = "";
+        }
+        if (!("wallpaperEnabled" in $$source)) {
+            this["wallpaperEnabled"] = false;
+        }
+        if (!("wallpaperDimming" in $$source)) {
+            this["wallpaperDimming"] = 0;
+        }
+        if (!("wallpaperBlur" in $$source)) {
+            this["wallpaperBlur"] = 0;
+        }
+        if (!("wallpaperGlassOpacity" in $$source)) {
+            this["wallpaperGlassOpacity"] = 0;
+        }
+        if (!("wallpaperPerformanceMode" in $$source)) {
+            this["wallpaperPerformanceMode"] = false;
+        }
 
         Object.assign(this, $$source);
     }
@@ -387,10 +480,10 @@ export class AppearanceSettings {
      * Creates a new AppearanceSettings instance from a string or object.
      */
     static createFrom($$source: any = {}): AppearanceSettings {
-        const $$createField14_0 = $$createType4;
+        const $$createField29_0 = $$createType4;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("protocolFilters" in $$parsedSource) {
-            $$parsedSource["protocolFilters"] = $$createField14_0($$parsedSource["protocolFilters"]);
+            $$parsedSource["protocolFilters"] = $$createField29_0($$parsedSource["protocolFilters"]);
         }
         return new AppearanceSettings($$parsedSource as Partial<AppearanceSettings>);
     }
@@ -613,6 +706,11 @@ export class ClientSettings {
      * "standard" | "maximum"
      */
     "privacyMode"?: string;
+
+    /**
+     * "always_connect" (default) | "switch_when_connected" | "select_only"
+     */
+    "locationClickAction"?: string;
     "seed": number;
     "splitProcesses": string[];
     "mixedPort": number;
@@ -665,20 +763,89 @@ export class ClientSettings {
      * Creates a new ClientSettings instance from a string or object.
      */
     static createFrom($$source: any = {}): ClientSettings {
-        const $$createField19_0 = $$createType2;
-        const $$createField24_0 = $$createType6;
-        const $$createField25_0 = $$createType8;
+        const $$createField20_0 = $$createType2;
+        const $$createField25_0 = $$createType6;
+        const $$createField26_0 = $$createType8;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("splitProcesses" in $$parsedSource) {
-            $$parsedSource["splitProcesses"] = $$createField19_0($$parsedSource["splitProcesses"]);
+            $$parsedSource["splitProcesses"] = $$createField20_0($$parsedSource["splitProcesses"]);
         }
         if ("serviceToggles" in $$parsedSource) {
-            $$parsedSource["serviceToggles"] = $$createField24_0($$parsedSource["serviceToggles"]);
+            $$parsedSource["serviceToggles"] = $$createField25_0($$parsedSource["serviceToggles"]);
         }
         if ("appearance" in $$parsedSource) {
-            $$parsedSource["appearance"] = $$createField25_0($$parsedSource["appearance"]);
+            $$parsedSource["appearance"] = $$createField26_0($$parsedSource["appearance"]);
         }
         return new ClientSettings($$parsedSource as Partial<ClientSettings>);
+    }
+}
+
+/**
+ * CustomPingTestResult reports a live 1-click test of a draft Custom URL / Cloudflare Worker BEFORE saving.
+ */
+export class CustomPingTestResult {
+    "ok": boolean;
+    "url": string;
+    "latencyMs": number;
+    "connectMs"?: number;
+    "httpStatus"?: number;
+    "connectionReused"?: boolean;
+    "responseKind"?: string;
+    "colo"?: string;
+    "routeUsed"?: string;
+    "errorCode"?: string;
+    "errorMessage"?: string;
+
+    /** Creates a new CustomPingTestResult instance. */
+    constructor($$source: Partial<CustomPingTestResult> = {}) {
+        if (!("ok" in $$source)) {
+            this["ok"] = false;
+        }
+        if (!("url" in $$source)) {
+            this["url"] = "";
+        }
+        if (!("latencyMs" in $$source)) {
+            this["latencyMs"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new CustomPingTestResult instance from a string or object.
+     */
+    static createFrom($$source: any = {}): CustomPingTestResult {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new CustomPingTestResult($$parsedSource as Partial<CustomPingTestResult>);
+    }
+}
+
+/**
+ * CustomPingValidationResult describes URL validation without mutating saved settings.
+ */
+export class CustomPingValidationResult {
+    "valid": boolean;
+    "normalizedUrl": string;
+    "error"?: string;
+
+    /** Creates a new CustomPingValidationResult instance. */
+    constructor($$source: Partial<CustomPingValidationResult> = {}) {
+        if (!("valid" in $$source)) {
+            this["valid"] = false;
+        }
+        if (!("normalizedUrl" in $$source)) {
+            this["normalizedUrl"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new CustomPingValidationResult instance from a string or object.
+     */
+    static createFrom($$source: any = {}): CustomPingValidationResult {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new CustomPingValidationResult($$parsedSource as Partial<CustomPingValidationResult>);
     }
 }
 
@@ -724,6 +891,46 @@ export class CustomTrafficCounter {
     static createFrom($$source: any = {}): CustomTrafficCounter {
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         return new CustomTrafficCounter($$parsedSource as Partial<CustomTrafficCounter>);
+    }
+}
+
+/**
+ * CustomWallpaperMeta describes one user-uploaded custom wallpaper stored locally outside DPAPI.
+ */
+export class CustomWallpaperMeta {
+    "id": string;
+    "name": string;
+    "ext": string;
+    "sizeBytes": number;
+    "addedAt": number;
+
+    /** Creates a new CustomWallpaperMeta instance. */
+    constructor($$source: Partial<CustomWallpaperMeta> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = "";
+        }
+        if (!("name" in $$source)) {
+            this["name"] = "";
+        }
+        if (!("ext" in $$source)) {
+            this["ext"] = "";
+        }
+        if (!("sizeBytes" in $$source)) {
+            this["sizeBytes"] = 0;
+        }
+        if (!("addedAt" in $$source)) {
+            this["addedAt"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new CustomWallpaperMeta instance from a string or object.
+     */
+    static createFrom($$source: any = {}): CustomWallpaperMeta {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new CustomWallpaperMeta($$parsedSource as Partial<CustomWallpaperMeta>);
     }
 }
 
@@ -1066,7 +1273,7 @@ export type KillSwitchStatusProvider = any;
 
 /**
  * LANShareInfo reports the host's private Wi-Fi/LAN IPv4 addresses, proxy ports, AllowLAN status,
- * and a ready QR code for sharing VALTIS VPN with phones, consoles, or Smart TVs on the same Wi-Fi.
+ * credentials, and a ready QR code for sharing VALTIS VPN with phones, consoles, or Smart TVs on the same Wi-Fi.
  */
 export class LANShareInfo {
     "localIp": string;
@@ -1076,6 +1283,8 @@ export class LANShareInfo {
     "socks5Port": number;
     "httpProxyUrl": string;
     "socks5ProxyUrl": string;
+    "username"?: string;
+    "password"?: string;
     "qrDataUrl": string;
     "mode": string;
 
@@ -1307,6 +1516,8 @@ export class MaxPrivacySummary {
     "blockWebRtcStun": boolean;
     "blockIpv6": boolean;
     "splitMode": string;
+    "blockedLocations"?: number;
+    "totalLocations"?: number;
     "summary": string;
 
     /** Creates a new MaxPrivacySummary instance. */
@@ -1370,6 +1581,7 @@ export class Metrics {
     "directUp"?: number;
     "activeConns": number;
     "uptimeSec": number;
+    "killSwitchLocked"?: boolean;
     "lastError": string;
 
     /** Creates a new Metrics instance. */
@@ -1436,7 +1648,7 @@ export class NotificationSettings {
     "notifyDegradation": boolean;
 
     /**
-     * "minimal" | "soft" | "tech" | "classic" | "silent"
+     * "glass" (default) | "soft" | "minimal" | "tech" | "classic" | "silent"
      */
     "soundPreset"?: string;
 
@@ -1722,6 +1934,41 @@ export class Profile {
             $$parsedSource["outbound"] = $$createField13_0($$parsedSource["outbound"]);
         }
         return new Profile($$parsedSource as Partial<Profile>);
+    }
+}
+
+/**
+ * ProfileAnonymityCheck explains whether a profile is safe to use in Maximum Anonymity Mode
+ * (zero IP / home-region / domestic-hop leaks) and provides an honest Russian reason if blocked.
+ */
+export class ProfileAnonymityCheck {
+    "allowed": boolean;
+
+    /**
+     * "" | "auto_mode_blocked" | "domestic_exit" | "domestic_bridge_whitelist" | "unencrypted_or_direct"
+     */
+    "code"?: string;
+
+    /**
+     * Human-readable explanation for UI tooltip & errors
+     */
+    "reason"?: string;
+
+    /** Creates a new ProfileAnonymityCheck instance. */
+    constructor($$source: Partial<ProfileAnonymityCheck> = {}) {
+        if (!("allowed" in $$source)) {
+            this["allowed"] = false;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new ProfileAnonymityCheck instance from a string or object.
+     */
+    static createFrom($$source: any = {}): ProfileAnonymityCheck {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new ProfileAnonymityCheck($$parsedSource as Partial<ProfileAnonymityCheck>);
     }
 }
 
@@ -2382,6 +2629,34 @@ export class SubscriptionOwnerPolicy {
     "lockAutoRefresh"?: boolean;
     "lockAutoRefreshReason"?: string;
 
+    /**
+     * Paid / Commercial Key Entitlements & Extended Owner Permissions
+     * e.g. "PRO", "VIP", "PAID", "FREE", "TRIAL"
+     */
+    "planLabel"?: string;
+
+    /**
+     * Explicit VPN provider / key author name for honest lock explanations
+     */
+    "ownerName"?: string;
+    "lockExport"?: boolean;
+    "lockExportReason"?: string;
+    "lockSpeedTest"?: boolean;
+    "lockSpeedTestReason"?: string;
+    "lockCustomization"?: boolean;
+    "lockCustomizationReason"?: string;
+    "lockAutoSwitch"?: boolean;
+    "lockAutoSwitchReason"?: string;
+    "lockSplitTunneling"?: boolean;
+    "lockSplitTunnelingReason"?: string;
+    "lockUpdatesHide"?: boolean;
+
+    /**
+     * e.g. ["vless", "trojan"]
+     */
+    "allowedProtocols"?: string[];
+    "allowedProtocolsReason"?: string;
+
     /** Creates a new SubscriptionOwnerPolicy instance. */
     constructor($$source: Partial<SubscriptionOwnerPolicy> = {}) {
 
@@ -2392,7 +2667,11 @@ export class SubscriptionOwnerPolicy {
      * Creates a new SubscriptionOwnerPolicy instance from a string or object.
      */
     static createFrom($$source: any = {}): SubscriptionOwnerPolicy {
+        const $$createField31_0 = $$createType2;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("allowedProtocols" in $$parsedSource) {
+            $$parsedSource["allowedProtocols"] = $$createField31_0($$parsedSource["allowedProtocols"]);
+        }
         return new SubscriptionOwnerPolicy($$parsedSource as Partial<SubscriptionOwnerPolicy>);
     }
 }
@@ -2563,6 +2842,19 @@ export class SubscriptionPolicyLocks {
     "tspuReason"?: string;
     "hideServerIp": boolean;
     "hideServerIpReason"?: string;
+    "export": boolean;
+    "exportReason"?: string;
+    "speedTest": boolean;
+    "speedTestReason"?: string;
+    "customization": boolean;
+    "customizationReason"?: string;
+    "autoSwitch": boolean;
+    "autoSwitchReason"?: string;
+    "splitTunneling": boolean;
+    "splitTunnelingReason"?: string;
+    "updatesHide": boolean;
+    "allowedProtocols"?: string[];
+    "allowedProtocolsReason"?: string;
 
     /** Creates a new SubscriptionPolicyLocks instance. */
     constructor($$source: Partial<SubscriptionPolicyLocks> = {}) {
@@ -2587,6 +2879,24 @@ export class SubscriptionPolicyLocks {
         if (!("hideServerIp" in $$source)) {
             this["hideServerIp"] = false;
         }
+        if (!("export" in $$source)) {
+            this["export"] = false;
+        }
+        if (!("speedTest" in $$source)) {
+            this["speedTest"] = false;
+        }
+        if (!("customization" in $$source)) {
+            this["customization"] = false;
+        }
+        if (!("autoSwitch" in $$source)) {
+            this["autoSwitch"] = false;
+        }
+        if (!("splitTunneling" in $$source)) {
+            this["splitTunneling"] = false;
+        }
+        if (!("updatesHide" in $$source)) {
+            this["updatesHide"] = false;
+        }
 
         Object.assign(this, $$source);
     }
@@ -2595,7 +2905,11 @@ export class SubscriptionPolicyLocks {
      * Creates a new SubscriptionPolicyLocks instance from a string or object.
      */
     static createFrom($$source: any = {}): SubscriptionPolicyLocks {
+        const $$createField25_0 = $$createType2;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("allowedProtocols" in $$parsedSource) {
+            $$parsedSource["allowedProtocols"] = $$createField25_0($$parsedSource["allowedProtocols"]);
+        }
         return new SubscriptionPolicyLocks($$parsedSource as Partial<SubscriptionPolicyLocks>);
     }
 }
@@ -2920,9 +3234,10 @@ export class SubscriptionTSPUEntry {
 }
 
 /**
- * SubscriptionUpdateCard represents an owner-authored update / changelog card
+ * SubscriptionUpdateCard represents an owner-authored update / announcement card
  * delivered via subscription headers (`valtis-updates` / `x-valtis-updates` / `valtis-update-title`).
- * Users can hide/collapse the card; unread updates glow the notification bell badge on the subscription header.
+ * Owners can set priority: "optional" (по желанию), "prominent" (заметный значок !), or "mandatory"
+ * (принудительный: открывает окно объявления и требует подтвердить прочтение).
  */
 export class SubscriptionUpdateCard {
     "id": string;
@@ -2938,6 +3253,31 @@ export class SubscriptionUpdateCard {
      * "info" | "success" | "warn"
      */
     "tone"?: string;
+
+    /**
+     * "optional" | "prominent" | "mandatory"
+     */
+    "priority"?: string;
+
+    /**
+     * true when owner requires opening/acknowledging
+     */
+    "mandatory"?: boolean;
+
+    /**
+     * optional #RRGGBB custom owner accent
+     */
+    "accentColor"?: string;
+
+    /**
+     * "exclamation" | "bell" | "megaphone" | "sparkles" | "shield" | "flame"
+     */
+    "icon"?: string;
+
+    /**
+     * optional CTA button text for URL
+     */
+    "buttonLabel"?: string;
 
     /**
      * e.g. "26.12.2026"

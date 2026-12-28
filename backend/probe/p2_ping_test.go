@@ -176,6 +176,8 @@ func TestP2QuickPingerRetriesTransientTimeoutAndDirectTCPReachable(t *testing.T)
 	}
 
 	// Exercise realDataProbe & realTLSDial against local httptest TLS server
+	SetAllowLoopbackProbeURLForTest(true)
+	defer SetAllowLoopbackProbeURLForTest(false)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(make([]byte, 8192))
 	}))

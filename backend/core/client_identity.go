@@ -17,8 +17,14 @@ var ClientIdentityPresets = []ClientIdentityPreset{
 	{
 		ID:          "valtis",
 		Label:       "VALTIS (по умолчанию)",
+		UserAgent:   "Valtis/1.5.0",
+		Description: "Родной User-Agent Valtis (по умолчанию выдает себя строго как Valtis; совместимый фолбэк срабатывает только при отказе панели)",
+	},
+	{
+		ID:          "valtis_compat",
+		Label:       "VALTIS + Совместимость (Happ/sing-box)",
 		UserAgent:   "Valtis/1.5.0 (Happ/4.7.2; sing-box; v2rayN; HiddifyNext)",
-		Description: "Родной User-Agent VALTIS с полной совместимостью Happ/sing-box/v2rayN/Hiddify (включая AUTO/LTE-AUTO JSON)",
+		Description: "Гибридный User-Agent для панелей, которые отдают JSON/AUTO только при наличии Happ/sing-box в заголовке",
 	},
 	{
 		ID:          "happ",
@@ -65,6 +71,8 @@ func ResolveClientUserAgent(mode, customName string) (ua string, strict bool) {
 	switch m {
 	case "", "valtis":
 		return ClientIdentityPresets[0].UserAgent, false
+	case "valtis_compat":
+		return ClientIdentityPresets[1].UserAgent, false
 	case "happ":
 		return "Happ/4.7.2/Windows", true
 	case "hiddify":
@@ -153,8 +161,9 @@ func (s *CoreService) SetClientIdentity(mode, customName string) ClientSettings 
 	titleFn := s.windowTitleFn
 	s.mu.Unlock()
 	if titleFn != nil {
-		titleFn(ResolveClientDisplayTitle(m, clean) + " 1.5.0")
+		titleFn(ResolveClientDisplayTitle(m, clean))
 	}
+	s.triggerTrayRefresh()
 	if s.engine != nil {
 		ua, _ := ResolveClientUserAgent(m, clean)
 		s.engine.AppendLog("INFO", "[IDENTITY] Активный профиль клиента: "+m+" (UA: "+ua+")")
@@ -185,9 +194,9 @@ func (s *CoreService) SetAnimationsEnabled(enabled bool) ClientSettings {
 	return cp
 }
 
-// SaveWindowSize persists user-customized desktop window dimensions (clamped to safe bounds)
-// and resizes the live Wails window immediately.
-func (s *CoreService) SaveWindowSize(width, height int) ClientSettings {
+// PersistWindowSizeOnly persists user-customized desktop window dimensions (clamped to safe bounds)
+// WITHOUT invoking live window resize (safe inside WindowClosing hooks).
+func (s *CoreService) PersistWindowSizeOnly(width, height int) ClientSettings {
 	if width < 640 {
 		width = 640
 	}
@@ -205,10 +214,19 @@ func (s *CoreService) SaveWindowSize(width, height int) ClientSettings {
 	s.settings.WindowHeight = height
 	s.saveToDiskLocked()
 	cp := s.settings
-	resizeFn := s.windowResizeFn
 	s.mu.Unlock()
+	return cp
+}
+
+// SaveWindowSize persists user-customized desktop window dimensions (clamped to safe bounds)
+// and resizes the live Wails window immediately.
+func (s *CoreService) SaveWindowSize(width, height int) ClientSettings {
+	cp := s.PersistWindowSizeOnly(width, height)
+	s.mu.RLock()
+	resizeFn := s.windowResizeFn
+	s.mu.RUnlock()
 	if resizeFn != nil {
-		resizeFn(width, height)
+		resizeFn(cp.WindowWidth, cp.WindowHeight)
 	}
 	return cp
 }

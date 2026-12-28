@@ -21,10 +21,13 @@ func (s *CoreService) ensureNetSelector() {
 // GetAutoProtocolState detects the active network (Wi-Fi/LTE/5G/Ethernet) and returns the selected protocol.
 func (s *CoreService) GetAutoProtocolState() netselect.SelectionResult {
 	s.ensureNetSelector()
+	s.mu.RLock()
+	orch := s.probeOrch
+	s.mu.RUnlock()
 	aegisOK := true
-	if s.probeOrch != nil {
+	if orch != nil {
 		if active := s.GetActiveProfileID(); active != "" {
-			if pr := s.probeOrch.GetResult(active); pr != nil && pr.ProtocolTested && strings.EqualFold(pr.Protocol, "valtis-aegis") {
+			if pr := orch.GetResult(active); pr != nil && pr.ProtocolTested && strings.EqualFold(pr.Protocol, "valtis-aegis") {
 				aegisOK = pr.ProtocolWorking
 			}
 		}
@@ -43,7 +46,6 @@ func (s *CoreService) SetAutoProtocolPolicy(policy string) (netselect.SelectionR
 	s.settings.PreferredProto = res.SelectedProtocol
 	s.saveToDiskLocked()
 	s.mu.Unlock()
-	s.hotReloadIfConnected()
 	return res, nil
 }
 

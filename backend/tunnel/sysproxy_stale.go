@@ -44,11 +44,10 @@ func (m *SystemProxyManager) ClearStaleLocalhostProxy() (string, error) {
 		}
 	}
 
-	cleared := ProxySnapshot{
-		Enable:   0,
-		Server:   "",
-		Override: snap.Override,
-	}
+	// Preserve corporate AutoConfigURL / AutoDetect (PAC/WPAD) while clearing only the dead loopback ProxyServer.
+	cleared := snap
+	cleared.Enable = 0
+	cleared.Server = ""
 	if err := m.store.Write(cleared); err != nil {
 		return "", fmt.Errorf("tunnel: failed to clear stale localhost proxy %q: %w", rawServer, err)
 	}

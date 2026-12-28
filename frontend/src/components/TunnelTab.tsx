@@ -31,6 +31,8 @@ import {
 } from '../../wailsjs/valtis-next/backend/tunnel/models'
 import { LANShareModal } from './LANShareModal'
 import { RadioDot, TactileButton, ToggleSwitch } from './ui/Controls'
+import { useConnectionStore } from '../stores/useConnectionStore'
+import { useSettingsStore } from '../stores/useSettingsStore'
 
 const PROXY_ONLY_MODES = new Set<TunnelMode>([
   TunnelMode.ModeSOCKS5,
@@ -41,6 +43,7 @@ const PROXY_ONLY_MODES = new Set<TunnelMode>([
 export const TunnelTab: React.FC = () => {
   const [status, setStatus] = useState<TunnelStatus | null>(null)
   const [draft, setDraft] = useState<TunnelConfig | null>(null)
+  const [numInputs, setNumInputs] = useState({ socks5: '', http: '', tproxy: '', mtu: '' })
   const [saving, setSaving] = useState(false)
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
@@ -51,6 +54,19 @@ export const TunnelTab: React.FC = () => {
   const [diagReport, setDiagReport] = useState<VPN9StepReport | null>(null)
   const [diagBusy, setDiagBusy] = useState(false)
   const [showLanWizard, setShowLanWizard] = useState(false)
+  const connState = useConnectionStore((s) => s.status?.state || 'IDLE')
+  const globalKillSwitchEnabled = useSettingsStore((s) => s.settings?.killSwitch !== false)
+
+  const syncDraftWithInputs = (cfg: TunnelConfig) => {
+    const next = TunnelConfig.createFrom(cfg)
+    setDraft(next)
+    setNumInputs({
+      socks5: String(next.socks5Port || 20808),
+      http: String(next.httpPort || 20809),
+      tproxy: String(next.tproxyPort || 1081),
+      mtu: String(next.mtu || 1420),
+    })
+  }
 
   const load = useCallback(async () => {
     try {
@@ -60,7 +76,7 @@ export const TunnelTab: React.FC = () => {
         GetTUNServiceStatus().catch(() => null),
       ])
       setStatus(st)
-      setDraft(TunnelConfig.createFrom(st.config))
+      syncDraftWithInputs(st.config)
       if (warn) setExtWarn(warn)
       if (svc) setTunSvc(svc)
     } catch (e: unknown) {
@@ -129,13 +145,25 @@ export const TunnelTab: React.FC = () => {
 
   const handleSave = async () => {
     if (!draft) return
+    const parsePort = (raw: string, fallback: number, min = 1024, max = 65535) => {
+      const n = Number.parseInt(raw.trim(), 10)
+      if (Number.isNaN(n) || n < min || n > max) return fallback
+      return n
+    }
+    const payload = TunnelConfig.createFrom({
+      ...draft,
+      socks5Port: parsePort(numInputs.socks5, draft.socks5Port || 20808, 1024, 65535),
+      httpPort: parsePort(numInputs.http, draft.httpPort || 20809, 1024, 65535),
+      tproxyPort: parsePort(numInputs.tproxy, draft.tproxyPort || 1081, 1024, 65535),
+      mtu: parsePort(numInputs.mtu, draft.mtu || 1420, 576, 9000),
+    })
     setSaving(true)
     setNotice('')
     setError('')
     try {
-      const updated = await UpdateTunnelConfig(draft)
+      const updated = await UpdateTunnelConfig(payload)
       setStatus(updated)
-      setDraft(TunnelConfig.createFrom(updated.config))
+      syncDraftWithInputs(updated.config)
       setNotice('Настройки туннеля сохранены и применены.')
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e))
@@ -152,7 +180,7 @@ export const TunnelTab: React.FC = () => {
     try {
       const updated = await ApplySuggestedFreePort()
       setStatus(updated)
-      setDraft(TunnelConfig.createFrom(updated.config))
+      syncDraftWithInputs(updated.config)
       setNotice('Свободный порт применен.')
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e))
@@ -168,7 +196,7 @@ export const TunnelTab: React.FC = () => {
     try {
       const updated = await SetTunnelMode(m)
       setStatus(updated)
-      setDraft(TunnelConfig.createFrom(updated.config))
+      syncDraftWithInputs(updated.config)
       setNotice(`Режим переключен на ${m.toUpperCase()}.`)
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e))
@@ -277,7 +305,7 @@ export const TunnelTab: React.FC = () => {
               <div className="text-[11px] opacity-85 mt-0.5 leading-snug">{tunSvc.message}</div>
             </div>
           </div>
-          {!tunSvc.serviceRunning && tunSvc.wintunPresent && (
+          {!tunSvc.serviceRunning && tunSvc.wintunPresent && isModeAllowed(TunnelMode.ModeTUN) && (
             <TactileButton
               variant="accent"
               size="sm"
@@ -293,25 +321,31 @@ export const TunnelTab: React.FC = () => {
       {/* Kill Switch Indicator Strip */}
       <div
         className={`px-3.5 py-2.5 rounded-lg border flex items-center justify-between gap-3 ${
-          ksPreviewSupport === KillSwitchSupportLevel.KillSwitchFull
+          ksPreviewSupport === KillSwitchSupportLevel.KillSwitchFull && globalKillSwitchEnabled
             ? 'bg-[#10B981]/10 border-[#10B981]/35 text-[#34D399]'
             : 'bg-[#F59E0B]/10 border-[#F59E0B]/35 text-[#FBBF24]'
         }`}
       >
         <div className="flex items-center gap-2.5">
-          {ksPreviewSupport === KillSwitchSupportLevel.KillSwitchFull ? (
+          {ksPreviewSupport === KillSwitchSupportLevel.KillSwitchFull && globalKillSwitchEnabled ? (
             <Shield className="w-4 h-4 shrink-0" strokeWidth={1.6} />
-          ) : ksPreviewSupport === KillSwitchSupportLevel.KillSwitchPartial ? (
+          ) : ksPreviewSupport === KillSwitchSupportLevel.KillSwitchPartial && globalKillSwitchEnabled ? (
             <ShieldAlert className="w-4 h-4 shrink-0" strokeWidth={1.6} />
           ) : (
             <ShieldOff className="w-4 h-4 shrink-0" strokeWidth={1.6} />
           )}
           <div className="font-medium">
-            {ksPreviewSupport === KillSwitchSupportLevel.KillSwitchFull
-              ? 'Kill Switch активен (полная защита через TUN)'
-              : ksPreviewSupport === KillSwitchSupportLevel.KillSwitchPartial
-                ? 'Kill Switch: частичная защита (TProxy)'
-                : 'Kill Switch не активен в прокси-режиме (работа без прав администратора)'}
+            {!globalKillSwitchEnabled
+              ? 'Kill Switch выключен в разделе Безопасность'
+              : ksPreviewSupport === KillSwitchSupportLevel.KillSwitchFull
+                ? draft.mode !== status.config.mode || Boolean(draft.mixed?.enableTun) !== Boolean(status.config.mixed?.enableTun)
+                  ? 'Черновик: после нажатия «Применить» будет доступна полная защита Kill Switch через TUN'
+                  : connState === 'CONNECTED'
+                    ? 'Kill Switch активен (полная защита через TUN)'
+                    : 'Kill Switch готов к работе (включится при подключении через TUN)'
+                : ksPreviewSupport === KillSwitchSupportLevel.KillSwitchPartial
+                  ? 'Kill Switch: частичная защита (TProxy)'
+                  : 'Kill Switch не активен в прокси-режиме (работа без прав администратора)'}
           </div>
         </div>
         {status.systemProxyApplied && (
@@ -433,6 +467,7 @@ export const TunnelTab: React.FC = () => {
                       <span className="text-[11px] text-[#CBD5E1]">{opt.label}</span>
                       <ToggleSwitch
                         checked={Boolean(draft.mixed?.[opt.key])}
+                        disabled={Boolean(status.providerLocked && opt.key === 'enableTun' && status.config.mixed?.enableTun)}
                         ariaLabel={opt.label}
                         onChange={(checked) =>
                           setDraft(
@@ -460,36 +495,52 @@ export const TunnelTab: React.FC = () => {
             <label className="space-y-1">
               <span className="text-[11px] text-[#94A3B8]">SOCKS5 порт</span>
               <input
-                type="number"
-                value={draft.socks5Port}
-                onChange={(e) => setDraft(TunnelConfig.createFrom({ ...draft, socks5Port: Number(e.target.value) || 20808 }))}
+                type="text"
+                inputMode="numeric"
+                value={numInputs.socks5}
+                onChange={(e) => {
+                  const v = e.target.value.replace(/[^\d]/g, '').slice(0, 5)
+                  setNumInputs((s) => ({ ...s, socks5: v }))
+                }}
                 className="vt-input w-full px-2.5 py-1.5 font-mono"
               />
             </label>
             <label className="space-y-1">
               <span className="text-[11px] text-[#94A3B8]">HTTP порт</span>
               <input
-                type="number"
-                value={draft.httpPort}
-                onChange={(e) => setDraft(TunnelConfig.createFrom({ ...draft, httpPort: Number(e.target.value) || 20809 }))}
+                type="text"
+                inputMode="numeric"
+                value={numInputs.http}
+                onChange={(e) => {
+                  const v = e.target.value.replace(/[^\d]/g, '').slice(0, 5)
+                  setNumInputs((s) => ({ ...s, http: v }))
+                }}
                 className="vt-input w-full px-2.5 py-1.5 font-mono"
               />
             </label>
             <label className="space-y-1">
               <span className="text-[11px] text-[#94A3B8]">TProxy порт</span>
               <input
-                type="number"
-                value={draft.tproxyPort}
-                onChange={(e) => setDraft(TunnelConfig.createFrom({ ...draft, tproxyPort: Number(e.target.value) || 1081 }))}
+                type="text"
+                inputMode="numeric"
+                value={numInputs.tproxy}
+                onChange={(e) => {
+                  const v = e.target.value.replace(/[^\d]/g, '').slice(0, 5)
+                  setNumInputs((s) => ({ ...s, tproxy: v }))
+                }}
                 className="vt-input w-full px-2.5 py-1.5 font-mono"
               />
             </label>
             <label className="space-y-1">
               <span className="text-[11px] text-[#94A3B8]">TUN MTU</span>
               <input
-                type="number"
-                value={draft.mtu}
-                onChange={(e) => setDraft(TunnelConfig.createFrom({ ...draft, mtu: Number(e.target.value) || 1420 }))}
+                type="text"
+                inputMode="numeric"
+                value={numInputs.mtu}
+                onChange={(e) => {
+                  const v = e.target.value.replace(/[^\d]/g, '').slice(0, 4)
+                  setNumInputs((s) => ({ ...s, mtu: v }))
+                }}
                 className="vt-input w-full px-2.5 py-1.5 font-mono"
               />
             </label>
@@ -506,21 +557,25 @@ export const TunnelTab: React.FC = () => {
               />
             </label>
             <label className="space-y-1">
-              <span className="text-[11px] text-[#94A3B8]">Логин (опционально)</span>
+              <span className="text-[11px] text-[#94A3B8]">
+                {draft.allowLan ? 'Логин LAN (обязателен, автогенерация)' : 'Логин (опционально)'}
+              </span>
               <input
                 value={draft.username || ''}
                 onChange={(e) => setDraft(TunnelConfig.createFrom({ ...draft, username: e.target.value }))}
-                placeholder="без авторизации"
+                placeholder={draft.allowLan ? 'будет сгенерирован автоматически' : 'без авторизации'}
                 className="vt-input w-full px-2.5 py-1.5 font-mono placeholder-[#64748B]"
               />
             </label>
             <label className="space-y-1">
-              <span className="text-[11px] text-[#94A3B8]">Пароль (опционально)</span>
+              <span className="text-[11px] text-[#94A3B8]">
+                {draft.allowLan ? 'Пароль LAN (обязателен, автогенерация)' : 'Пароль (опционально)'}
+              </span>
               <input
                 type="password"
                 value={draft.password || ''}
                 onChange={(e) => setDraft(TunnelConfig.createFrom({ ...draft, password: e.target.value }))}
-                placeholder="********"
+                placeholder={draft.allowLan ? 'автогенерация если пусто' : '********'}
                 className="vt-input w-full px-2.5 py-1.5 font-mono placeholder-[#64748B]"
               />
             </label>

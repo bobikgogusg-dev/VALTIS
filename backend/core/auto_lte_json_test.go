@@ -107,7 +107,7 @@ func TestAutoAndLTEAutoFullXrayJSONArrayImportAndHardening(t *testing.T) {
 			}
 		},
 		{
-			"remarks": "🇩🇪 Германия · Прямой",
+			"remarks": "DE Германия · Прямой",
 			"outbounds": [
 				{
 					"tag": "proxy",
@@ -247,10 +247,21 @@ func TestTrojanXHTTPURIAndLockedIPRedactsRawXrayJSON(t *testing.T) {
 	if profs[0].RawXrayJSON != "" || profs[0].Address != "" {
 		t.Fatalf("owner hide-server-ip=1 MUST redact RawXrayJSON and Address in GetProfiles(), got addr=%q rawLen=%d", profs[0].Address, len(profs[0].RawXrayJSON))
 	}
-	// Verify GetTopFastestProfiles and ExportBackupJSON ALSO redact locked profiles!
+	// Verify GetTopFastestProfiles excludes LTE-AUTO (manual-only LTE) and ExportBackupJSON redacts locked profiles!
 	top := svc.GetTopFastestProfiles(5)
-	if len(top) != 1 || top[0].RawXrayJSON != "" || top[0].Address != "" {
-		t.Fatalf("GetTopFastestProfiles leaked locked profile: %+v", top)
+	if len(top) != 0 {
+		t.Fatalf("GetTopFastestProfiles must exclude LTE-AUTO from tray quick-switch, got: %+v", top)
+	}
+	// Add a non-LTE profile in the same locked subscription and verify GetTopFastestProfiles redacts it too!
+	svc.mu.Lock()
+	svc.profiles = append(svc.profiles, Profile{
+		ID: "locked-de", SubID: profs[0].SubID, Name: "Germany Direct", Protocol: "vless",
+		Address: "198.51.100.99", Port: 443, RawXrayJSON: `{"outbounds":[{"tag":"x"}]}`, LatencyMs: 42,
+	})
+	svc.mu.Unlock()
+	top2 := svc.GetTopFastestProfiles(5)
+	if len(top2) != 1 || top2[0].RawXrayJSON != "" || top2[0].Address != "" {
+		t.Fatalf("GetTopFastestProfiles leaked locked profile: %+v", top2)
 	}
 	backupJSON, berr := svc.ExportBackupJSON()
 	if berr != nil {

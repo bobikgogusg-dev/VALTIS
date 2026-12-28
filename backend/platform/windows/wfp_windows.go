@@ -3,6 +3,7 @@
 package winplatform
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
 	"net"
@@ -32,6 +33,7 @@ const (
 	fwpConditionFlagIsLoopback  = 0x00000001
 	fwpmFilterFlagNone          = 0
 	fwpErrAlreadyExists         = 0x80320009
+	fwpErrFilterNotFound        = 0x80320003
 	ipProtoTCP                  = 6
 	ipProtoUDP                  = 17
 )
@@ -277,7 +279,11 @@ func (w *WFPFirewallBackend) InstallKillSwitch(allowedServerIP string, tunInterf
 	}
 
 	// Pre-resolve all allowed VPN server hosts (single host or comma-separated multi-outbound JSON hosts).
+	// FAIL-CLOSED: never install BLOCK-ALL filters with zero permitted VPN endpoints (prevents permanent self-lockout).
 	v4Addrs, v6Addrs := resolveAllEndpoints(allowedServerIP)
+	if len(v4Addrs) == 0 && len(v6Addrs) == 0 {
+		return fmt.Errorf("wfp: не удалось разрешить ни одного IP VPN-сервера (%q); Kill Switch не изменен во избежание самоблокировки", allowedServerIP)
+	}
 
 	openedNewSession := false
 	if w.engineHandle == 0 {
@@ -412,10 +418,10 @@ func (w *WFPFirewallBackend) InstallKillSwitch(allowedServerIP string, tunInterf
 	}
 
 	// 6. ONLY AFTER all replacement filters (including BLOCK-ALL V4/V6) are staged,
-	// delete superseded filter IDs and commit the WFP transaction atomically!
+	// delete superseded filter IDs (tolerating already-deleted FWP_E_FILTER_NOT_FOUND) and commit atomically!
 	for _, id := range oldFilterIDs {
 		if w.api.filterDeleteRC != nil {
-			if rc := w.api.filterDeleteRC(w.engineHandle, id); rc != 0 {
+			if rc := w.api.filterDeleteRC(w.engineHandle, id); rc != 0 && rc != fwpErrFilterNotFound {
 				rollbackNew()
 				return fmt.Errorf("wfp: FwpmFilterDeleteById0(%d) failed with code 0x%x", id, rc)
 			}
@@ -446,8 +452,9 @@ func (w *WFPFirewallBackend) removeLocked() {
 	if w.engineHandle == 0 {
 		return
 	}
-	for _, id := range w.filterIDs {
-		w.api.filterDelete(w.engineHandle, id)
+	// Delete filters in reverse order so BLOCK-ALL rules are removed BEFORE PERMIT rules.
+	for i := len(w.filterIDs) - 1; i >= 0; i-- {
+		w.api.filterDelete(w.engineHandle, w.filterIDs[i])
 	}
 	w.filterIDs = nil
 	if w.subLayerUp {
@@ -634,9 +641,12 @@ func resolveAllEndpoints(raw string) ([]uint32, [][16]byte) {
 			addIP(ip)
 			continue
 		}
-		if ips, err := net.LookupIP(host); err == nil {
-			for _, ip := range ips {
-				addIP(ip)
+		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		cancel()
+		if err == nil {
+			for _, ipAddr := range ips {
+				addIP(ipAddr.IP)
 			}
 		}
 	}

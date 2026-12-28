@@ -93,8 +93,8 @@ func TestProviderRemoteConfigSignVerifyFetchCacheAndLocks(t *testing.T) {
 		t.Fatalf("expected ErrMissingSignature, got %v", err)
 	}
 
-	// 2. Serve signed config over HTTP, load into Manager, verify cache persistence
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	// 2. Serve signed config over HTTPS, load into Manager, verify cache persistence
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(raw)
 	}))
@@ -102,6 +102,8 @@ func TestProviderRemoteConfigSignVerifyFetchCacheAndLocks(t *testing.T) {
 
 	cachePath := filepath.Join(t.TempDir(), "provider_cache.json")
 	mgr := NewManager(cachePath, 42)
+	mgr.allowLoopbackForTest = true
+	mgr.httpClient = srv.Client()
 	// ResetToVanilla guarantees clean starting state even when invoked during build_provider.ps1 with an embedded config
 	if emb, err := LoadEmbedded(); err != nil {
 		t.Fatalf("LoadEmbedded failed: %v", err)

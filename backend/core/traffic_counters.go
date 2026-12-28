@@ -157,7 +157,11 @@ func (s *CoreService) accumulateTrafficDelta(sessionUp, sessionDown, upBps, down
 			if st.Name == "" {
 				for _, p := range s.profiles {
 					if p.ID == locID {
-						st.Name = p.Name
+						name := p.Name
+						if s.isSubIPLockedLocked(p.SubID) {
+							name = scrubLockedProfileName(name, p.Address)
+						}
+						st.Name = name
 						break
 					}
 				}
@@ -227,8 +231,12 @@ func (s *CoreService) GetTrafficCounters() TrafficCountersState {
 	downHist := append([]int64(nil), s.downHistoryBps...)
 	upHist := append([]int64(nil), s.upHistoryBps...)
 	var activeLocDown, activeLocUp int64
-	if s.activeProfileID != "" && s.trafficStore.PerLocation != nil {
-		if ls, ok := s.trafficStore.PerLocation[s.activeProfileID]; ok {
+	activeLocID := strings.TrimSpace(s.runningProfileID)
+	if activeLocID == "" {
+		activeLocID = strings.TrimSpace(s.activeProfileID)
+	}
+	if activeLocID != "" && s.trafficStore.PerLocation != nil {
+		if ls, ok := s.trafficStore.PerLocation[activeLocID]; ok {
 			activeLocDown = ls.DownloadBytes
 			activeLocUp = ls.UploadBytes
 		}
@@ -240,7 +248,7 @@ func (s *CoreService) GetTrafficCounters() TrafficCountersState {
 		SessionUpBytes:          m.TotalUp,
 		DirectDownBytes:         m.DirectDown,
 		DirectUpBytes:           m.DirectUp,
-		ActiveProfileID:         s.activeProfileID,
+		ActiveProfileID:         activeLocID,
 		ActiveLocationDownBytes: activeLocDown,
 		ActiveLocationUpBytes:   activeLocUp,
 		TotalDownloadBytes:      s.trafficStore.TotalDownloadBytes,

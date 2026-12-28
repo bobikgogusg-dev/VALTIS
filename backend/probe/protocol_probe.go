@@ -264,11 +264,6 @@ func probeQUICOrUDP(ctx context.Context, host string, port int, timeout time.Dur
 	addr := net.JoinHostPort(host, fmt.Sprintf("%d", port))
 	pctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	// Attempt TLS over TCP on same host/port first (many Hysteria2 servers expose HTTPS masquerade on 443),
-	// otherwise verify UDP socket + port response.
-	if ms, err := realTCPDial(pctx, addr); err == nil {
-		return ms, nil
-	}
 	d := &net.Dialer{}
 	start := time.Now()
 	c, err := d.DialContext(pctx, "udp", addr)
@@ -277,12 +272,21 @@ func probeQUICOrUDP(ctx context.Context, host string, port int, timeout time.Dur
 	}
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(timeout))
-	// Minimal QUIC-like initial ping probe; if remote drops or ICMP unreachable arrives, Read fails cleanly.
-	if _, err := c.Write([]byte{0xc0, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00}); err != nil {
+	// RFC 9000 Section 14.1: QUIC Initial datagrams MUST be at least 1200 bytes (servers silently drop short packets).
+	// Use an unsupported version negotiation trigger (0x0a0a0a0a) so compliant QUIC/Hysteria2/TUIC servers respond promptly.
+	pkt := make([]byte, 1200)
+	pkt[0] = 0xc0 // Long Header, Initial
+	pkt[1], pkt[2], pkt[3], pkt[4] = 0x0a, 0x0a, 0x0a, 0x0a
+	pkt[5] = 8 // DCID len = 8
+	_, _ = crand.Read(pkt[6:14])
+	pkt[14] = 8 // SCID len = 8
+	_, _ = crand.Read(pkt[15:23])
+	if _, err := c.Write(pkt); err != nil {
 		return 0, err
 	}
-	var buf [64]byte
-	if _, err := c.Read(buf[:]); err != nil {
+	var buf [128]byte
+	n, err := c.Read(buf[:])
+	if err != nil || n == 0 {
 		return 0, errors.New("udp/quic no response")
 	}
 	ms := int(time.Since(start).Milliseconds())

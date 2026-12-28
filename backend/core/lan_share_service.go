@@ -5,11 +5,14 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net"
+	"net/url"
 	"strings"
+
+	"valtis-next/backend/tunnel"
 )
 
 // LANShareInfo reports the host's private Wi-Fi/LAN IPv4 addresses, proxy ports, AllowLAN status,
-// and a ready QR code for sharing VALTIS VPN with phones, consoles, or Smart TVs on the same Wi-Fi.
+// credentials, and a ready QR code for sharing VALTIS VPN with phones, consoles, or Smart TVs on the same Wi-Fi.
 type LANShareInfo struct {
 	LocalIP        string   `json:"localIp"`
 	AllLANIPs      []string `json:"allLanIps"`
@@ -18,6 +21,8 @@ type LANShareInfo struct {
 	SOCKS5Port     int      `json:"socks5Port"`
 	HTTPProxyURL   string   `json:"httpProxyUrl"`
 	SOCKS5ProxyURL string   `json:"socks5ProxyUrl"`
+	Username       string   `json:"username,omitempty"`
+	Password       string   `json:"password,omitempty"`
 	QRDataURL      string   `json:"qrDataUrl"`
 	Mode           string   `json:"mode"`
 }
@@ -101,14 +106,22 @@ func (s *CoreService) GetLANShareInfo() LANShareInfo {
 
 	httpURL := fmt.Sprintf("http://%s:%d", primary, httpPort)
 	socksURL := fmt.Sprintf("socks5://%s:%d", primary, socksPort)
+	var lanUser, lanPass string
 	if tEng != nil {
 		c := tEng.Config()
 		if allowLAN && strings.TrimSpace(c.Username) != "" && strings.TrimSpace(c.Password) != "" {
-			httpURL = fmt.Sprintf("http://%s:%s@%s:%d", c.Username, c.Password, primary, httpPort)
-			socksURL = fmt.Sprintf("socks5://%s:%s@%s:%d", c.Username, c.Password, primary, socksPort)
+			lanUser = strings.TrimSpace(c.Username)
+			lanPass = c.Password
+			creds := url.UserPassword(lanUser, lanPass).String()
+			httpURL = fmt.Sprintf("http://%s@%s:%d", creds, primary, httpPort)
+			socksURL = fmt.Sprintf("socks5://%s@%s:%d", creds, primary, socksPort)
 		}
 	}
-	qr, _ := GenerateQRDataURL(httpURL)
+	qrTarget := httpURL
+	if mode == string(tunnel.ModeSOCKS5) {
+		qrTarget = socksURL
+	}
+	qr, _ := GenerateQRDataURL(qrTarget)
 
 	return LANShareInfo{
 		LocalIP:        primary,
@@ -118,6 +131,8 @@ func (s *CoreService) GetLANShareInfo() LANShareInfo {
 		SOCKS5Port:     socksPort,
 		HTTPProxyURL:   httpURL,
 		SOCKS5ProxyURL: socksURL,
+		Username:       lanUser,
+		Password:       lanPass,
 		QRDataURL:      qr,
 		Mode:           mode,
 	}

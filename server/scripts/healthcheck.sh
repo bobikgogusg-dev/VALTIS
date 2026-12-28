@@ -5,8 +5,13 @@ set -euo pipefail
 # Verifies: (1) EU exit local port is listening, (2) reverse SSH tunnel process is active,
 # (3) RU entry public port 443 accepts TCP connections routed through to EU exit.
 
-RU_ENTRY_HOST="${RU_ENTRY_HOST:-127.0.0.1}"
-RU_ENTRY_PORT="${RU_ENTRY_PORT:-443}"
+if [[ -r /etc/valtis/cascade.env ]]; then
+  # shellcheck disable=SC1091
+  source /etc/valtis/cascade.env
+fi
+
+RU_ENTRY_HOST="${RU_ENTRY_HOST:-${RU_ENTRY_IP:-127.0.0.1}}"
+RU_ENTRY_PORT="${RU_ENTRY_PORT:-${RU_PUBLIC_PORT:-443}}"
 EU_LOCAL_PORT="${EU_LOCAL_PORT:-8443}"
 TIMEOUT_SEC="${TIMEOUT_SEC:-5}"
 

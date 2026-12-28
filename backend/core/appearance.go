@@ -43,21 +43,36 @@ func DefaultProtocolFilters() []ProtocolFilterChip {
 // AppearanceSettings stores user UI customization preferences persisted in DPAPI storage.
 // These settings are global to the desktop client (never tied to a single subscription).
 type AppearanceSettings struct {
-	AccentColor           string               `json:"accentColor"`                 // "#00FFFF" default or custom #RRGGBB
-	ListDensity           string               `json:"listDensity"`                 // "compact" | "normal" | "spacious"
-	FontScale             int                  `json:"fontScale"`                   // 90 | 100 | 110
-	ShowRouteMap          bool                 `json:"showRouteMap"`                // Show 3D/2D Route Map card on Main
-	RouteMapMode          string               `json:"routeMapMode"`                // "3d" | "2d" (persisted across restarts!)
-	RouteMapCollapsed     bool                 `json:"routeMapCollapsed"`           // Persisted Route Map collapse state
-	ShowTrafficBar        bool                 `json:"showTrafficBar"`              // Show top traffic bar on Main
-	TrafficBarStyle       string               `json:"trafficBarStyle"`             // "happ" | "cards" | "compact" | "minimal"
-	ShowStatusBar         bool                 `json:"showStatusBar"`               // Show bottom status bar
-	BeginnerTourCompleted bool                 `json:"beginnerTourCompleted"`       // Tracks completion of "Я новичок" tour
-	ExpiryFormat          string               `json:"expiryFormat"`                // "date_days" (default) | "days_only" | "date_only" | "countdown" | "hidden"
-	ExpiryBadgeStyle      string               `json:"expiryBadgeStyle"`            // "badge" (default) | "pill" | "text"
-	ExpiryWarnDays        int                  `json:"expiryWarnDays"`              // Days remaining for yellow warning (default 7, range 1..60)
-	ExpiryLabel           string               `json:"expiryLabel"`                 // Optional custom prefix before expiry date/days (max 24 chars)
-	ProtocolFilters       []ProtocolFilterChip `json:"protocolFilters,omitempty"`   // Customizable protocol & transport filter bar
+	AccentColor            string               `json:"accentColor"`                      // "#00FFFF" default or custom #RRGGBB
+	ThemePreset            string               `json:"themePreset,omitempty"`            // "obsidian" (default) | "midnight" | "carbon" | "slate" | "amoled"
+	CornerRadius           string               `json:"cornerRadius,omitempty"`           // "rounded" (default) | "sharp" | "soft"
+	ListDensity            string               `json:"listDensity"`                      // "compact" | "normal" | "spacious"
+	FontScale              int                  `json:"fontScale"`                        // 90 | 100 | 110
+	ShowRouteMap           bool                 `json:"showRouteMap"`                     // Show 3D/2D Route Map card on Main
+	RouteMapMode           string               `json:"routeMapMode"`                     // "3d" | "2d" (persisted across restarts!)
+	RouteMapCollapsed      bool                 `json:"routeMapCollapsed"`                // Persisted Route Map collapse state
+	ShowTrafficBar         bool                 `json:"showTrafficBar"`                   // Show top traffic bar on Main
+	TrafficBarStyle        string               `json:"trafficBarStyle"`                  // "happ" | "cards" | "compact" | "minimal"
+	ShowStatusBar          bool                 `json:"showStatusBar"`                    // Show bottom status bar
+	ShowProtocolColumn     *bool                `json:"showProtocolColumn,omitempty"`     // Show protocol column in server list (default true)
+	ShowFlags              *bool                `json:"showFlags,omitempty"`              // Show country flags/icons in server list (default true)
+	PingErrorStyle         string               `json:"pingErrorStyle,omitempty"`         // "question" (? default) | "na" (Н/Д)
+	AnnouncementBadgeStyle string               `json:"announcementBadgeStyle,omitempty"` // "exclamation" (! default) | "count" | "dot"
+	BeginnerTourCompleted  bool                 `json:"beginnerTourCompleted"`            // Tracks completion of "Я новичок" tour
+	ExpiryFormat           string               `json:"expiryFormat"`                     // "date_days" (default) | "days_only" | "date_only" | "countdown" | "hidden"
+	ExpiryBadgeStyle       string               `json:"expiryBadgeStyle"`                 // "badge" (default) | "pill" | "text"
+	ExpiryWarnDays         int                  `json:"expiryWarnDays"`                   // Days remaining for yellow warning (default 7, range 1..60)
+	ExpiryLabel            string               `json:"expiryLabel"`                      // Optional custom prefix before expiry date/days (max 24 chars)
+	PingDisplayStyle         string               `json:"pingDisplayStyle"`                   // "exact_source" | "signal_ms" | "quality_ms" | "detailed" | "minimal" | "availability"
+	WallpaperEnabled         bool                 `json:"wallpaperEnabled"`                   // Master on/off toggle for background wallpaper (false by default!)
+	WallpaperID              string               `json:"wallpaperId,omitempty"`              // "valtis-obsidian-peaks" (remembered preset) | "none" | "custom" | 58 preset IDs
+	WallpaperDimming         int                  `json:"wallpaperDimming"`                 // 20..90 (default 56) dark scrim opacity %
+	WallpaperBlur            int                  `json:"wallpaperBlur"`                    // 0..20 (default 2) px background blur (no omitempty so 0 round-trips!)
+	WallpaperGlassOpacity    int                  `json:"wallpaperGlassOpacity"`            // 45..95 (default 78) surface opacity %
+	WallpaperSyncTheme       *bool                `json:"wallpaperSyncTheme,omitempty"`     // Auto-adapt surface theme & accent to chosen wallpaper (default true)
+	WallpaperPerformanceMode bool                 `json:"wallpaperPerformanceMode"`         // Disable backdrop-filter blur for max FPS on low-end GPUs
+	CustomWallpaperName      string               `json:"customWallpaperName,omitempty"`    // Filename of uploaded custom wallpaper
+	ProtocolFilters          []ProtocolFilterChip `json:"protocolFilters,omitempty"`          // Customizable protocol & transport filter bar
 }
 
 var hexColorRe = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
@@ -98,22 +113,40 @@ func SanitizeExpiryLabel(raw string) string {
 
 // DefaultAppearanceSettings returns the clean Linear/Mullvad cyan baseline.
 func DefaultAppearanceSettings() AppearanceSettings {
+	tProto := true
+	tFlags := true
+	tSyncTheme := true
 	return AppearanceSettings{
-		AccentColor:           "#00FFFF",
-		ListDensity:           "normal",
-		FontScale:             100,
-		ShowRouteMap:          true,
-		RouteMapMode:          "3d",
-		RouteMapCollapsed:     false,
-		ShowTrafficBar:        true,
-		TrafficBarStyle:       "happ",
-		ShowStatusBar:         true,
-		BeginnerTourCompleted: false,
-		ExpiryFormat:          "date_days",
-		ExpiryBadgeStyle:      "badge",
-		ExpiryWarnDays:        7,
-		ExpiryLabel:           "",
-		ProtocolFilters:       DefaultProtocolFilters(),
+		AccentColor:              "#00FFFF",
+		ThemePreset:              "obsidian",
+		CornerRadius:             "rounded",
+		ListDensity:              "normal",
+		FontScale:                100,
+		ShowRouteMap:             true,
+		RouteMapMode:             "3d",
+		RouteMapCollapsed:        false,
+		ShowTrafficBar:           true,
+		TrafficBarStyle:          "happ",
+		ShowStatusBar:            true,
+		ShowProtocolColumn:       &tProto,
+		ShowFlags:                &tFlags,
+		PingErrorStyle:           "question",
+		AnnouncementBadgeStyle:   "exclamation",
+		BeginnerTourCompleted:    false,
+		ExpiryFormat:             "date_days",
+		ExpiryBadgeStyle:         "badge",
+		ExpiryWarnDays:           7,
+		ExpiryLabel:              "",
+		PingDisplayStyle:         "exact_source",
+		WallpaperEnabled:         false,
+		WallpaperID:              "valtis-obsidian-peaks",
+		WallpaperDimming:         56,
+		WallpaperBlur:            2,
+		WallpaperGlassOpacity:    78,
+		WallpaperSyncTheme:       &tSyncTheme,
+		WallpaperPerformanceMode: false,
+		CustomWallpaperName:      "",
+		ProtocolFilters:          DefaultProtocolFilters(),
 	}
 }
 
@@ -173,6 +206,38 @@ func normalizeAppearanceSettings(in AppearanceSettings) AppearanceSettings {
 	if !hexColorRe.MatchString(out.AccentColor) {
 		out.AccentColor = "#00FFFF"
 	}
+	switch strings.ToLower(strings.TrimSpace(out.ThemePreset)) {
+	case "obsidian", "midnight", "carbon", "slate", "amoled":
+		out.ThemePreset = strings.ToLower(strings.TrimSpace(out.ThemePreset))
+	default:
+		out.ThemePreset = "obsidian"
+	}
+	switch strings.ToLower(strings.TrimSpace(out.CornerRadius)) {
+	case "sharp", "rounded", "soft":
+		out.CornerRadius = strings.ToLower(strings.TrimSpace(out.CornerRadius))
+	default:
+		out.CornerRadius = "rounded"
+	}
+	if out.ShowProtocolColumn == nil {
+		v := true
+		out.ShowProtocolColumn = &v
+	}
+	if out.ShowFlags == nil {
+		v := true
+		out.ShowFlags = &v
+	}
+	switch strings.ToLower(strings.TrimSpace(out.PingErrorStyle)) {
+	case "question", "na":
+		out.PingErrorStyle = strings.ToLower(strings.TrimSpace(out.PingErrorStyle))
+	default:
+		out.PingErrorStyle = "question"
+	}
+	switch strings.ToLower(strings.TrimSpace(out.AnnouncementBadgeStyle)) {
+	case "exclamation", "count", "dot":
+		out.AnnouncementBadgeStyle = strings.ToLower(strings.TrimSpace(out.AnnouncementBadgeStyle))
+	default:
+		out.AnnouncementBadgeStyle = "exclamation"
+	}
 	switch strings.ToLower(strings.TrimSpace(out.ListDensity)) {
 	case "compact", "normal", "spacious":
 		out.ListDensity = strings.ToLower(strings.TrimSpace(out.ListDensity))
@@ -209,8 +274,117 @@ func normalizeAppearanceSettings(in AppearanceSettings) AppearanceSettings {
 		out.ExpiryWarnDays = 60
 	}
 	out.ExpiryLabel = SanitizeExpiryLabel(out.ExpiryLabel)
+	switch strings.ToLower(strings.TrimSpace(out.PingDisplayStyle)) {
+	case "exact_source", "signal_ms", "quality_ms", "detailed", "minimal", "availability":
+		out.PingDisplayStyle = strings.ToLower(strings.TrimSpace(out.PingDisplayStyle))
+	default:
+		out.PingDisplayStyle = "exact_source"
+	}
+	out.WallpaperID = normalizeWallpaperID(out.WallpaperID)
+	if out.WallpaperID == "none" {
+		out.WallpaperEnabled = false
+	}
+	if out.WallpaperDimming <= 0 {
+		out.WallpaperDimming = 56
+	} else if out.WallpaperDimming < 20 {
+		out.WallpaperDimming = 20
+	} else if out.WallpaperDimming > 90 {
+		out.WallpaperDimming = 90
+	}
+	if out.WallpaperBlur < 0 {
+		out.WallpaperBlur = 0
+	} else if out.WallpaperBlur > 20 {
+		out.WallpaperBlur = 20
+	}
+	if out.WallpaperGlassOpacity <= 0 {
+		out.WallpaperGlassOpacity = 78
+	} else if out.WallpaperGlassOpacity < 45 {
+		out.WallpaperGlassOpacity = 45
+	} else if out.WallpaperGlassOpacity > 95 {
+		out.WallpaperGlassOpacity = 95
+	}
+	if out.WallpaperSyncTheme == nil {
+		v := true
+		out.WallpaperSyncTheme = &v
+	}
+	out.CustomWallpaperName = SanitizeExpiryLabel(out.CustomWallpaperName)
 	out.ProtocolFilters = normalizeProtocolFilters(out.ProtocolFilters)
 	return out
+}
+
+func normalizeWallpaperID(raw string) string {
+	id := strings.ToLower(strings.TrimSpace(raw))
+	if cleanCustom := sanitizeCustomWallpaperID(id); cleanCustom != "" {
+		return cleanCustom
+	}
+	switch id {
+	case "none", "custom",
+		// 15 flagship & curated VALTIS scenic landscapes
+		"valtis-obsidian-peaks",
+		"nordic-aurora",
+		"iceland-basalt",
+		"glacier-cavern",
+		"dolomites-dusk",
+		"fuji-midnight",
+		"patagonia-storm",
+		"misty-taiga",
+		"crimson-horizon",
+		"abyssal-ocean",
+		"tokyo-rain",
+		"seoul-dusk",
+		"nordic-bridge",
+		"milky-way-ridge",
+		"orbital-horizon",
+		// 16 additional verified NASA Public Domain space & orbital scenes
+		"orbital-sunrise",
+		"europe-night-orbit",
+		"patagonia-glacier-fjord",
+		"andromeda-starfield",
+		"whirlpool-galaxy",
+		"jwst-carina-cliffs",
+		"hubble-pillars-infrared",
+		"crimson-nebula-ridge",
+		"mystic-mountain-pillars",
+		"sapphire-bubble-nebula",
+		"iss-emerald-aurora",
+		"iss-horizon-aurora",
+		"veil-nebula-filaments",
+		"cassini-saturn-rings",
+		"deep-spiral-galaxy",
+		"iss-golden-metropolis",
+		// 12 surreal / otherworldly QHD studio renders
+		"surreal-event-horizon",
+		"surreal-aether-monolith",
+		"surreal-solar-eclipse",
+		"surreal-bioluminescent-abyss",
+		"surreal-astral-portal",
+		"surreal-quantum-silk",
+		"surreal-shattered-moon",
+		"surreal-liquid-mercury-dunes",
+		"surreal-obsidian-geode",
+		"surreal-sky-islands",
+		"surreal-astral-cathedral",
+		"surreal-nebula-rift",
+		// 15 infinite-8K procedural studio canvases
+		"proc-obsidian-topo",
+		"proc-titanium-silk",
+		"proc-nordic-mesh",
+		"proc-carbon-weave",
+		"proc-deep-starfield",
+		"proc-horizon-waves",
+		"proc-glacial-facets",
+		"proc-emerald-canopy",
+		"proc-amber-dune-lines",
+		"proc-isometric-monoliths",
+		"proc-solar-rings",
+		"proc-violet-dusk-silk",
+		"proc-prism-refraction",
+		"proc-arctic-isobars",
+		"proc-velvet-monochrome":
+		return id
+	default:
+		return "valtis-obsidian-peaks"
+	}
 }
 
 // GetAppearanceSettings returns the saved UI appearance configuration.

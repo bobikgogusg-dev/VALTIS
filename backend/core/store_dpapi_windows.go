@@ -6,16 +6,19 @@ import (
 	"bytes"
 	"encoding/base64"
 	"errors"
+	"runtime"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
 var (
-	dpapiHeader = []byte("VALTIS_DPAPI_V1:")
-	crypt32DLL  = windows.NewLazySystemDLL("crypt32.dll")
-	procProtect = crypt32DLL.NewProc("CryptProtectData")
-	procUnprot  = crypt32DLL.NewProc("CryptUnprotectData")
+	dpapiHeader       = []byte("VALTIS_DPAPI_V1:")
+	dpapiLegacyHeader = []byte("VALTIS-DPAPI-V1:")
+	storageUTF8BOM    = []byte{0xEF, 0xBB, 0xBF}
+	crypt32DLL        = windows.NewLazySystemDLL("crypt32.dll")
+	procProtect       = crypt32DLL.NewProc("CryptProtectData")
+	procUnprot        = crypt32DLL.NewProc("CryptUnprotectData")
 )
 
 const cryptProtectUIForbidden = 0x1
@@ -23,6 +26,11 @@ const cryptProtectUIForbidden = 0x1
 type dataBlob struct {
 	cbData uint32
 	pbData *byte
+}
+
+func isStorageProtected(raw []byte) bool {
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(raw, storageUTF8BOM))
+	return bytes.HasPrefix(trimmed, dpapiHeader) || bytes.HasPrefix(trimmed, dpapiLegacyHeader)
 }
 
 func protectStorageBytes(plain []byte) ([]byte, error) {
@@ -40,6 +48,9 @@ func protectStorageBytes(plain []byte) ([]byte, error) {
 		uintptr(cryptProtectUIForbidden),
 		uintptr(unsafe.Pointer(&outBlob)),
 	)
+	runtime.KeepAlive(plain)
+	runtime.KeepAlive(&inBlob)
+	runtime.KeepAlive(&outBlob)
 	if r1 == 0 {
 		return nil, err
 	}
@@ -52,12 +63,22 @@ func protectStorageBytes(plain []byte) ([]byte, error) {
 }
 
 func unprotectStorageBytes(raw []byte) ([]byte, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if !bytes.HasPrefix(trimmed, dpapiHeader) {
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(raw, storageUTF8BOM))
+	var b64 []byte
+	switch {
+	case bytes.HasPrefix(trimmed, dpapiHeader):
+		b64 = bytes.TrimSpace(trimmed[len(dpapiHeader):])
+	case bytes.HasPrefix(trimmed, dpapiLegacyHeader):
+		b64 = bytes.TrimSpace(trimmed[len(dpapiLegacyHeader):])
+	case bytes.HasPrefix(trimmed, []byte("VALTIS_DPAPI")) || bytes.HasPrefix(trimmed, []byte("VALTIS-DPAPI")):
+		return nil, errors.New("core store: malformed DPAPI header")
+	default:
 		// Backward-compatible transparent migration for existing plaintext JSON stores
-		return raw, nil
+		return trimmed, nil
 	}
-	b64 := trimmed[len(dpapiHeader):]
+	if len(b64) == 0 {
+		return nil, errors.New("core store: empty DPAPI payload")
+	}
 	enc := make([]byte, base64.StdEncoding.DecodedLen(len(b64)))
 	n, err := base64.StdEncoding.Decode(enc, b64)
 	if err != nil || n == 0 {
@@ -75,6 +96,9 @@ func unprotectStorageBytes(raw []byte) ([]byte, error) {
 		uintptr(cryptProtectUIForbidden),
 		uintptr(unsafe.Pointer(&outBlob)),
 	)
+	runtime.KeepAlive(enc)
+	runtime.KeepAlive(&inBlob)
+	runtime.KeepAlive(&outBlob)
 	if r1 == 0 {
 		return nil, uerr
 	}

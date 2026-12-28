@@ -88,12 +88,15 @@ func (s *CoreService) buildKeyAndLocationSummary(now time.Time) KeyAndLocationSu
 	fp := adapt.CollectFingerprint("")
 	netKey := string(fp.NetworkType)
 
-	// Count profiles per subscription & track owner-enforced IP hiding
+	// Count profiles per subscription & track owner-enforced + user-selected IP hiding
 	subCounts := make(map[string]int, len(subs))
 	lockedSubIP := make(map[string]bool, len(subs))
+	userHideSubIP := make(map[string]bool, len(subs))
 	for _, sub := range subs {
 		if sub.HideServerIP {
 			lockedSubIP[sub.ID] = true
+		} else if sub.Policy != nil && sub.Policy.UserHideServerIP != nil && *sub.Policy.UserHideServerIP {
+			userHideSubIP[sub.ID] = true
 		}
 	}
 	for _, p := range profs {
@@ -166,12 +169,12 @@ func (s *CoreService) buildKeyAndLocationSummary(now time.Time) KeyAndLocationSu
 					lat = pr.LatencyMs
 				}
 				switch {
-				case pr.Health == probe.HealthGreen || pr.Health == probe.HealthYellow || pr.LocationAlive:
-					status = "alive"
-					label = "жива"
 				case pr.Health == probe.HealthRed || pr.LatencyMs < 0:
 					status = "dead"
 					label = "мертва"
+				case pr.Health == probe.HealthGreen || pr.Health == probe.HealthYellow || pr.LocationAlive:
+					status = "alive"
+					label = "жива"
 				}
 			}
 		}
@@ -212,6 +215,9 @@ func (s *CoreService) buildKeyAndLocationSummary(now time.Time) KeyAndLocationSu
 		if p.SubID != "" && lockedSubIP[p.SubID] {
 			displayName = scrubLockedProfileName(displayName, p.Address)
 			addrDisplay = "IP скрыт владельцем"
+		} else if p.SubID != "" && userHideSubIP[p.SubID] {
+			displayName = scrubLockedProfileName(displayName, p.Address)
+			addrDisplay = "IP скрыт"
 		}
 		rows = append(rows, LocationHealthRow{
 			ID:             p.ID,
@@ -229,14 +235,17 @@ func (s *CoreService) buildKeyAndLocationSummary(now time.Time) KeyAndLocationSu
 		})
 	}
 
-	// Redact deleted archive entries when any subscription enforces owner IP hiding (fail-closed)
+	// Redact deleted archive entries whenever the archived item itself came from a hide-server-ip=1 sub
+	// OR any active subscription enforces owner IP hiding (fail-closed across RawURI AND RawXrayJSON!).
 	anyLockedIP := len(lockedSubIP) > 0
 	safeDeleted := make([]custom.DeletedLocation, len(deleted))
 	for i, d := range deleted {
-		if anyLockedIP {
+		if d.HideServerIP || anyLockedIP || (d.SubID != "" && lockedSubIP[d.SubID]) {
 			d.Name = scrubLockedProfileName(d.Name, d.Address)
 			d.Address = "IP скрыт владельцем"
+			d.Port = 0
 			d.RawURI = ""
+			d.RawXrayJSON = ""
 		}
 		safeDeleted[i] = d
 	}

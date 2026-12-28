@@ -133,10 +133,12 @@ func (r *Runner) Run(ctx context.Context, protocol, serverName, proxyURL string)
 	tr := &http.Transport{}
 	viaTunnel := false
 	if strings.TrimSpace(proxyURL) != "" {
-		if pu, err := url.Parse(proxyURL); err == nil {
-			tr.Proxy = http.ProxyURL(pu)
-			viaTunnel = true
+		pu, err := url.Parse(strings.TrimSpace(proxyURL))
+		if err != nil || pu == nil || pu.Host == "" {
+			return Result{}, fmt.Errorf("speedtest: invalid proxy URL (direct fallback blocked): %w", err)
 		}
+		tr.Proxy = http.ProxyURL(pu)
+		viaTunnel = true
 	}
 	client := &http.Client{Transport: tr, Timeout: 30 * time.Second}
 	defer tr.CloseIdleConnections()
@@ -158,6 +160,9 @@ func (r *Runner) Run(ctx context.Context, protocol, serverName, proxyURL string)
 		}
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
 		_ = resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			continue
+		}
 		ms := int(time.Since(t0).Milliseconds())
 		if ms < 1 {
 			ms = 1
@@ -180,6 +185,10 @@ func (r *Runner) Run(ctx context.Context, protocol, serverName, proxyURL string)
 	if err != nil {
 		return Result{}, fmt.Errorf("speedtest: download: %w", err)
 	}
+	if dlResp.StatusCode < 200 || dlResp.StatusCode >= 300 {
+		_ = dlResp.Body.Close()
+		return Result{}, fmt.Errorf("speedtest: download HTTP %d", dlResp.StatusCode)
+	}
 	dlBytes, dlErr := io.Copy(io.Discard, io.LimitReader(dlResp.Body, cfg.DownloadBytes))
 	_ = dlResp.Body.Close()
 	if dlErr != nil {
@@ -188,8 +197,15 @@ func (r *Runner) Run(ctx context.Context, protocol, serverName, proxyURL string)
 	dlSec := math.Max(0.001, time.Since(dlStart).Seconds())
 	dlMbps := round1(float64(dlBytes) * 8.0 / dlSec / 1_000_000.0)
 
-	// 3. Upload 5 MB
-	payload := bytes.Repeat([]byte("V"), int(cfg.UploadBytes))
+	// 3. Upload (capped safely to <= 25 MB to prevent OOM DoS)
+	ulBytesCap := cfg.UploadBytes
+	if ulBytesCap <= 0 {
+		ulBytesCap = 5 * 1024 * 1024
+	}
+	if ulBytesCap > 25*1024*1024 {
+		ulBytesCap = 25 * 1024 * 1024
+	}
+	payload := bytes.Repeat([]byte("V"), int(ulBytesCap))
 	ulReq, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.UploadURL, bytes.NewReader(payload))
 	if err != nil {
 		return Result{}, err
@@ -200,10 +216,13 @@ func (r *Runner) Run(ctx context.Context, protocol, serverName, proxyURL string)
 	if err != nil {
 		return Result{}, fmt.Errorf("speedtest: upload: %w", err)
 	}
-	_, _ = io.Copy(io.Discard, ulResp.Body)
+	_, _ = io.Copy(io.Discard, io.LimitReader(ulResp.Body, 4096))
 	_ = ulResp.Body.Close()
+	if ulResp.StatusCode < 200 || ulResp.StatusCode >= 300 {
+		return Result{}, fmt.Errorf("speedtest: upload HTTP %d", ulResp.StatusCode)
+	}
 	ulSec := math.Max(0.001, time.Since(ulStart).Seconds())
-	ulMbps := round1(float64(cfg.UploadBytes) * 8.0 / ulSec / 1_000_000.0)
+	ulMbps := round1(float64(ulBytesCap) * 8.0 / ulSec / 1_000_000.0)
 
 	res := Result{
 		DownloadMbps: dlMbps,

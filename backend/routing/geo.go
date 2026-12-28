@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -153,6 +154,11 @@ func (g *GeoDatabase) CategoryCIDRs(tag string) []string {
 
 // SyncDatFiles downloads and caches geosite.dat and geoip.dat into cacheDir (or reads existing cache).
 func (g *GeoDatabase) SyncDatFiles(ctx context.Context, cacheDir, geositeURL, geoipURL string) error {
+	return g.SyncDatFilesWithProxy(ctx, cacheDir, geositeURL, geoipURL, "")
+}
+
+// SyncDatFilesWithProxy downloads and caches geosite.dat and geoip.dat, routing through proxyURL when active.
+func (g *GeoDatabase) SyncDatFilesWithProxy(ctx context.Context, cacheDir, geositeURL, geoipURL, proxyURL string) error {
 	if strings.TrimSpace(cacheDir) == "" {
 		return fmt.Errorf("geo: empty cacheDir")
 	}
@@ -168,10 +174,10 @@ func (g *GeoDatabase) SyncDatFiles(ctx context.Context, cacheDir, geositeURL, ge
 	gsPath := filepath.Join(cacheDir, "geosite.dat")
 	giPath := filepath.Join(cacheDir, "geoip.dat")
 
-	if err := downloadFile(ctx, geositeURL, gsPath); err != nil {
+	if err := downloadFileWithProxy(ctx, geositeURL, gsPath, proxyURL); err != nil {
 		return fmt.Errorf("geo: download geosite.dat: %w", err)
 	}
-	if err := downloadFile(ctx, geoipURL, giPath); err != nil {
+	if err := downloadFileWithProxy(ctx, geoipURL, giPath, proxyURL); err != nil {
 		return fmt.Errorf("geo: download geoip.dat: %w", err)
 	}
 
@@ -214,12 +220,18 @@ func (g *GeoDatabase) Status() (geositePath, geoipPath string, syncedAt time.Tim
 	return g.geositePath, g.geoipPath, g.lastSyncedAt
 }
 
-func downloadFile(ctx context.Context, urlStr, dst string) error {
+func downloadFileWithProxy(ctx context.Context, urlStr, dst, proxyURL string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, urlStr, nil)
 	if err != nil {
 		return err
 	}
-	client := &http.Client{Timeout: 20 * time.Second}
+	tr := &http.Transport{}
+	if p := strings.TrimSpace(proxyURL); p != "" {
+		if pu, err := url.Parse(p); err == nil && pu != nil && pu.Host != "" {
+			tr.Proxy = http.ProxyURL(pu)
+		}
+	}
+	client := &http.Client{Timeout: 25 * time.Second, Transport: tr}
 	resp, err := client.Do(req)
 	if err != nil {
 		return err

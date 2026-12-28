@@ -74,24 +74,54 @@ type SubscriptionOwnerPolicy struct {
 	UpdateIntervalHours   int    `json:"updateIntervalHours,omitempty"`
 	LockAutoRefresh       bool   `json:"lockAutoRefresh,omitempty"`
 	LockAutoRefreshReason string `json:"lockAutoRefreshReason,omitempty"`
+
+	// Paid / Commercial Key Entitlements & Extended Owner Permissions
+	PlanLabel                string   `json:"planLabel,omitempty"` // e.g. "PRO", "VIP", "PAID", "FREE", "TRIAL"
+	OwnerName                string   `json:"ownerName,omitempty"` // Explicit VPN provider / key author name for honest lock explanations
+	LockExport               bool     `json:"lockExport,omitempty"`
+	LockExportReason         string   `json:"lockExportReason,omitempty"`
+	LockSpeedTest            bool     `json:"lockSpeedTest,omitempty"`
+	LockSpeedTestReason      string   `json:"lockSpeedTestReason,omitempty"`
+	LockCustomization        bool     `json:"lockCustomization,omitempty"`
+	LockCustomizationReason  string   `json:"lockCustomizationReason,omitempty"`
+	LockAutoSwitch           bool     `json:"lockAutoSwitch,omitempty"`
+	LockAutoSwitchReason     string   `json:"lockAutoSwitchReason,omitempty"`
+	LockSplitTunneling       bool     `json:"lockSplitTunneling,omitempty"`
+	LockSplitTunnelingReason string   `json:"lockSplitTunnelingReason,omitempty"`
+	LockUpdatesHide          bool     `json:"lockUpdatesHide,omitempty"`
+	AllowedProtocols         []string `json:"allowedProtocols,omitempty"` // e.g. ["vless", "trojan"]
+	AllowedProtocolsReason   string   `json:"allowedProtocolsReason,omitempty"`
 }
 
 // SubscriptionPolicyLocks summarizes all admin lock flags for one subscription.
 type SubscriptionPolicyLocks struct {
-	Ping              bool   `json:"ping"`
-	PingReason        string `json:"pingReason,omitempty"`
-	Routing           bool   `json:"routing"`
-	RoutingReason     string `json:"routingReason,omitempty"`
-	DNS               bool   `json:"dns"`
-	DNSReason         string `json:"dnsReason,omitempty"`
-	Tunnel            bool   `json:"tunnel"`
-	TunnelReason      string `json:"tunnelReason,omitempty"`
-	AutoRefresh       bool   `json:"autoRefresh"`
-	AutoRefreshReason string `json:"autoRefreshReason,omitempty"`
-	TSPU              bool   `json:"tspu"`
-	TSPUReason        string `json:"tspuReason,omitempty"`
-	HideServerIP      bool   `json:"hideServerIp"`
-	HideServerReason  string `json:"hideServerIpReason,omitempty"`
+	Ping                   bool     `json:"ping"`
+	PingReason             string   `json:"pingReason,omitempty"`
+	Routing                bool     `json:"routing"`
+	RoutingReason          string   `json:"routingReason,omitempty"`
+	DNS                    bool     `json:"dns"`
+	DNSReason              string   `json:"dnsReason,omitempty"`
+	Tunnel                 bool     `json:"tunnel"`
+	TunnelReason           string   `json:"tunnelReason,omitempty"`
+	AutoRefresh            bool     `json:"autoRefresh"`
+	AutoRefreshReason      string   `json:"autoRefreshReason,omitempty"`
+	TSPU                   bool     `json:"tspu"`
+	TSPUReason             string   `json:"tspuReason,omitempty"`
+	HideServerIP           bool     `json:"hideServerIp"`
+	HideServerReason       string   `json:"hideServerIpReason,omitempty"`
+	Export                 bool     `json:"export"`
+	ExportReason           string   `json:"exportReason,omitempty"`
+	SpeedTest              bool     `json:"speedTest"`
+	SpeedTestReason        string   `json:"speedTestReason,omitempty"`
+	Customization          bool     `json:"customization"`
+	CustomizationReason    string   `json:"customizationReason,omitempty"`
+	AutoSwitch             bool     `json:"autoSwitch"`
+	AutoSwitchReason       string   `json:"autoSwitchReason,omitempty"`
+	SplitTunneling         bool     `json:"splitTunneling"`
+	SplitTunnelingReason   string   `json:"splitTunnelingReason,omitempty"`
+	UpdatesHide            bool     `json:"updatesHide"`
+	AllowedProtocols       []string `json:"allowedProtocols,omitempty"`
+	AllowedProtocolsReason string   `json:"allowedProtocolsReason,omitempty"`
 }
 
 // EffectiveSubscriptionPolicy is the resolved runtime configuration for one subscription (or global scope).
@@ -306,6 +336,98 @@ func parseOwnerPolicyMetadata(pickMeta func(...string) string, sub *Subscription
 		}
 	}
 
+	// 7. Paid / Commercial Key Entitlements & Extended Owner Permissions
+	if raw := pickMeta("valtis-plan", "x-valtis-plan", "key-tier", "plan-label"); raw != "" {
+		if clean := sanitizeMetadataText(raw, 24); clean != "" {
+			op.PlanLabel = clean
+			hasAny = true
+		}
+	}
+	if raw := pickMeta("valtis-owner", "x-valtis-owner", "owner-name", "provider-name"); raw != "" {
+		if clean := sanitizeMetadataText(raw, 64); clean != "" {
+			op.OwnerName = clean
+			hasAny = true
+		}
+	}
+	parseLockOrAllow := func(lockKeys, allowKeys []string) bool {
+		if raw := pickMeta(lockKeys...); raw != "" {
+			if v, ok := parseMetaBool(raw); ok && v {
+				return true
+			}
+		}
+		if raw := pickMeta(allowKeys...); raw != "" {
+			if v, ok := parseMetaBool(raw); ok && !v {
+				return true
+			}
+		}
+		return false
+	}
+	if parseLockOrAllow([]string{"lock-export", "x-valtis-lock-export"}, []string{"allow-export", "x-valtis-allow-export"}) {
+		op.LockExport = true
+		hasAny = true
+	}
+	if r := pickMeta("lock-export-reason", "x-valtis-lock-export-reason"); r != "" {
+		op.LockExportReason = sanitizeMetadataText(r, 512)
+		hasAny = true
+	}
+	if parseLockOrAllow([]string{"lock-speedtest", "x-valtis-lock-speedtest"}, []string{"allow-speedtest", "x-valtis-allow-speedtest"}) {
+		op.LockSpeedTest = true
+		hasAny = true
+	}
+	if r := pickMeta("lock-speedtest-reason", "x-valtis-lock-speedtest-reason"); r != "" {
+		op.LockSpeedTestReason = sanitizeMetadataText(r, 512)
+		hasAny = true
+	}
+	if parseLockOrAllow([]string{"lock-customization", "x-valtis-lock-customization", "lock-location-edit"}, []string{"allow-customization", "x-valtis-allow-customization"}) {
+		op.LockCustomization = true
+		hasAny = true
+	}
+	if r := pickMeta("lock-customization-reason", "x-valtis-lock-customization-reason"); r != "" {
+		op.LockCustomizationReason = sanitizeMetadataText(r, 512)
+		hasAny = true
+	}
+	if parseLockOrAllow([]string{"lock-autoswitch", "x-valtis-lock-autoswitch"}, []string{"allow-autoswitch", "x-valtis-allow-autoswitch"}) {
+		op.LockAutoSwitch = true
+		hasAny = true
+	}
+	if r := pickMeta("lock-autoswitch-reason", "x-valtis-lock-autoswitch-reason"); r != "" {
+		op.LockAutoSwitchReason = sanitizeMetadataText(r, 512)
+		hasAny = true
+	}
+	if parseLockOrAllow([]string{"lock-split", "x-valtis-lock-split", "lock-split-tunneling"}, []string{"allow-split-tunneling", "x-valtis-allow-split"}) {
+		op.LockSplitTunneling = true
+		hasAny = true
+	}
+	if r := pickMeta("lock-split-reason", "x-valtis-lock-split-reason"); r != "" {
+		op.LockSplitTunnelingReason = sanitizeMetadataText(r, 512)
+		hasAny = true
+	}
+	if raw := pickMeta("lock-updates-hide", "x-valtis-lock-updates-hide", "force-updates"); raw != "" {
+		if v, ok := parseMetaBool(raw); ok && v {
+			op.LockUpdatesHide = true
+			hasAny = true
+		}
+	}
+	if raw := pickMeta("allowed-protocols", "x-valtis-allowed-protocols"); raw != "" {
+		seenP := make(map[string]bool)
+		var protos []string
+		for _, tok := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ';' || r == ' ' }) {
+			p := strings.ToLower(strings.TrimSpace(tok))
+			if p != "" && !seenP[p] && len(protos) < 16 {
+				seenP[p] = true
+				protos = append(protos, p)
+			}
+		}
+		if len(protos) > 0 {
+			op.AllowedProtocols = protos
+			hasAny = true
+		}
+	}
+	if r := pickMeta("allowed-protocols-reason", "x-valtis-allowed-protocols-reason"); r != "" {
+		op.AllowedProtocolsReason = sanitizeMetadataText(r, 512)
+		hasAny = true
+	}
+
 	if hasAny {
 		cp := op
 		sub.OwnerPolicy = &cp
@@ -370,7 +492,7 @@ func mergeSubscriptionPolicyOnRefresh(prev Subscription, next *Subscription) {
 }
 
 func (s *CoreService) globalEffectivePolicyLocked() EffectiveSubscriptionPolicy {
-	pingMode := string(probe.QuickModeSmartUniversal)
+	pingMode := string(probe.QuickModeClashUnified)
 	customPingURL := ""
 	if s.probeOrch != nil {
 		ps := s.probeOrch.Settings()
@@ -446,7 +568,7 @@ func resolveEffectiveSubPolicy(global EffectiveSubscriptionPolicy, sub Subscript
 		if op.PingMode != "" {
 			eff.PingMode = op.PingMode
 		} else {
-			eff.PingMode = string(probe.QuickModeSmartUniversal)
+			eff.PingMode = string(probe.QuickModeClashUnified)
 		}
 		eff.CustomPingURL = op.PingEndpoint
 	} else {
@@ -463,6 +585,7 @@ func resolveEffectiveSubPolicy(global EffectiveSubscriptionPolicy, sub Subscript
 	}
 
 	// 2. Routing: Owner Lock > User Override > Owner Default (or legacy sub.RoutingProfile) > Global
+	// Under LockRouting without an explicit owner profile, fail-closed to ProfileSmart (never inherit mutable global!).
 	ownerRP := op.RoutingProfile
 	if ownerRP == "" {
 		ownerRP = strings.TrimSpace(sub.RoutingProfile)
@@ -470,6 +593,8 @@ func resolveEffectiveSubPolicy(global EffectiveSubscriptionPolicy, sub Subscript
 	if op.LockRouting {
 		if ownerRP != "" {
 			eff.RoutingProfile = ownerRP
+		} else {
+			eff.RoutingProfile = string(routing.ProfileSmart)
 		}
 	} else if up.RoutingUserTouched {
 		if up.RoutingProfile != "" {
@@ -480,10 +605,12 @@ func resolveEffectiveSubPolicy(global EffectiveSubscriptionPolicy, sub Subscript
 	}
 
 	// 3. DNS: Owner Lock > User Override > Owner Default > Global (per-field inheritance when unlocked, xhigh #10 fix!)
-	// Under LockDNS, NEVER inherit user's global CustomDNS: strictly use validated owner metadata!
+	// Under LockDNS, NEVER inherit user's global DNSMode or CustomDNS: fail-closed to ModeDoH when owner omitted mode!
 	if op.LockDNS {
 		if op.DNSMode != "" {
 			eff.DNSMode = op.DNSMode
+		} else {
+			eff.DNSMode = string(dnsconfig.ModeDoH)
 		}
 		eff.CustomDNS = op.CustomDNS
 	} else {
@@ -519,7 +646,8 @@ func resolveEffectiveSubPolicy(global EffectiveSubscriptionPolicy, sub Subscript
 		eff.HideServerIP = *up.UserHideServerIP
 	}
 
-	// 6. AutoRefresh: Owner Lock > User Override > Owner Default > Global
+	// 6. AutoRefresh: Owner Lock > User Override (per-field!) > Owner Default > Global
+	// Under LockAutoRefresh, fail-closed so user's mutable global settings cannot bypass the lock!
 	ownerHrs := op.UpdateIntervalHours
 	if ownerHrs <= 0 {
 		ownerHrs = sub.UpdateIntervalHours
@@ -527,22 +655,24 @@ func resolveEffectiveSubPolicy(global EffectiveSubscriptionPolicy, sub Subscript
 	if op.LockAutoRefresh {
 		if op.AutoUpdateEnabled != nil {
 			eff.AutoUpdateEnabled = *op.AutoUpdateEnabled
+		} else {
+			eff.AutoUpdateEnabled = false
 		}
 		if ownerHrs > 0 {
 			eff.UpdateIntervalHours = ownerHrs
+		} else {
+			eff.UpdateIntervalHours = 12
 		}
-	} else if up.AutoUserTouched {
+	} else {
+		// Per-field precedence: editing only UpdateIntervalHours does NOT override owner's AutoUpdateEnabled=false!
 		if up.AutoUpdateEnabled != nil {
 			eff.AutoUpdateEnabled = *up.AutoUpdateEnabled
+		} else if op.AutoUpdateEnabled != nil {
+			eff.AutoUpdateEnabled = *op.AutoUpdateEnabled
 		}
 		if up.UpdateIntervalHours > 0 {
 			eff.UpdateIntervalHours = up.UpdateIntervalHours
-		}
-	} else {
-		if op.AutoUpdateEnabled != nil {
-			eff.AutoUpdateEnabled = *op.AutoUpdateEnabled
-		}
-		if ownerHrs > 0 {
+		} else if ownerHrs > 0 {
 			eff.UpdateIntervalHours = ownerHrs
 		}
 	}
@@ -556,28 +686,145 @@ func buildSubLocks(sub Subscription) (SubscriptionPolicyLocks, int) {
 		op = *sub.OwnerPolicy
 	}
 	locks := SubscriptionPolicyLocks{
-		Ping:              op.LockPing,
-		PingReason:        op.LockPingReason,
-		Routing:           op.LockRouting,
-		RoutingReason:     op.LockRoutingReason,
-		DNS:               op.LockDNS,
-		DNSReason:         op.LockDNSReason,
-		Tunnel:            op.LockTunnel,
-		TunnelReason:      op.LockTunnelReason,
-		AutoRefresh:       op.LockAutoRefresh,
-		AutoRefreshReason: op.LockAutoRefreshReason,
-		TSPU:              sub.LockTSPU,
-		TSPUReason:        sub.LockTSPUReason,
-		HideServerIP:      sub.HideServerIP,
-		HideServerReason:  sub.HideServerIPReason,
+		Ping:                   op.LockPing,
+		PingReason:             op.LockPingReason,
+		Routing:                op.LockRouting,
+		RoutingReason:          op.LockRoutingReason,
+		DNS:                    op.LockDNS,
+		DNSReason:              op.LockDNSReason,
+		Tunnel:                 op.LockTunnel,
+		TunnelReason:           op.LockTunnelReason,
+		AutoRefresh:            op.LockAutoRefresh,
+		AutoRefreshReason:      op.LockAutoRefreshReason,
+		TSPU:                   sub.LockTSPU,
+		TSPUReason:             sub.LockTSPUReason,
+		HideServerIP:           sub.HideServerIP,
+		HideServerReason:       sub.HideServerIPReason,
+		Export:                 op.LockExport,
+		ExportReason:           op.LockExportReason,
+		SpeedTest:              op.LockSpeedTest,
+		SpeedTestReason:        op.LockSpeedTestReason,
+		Customization:          op.LockCustomization,
+		CustomizationReason:    op.LockCustomizationReason,
+		AutoSwitch:             op.LockAutoSwitch,
+		AutoSwitchReason:       op.LockAutoSwitchReason,
+		SplitTunneling:         op.LockSplitTunneling,
+		SplitTunnelingReason:   op.LockSplitTunnelingReason,
+		UpdatesHide:            op.LockUpdatesHide,
+		AllowedProtocols:       append([]string(nil), op.AllowedProtocols...),
+		AllowedProtocolsReason: op.AllowedProtocolsReason,
 	}
 	cnt := 0
-	for _, b := range []bool{locks.Ping, locks.Routing, locks.DNS, locks.Tunnel, locks.AutoRefresh, locks.TSPU, locks.HideServerIP} {
+	for _, b := range []bool{
+		locks.Ping, locks.Routing, locks.DNS, locks.Tunnel, locks.AutoRefresh,
+		locks.TSPU, locks.HideServerIP, locks.Export, locks.SpeedTest,
+		locks.Customization, locks.AutoSwitch, locks.SplitTunneling, locks.UpdatesHide,
+		len(locks.AllowedProtocols) > 0,
+	} {
 		if b {
 			cnt++
 		}
 	}
 	return locks, cnt
+}
+
+func subOwnerDisplayName(sub Subscription) string {
+	if sub.OwnerPolicy != nil && strings.TrimSpace(sub.OwnerPolicy.OwnerName) != "" {
+		return strings.TrimSpace(sub.OwnerPolicy.OwnerName)
+	}
+	if strings.TrimSpace(sub.Name) != "" {
+		return strings.TrimSpace(sub.Name)
+	}
+	return "ключа"
+}
+
+func (s *CoreService) findSubByIDLocked(subID string) *Subscription {
+	if strings.TrimSpace(subID) == "" {
+		return nil
+	}
+	for i := range s.subscriptions {
+		if s.subscriptions[i].ID == subID {
+			return &s.subscriptions[i]
+		}
+	}
+	return nil
+}
+
+func (s *CoreService) isSubExportLockedLocked(subID string) (bool, string) {
+	sub := s.findSubByIDLocked(subID)
+	if sub == nil {
+		return false, ""
+	}
+	if sub.HideServerIP {
+		reason := sub.HideServerIPReason
+		if reason == "" {
+			reason = fmt.Sprintf("Владелец ключа «%s» скрыл IP и запретил экспорт конфигов. Для работы с другой подпиской переключитесь в Настройках ключа.", subOwnerDisplayName(*sub))
+		}
+		return true, reason
+	}
+	if sub.OwnerPolicy != nil && sub.OwnerPolicy.LockExport {
+		reason := sub.OwnerPolicy.LockExportReason
+		if reason == "" {
+			reason = fmt.Sprintf("Владелец ключа «%s» запретил экспорт URI, QR-кода и просмотр JSON.", subOwnerDisplayName(*sub))
+		}
+		return true, reason
+	}
+	return false, ""
+}
+
+func (s *CoreService) isSubCustomizationLockedLocked(subID string) (bool, string) {
+	sub := s.findSubByIDLocked(subID)
+	if sub == nil || sub.OwnerPolicy == nil || !sub.OwnerPolicy.LockCustomization {
+		return false, ""
+	}
+	reason := sub.OwnerPolicy.LockCustomizationReason
+	if reason == "" {
+		reason = fmt.Sprintf("Владелец ключа «%s» запретил переименование, смену иконок и оформление локаций этой подписки.", subOwnerDisplayName(*sub))
+	}
+	return true, reason
+}
+
+func (s *CoreService) isSubSpeedTestLockedLocked(subID string) (bool, string) {
+	sub := s.findSubByIDLocked(subID)
+	if sub == nil || sub.OwnerPolicy == nil || !sub.OwnerPolicy.LockSpeedTest {
+		return false, ""
+	}
+	reason := sub.OwnerPolicy.LockSpeedTestReason
+	if reason == "" {
+		reason = fmt.Sprintf("Владелец ключа «%s» отключил тест скорости (Speed Test 100 КБ) для экономии трафика/нагрузки.", subOwnerDisplayName(*sub))
+	}
+	return true, reason
+}
+
+func (s *CoreService) isSubAutoSwitchLockedLocked(subID string) (bool, string) {
+	sub := s.findSubByIDLocked(subID)
+	if sub == nil || sub.OwnerPolicy == nil || !sub.OwnerPolicy.LockAutoSwitch {
+		return false, ""
+	}
+	reason := sub.OwnerPolicy.LockAutoSwitchReason
+	if reason == "" {
+		reason = fmt.Sprintf("Владелец ключа «%s» запретил автоматический подбор/переключение локаций (выберите сервер вручную).", subOwnerDisplayName(*sub))
+	}
+	return true, reason
+}
+
+func (s *CoreService) checkSubAllowedProtocolLocked(subID, proto string) error {
+	sub := s.findSubByIDLocked(subID)
+	if sub == nil || sub.OwnerPolicy == nil || len(sub.OwnerPolicy.AllowedProtocols) == 0 {
+		return nil
+	}
+	p := strings.ToLower(strings.TrimSpace(proto))
+	for _, allowed := range sub.OwnerPolicy.AllowedProtocols {
+		if strings.EqualFold(strings.TrimSpace(allowed), p) {
+			return nil
+		}
+	}
+	reason := sub.OwnerPolicy.AllowedProtocolsReason
+	if reason == "" {
+		reason = fmt.Sprintf("Владелец ключа «%s» разрешил только протоколы: %s (текущий: %s).",
+			subOwnerDisplayName(*sub), strings.Join(sub.OwnerPolicy.AllowedProtocols, ", "), strings.ToUpper(p))
+	}
+	return errors.New(reason)
 }
 
 func hasAnySubUserOverride(sub Subscription) bool {
@@ -828,6 +1075,7 @@ func (s *CoreService) UpdateSubscriptionPolicy(subID string, patch SubscriptionP
 	}
 
 	// 6. Auto-refresh patch
+	autoRefreshChanged := false
 	if patch.ClearAutoUpdate || patch.AutoUpdateEnabled != nil || patch.UpdateIntervalHours != nil {
 		if op.LockAutoRefresh {
 			reason := op.LockAutoRefreshReason
@@ -854,17 +1102,22 @@ func (s *CoreService) UpdateSubscriptionPolicy(subID string, patch SubscriptionP
 			p.UpdateIntervalHours = hrs
 		}
 		p.AutoUserTouched = p.AutoUpdateEnabled != nil || p.UpdateIntervalHours > 0
+		autoRefreshChanged = true
 	}
 
 	// Atomic commit ONLY after every section passed lock and format validation
 	committed := candidate
 	sub.Policy = &committed
 	s.saveToDiskLocked()
-	activeProfSubID := ""
+	runProfSubID := ""
+	runID := strings.TrimSpace(s.runningProfileID)
+	if runID == "" {
+		runID = strings.TrimSpace(s.activeProfileID)
+	}
 	subProfIDs := make([]string, 0, 16)
 	for _, pr := range s.profiles {
-		if pr.ID == s.activeProfileID {
-			activeProfSubID = pr.SubID
+		if pr.ID == runID {
+			runProfSubID = pr.SubID
 		}
 		if pr.SubID == subID {
 			subProfIDs = append(subProfIDs, pr.ID)
@@ -872,10 +1125,13 @@ func (s *CoreService) UpdateSubscriptionPolicy(subID string, patch SubscriptionP
 	}
 	s.mu.Unlock()
 
+	if autoRefreshChanged {
+		s.NotifyBackgroundSubRefreshConfigChanged()
+	}
 	if needsPingCacheClear {
 		s.invalidateProbeCacheForProfiles(subProfIDs)
 	}
-	if needsReload && activeProfSubID == subID {
+	if needsReload && runProfSubID == subID {
 		s.hotReloadIfConnected()
 	}
 	return s.GetSubscriptionPolicyView(subID), nil
@@ -886,11 +1142,15 @@ func (s *CoreService) ResetSubscriptionPolicy(subID string) (SubscriptionPolicyV
 	subID = strings.TrimSpace(subID)
 	s.mu.Lock()
 	found := false
-	activeProfSubID := ""
+	runProfSubID := ""
+	runID := strings.TrimSpace(s.runningProfileID)
+	if runID == "" {
+		runID = strings.TrimSpace(s.activeProfileID)
+	}
 	subProfIDs := make([]string, 0, 16)
 	for _, pr := range s.profiles {
-		if pr.ID == s.activeProfileID {
-			activeProfSubID = pr.SubID
+		if pr.ID == runID {
+			runProfSubID = pr.SubID
 		}
 		if pr.SubID == subID {
 			subProfIDs = append(subProfIDs, pr.ID)
@@ -899,6 +1159,13 @@ func (s *CoreService) ResetSubscriptionPolicy(subID string) (SubscriptionPolicyV
 	for i := range s.subscriptions {
 		if s.subscriptions[i].ID == subID {
 			s.subscriptions[i].Policy = nil
+			s.subscriptions[i].TSPU = nil
+			s.subscriptions[i].TSPUUserTouched = false
+			if s.subscriptions[i].OwnerPolicy == nil || s.subscriptions[i].OwnerPolicy.RoutingProfile == "" {
+				s.subscriptions[i].RoutingProfile = ""
+			} else {
+				s.subscriptions[i].RoutingProfile = s.subscriptions[i].OwnerPolicy.RoutingProfile
+			}
 			found = true
 			break
 		}
@@ -910,8 +1177,9 @@ func (s *CoreService) ResetSubscriptionPolicy(subID string) (SubscriptionPolicyV
 	s.saveToDiskLocked()
 	s.mu.Unlock()
 
+	s.NotifyBackgroundSubRefreshConfigChanged()
 	s.invalidateProbeCacheForProfiles(subProfIDs)
-	if activeProfSubID == subID {
+	if runProfSubID == subID {
 		s.hotReloadIfConnected()
 	}
 	return s.GetSubscriptionPolicyView(subID), nil
@@ -961,10 +1229,12 @@ func (s *CoreService) collectSubPingOverridesLocked() (map[string]probe.QuickPin
 			}
 			continue
 		}
-		if eff.PingMode != "" && eff.PingMode != global.PingMode {
+		hasExplicitMode := (sub.Policy != nil && sub.Policy.PingMode != "") || (sub.OwnerPolicy != nil && sub.OwnerPolicy.PingMode != "")
+		if eff.PingMode != "" && (hasExplicitMode || eff.PingMode != global.PingMode) {
 			modes[sub.ID] = probe.NormalizeQuickPingMode(eff.PingMode)
 		}
-		if eff.CustomPingURL != "" && eff.CustomPingURL != global.CustomPingURL {
+		hasExplicitEP := (sub.Policy != nil && sub.Policy.CustomPingURL != "") || (sub.OwnerPolicy != nil && sub.OwnerPolicy.PingEndpoint != "")
+		if eff.CustomPingURL != "" && (hasExplicitEP || eff.CustomPingURL != global.CustomPingURL) {
 			endpoints[sub.ID] = eff.CustomPingURL
 		}
 	}
@@ -1002,6 +1272,13 @@ func (s *CoreService) effectiveDNSForProfile(chosen Profile) (dnsconfig.Config, 
 	s.mu.RUnlock()
 	if eff == nil {
 		return base, nil
+	}
+	// When owner locked DNS, build cleanly from defaults so user's global LocalDirectDNS / RUDirectDNS / DoHPreset
+	// never leak or bypass the owner-enforced resolver policy!
+	if dnsLocked {
+		base = dnsconfig.DefaultConfig()
+		base.RUDirectDNS = false
+		base.BlockAds = false
 	}
 	if eff.DNSMode != "" {
 		base.Mode = dnsconfig.Mode(eff.DNSMode)

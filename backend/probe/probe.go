@@ -30,29 +30,39 @@ type ProbeResult struct {
 	Target           string        `json:"target,omitempty"`
 	Mode             ProbeMode     `json:"mode,omitempty"`        // "quick" | "full" | "speed"
 	QuickStatus      QuickStatus   `json:"quickStatus,omitempty"` // "ok" | "timeout" | "error" | "degraded" | "unknown"
-	Layers           []LayerResult `json:"layers"`
-	LatencyMs        int           `json:"latencyMs"`        // >=0 on ok (0 only when SubMs=true on loopback), -1 on timeout/error
-	SubMs            bool          `json:"subMs,omitempty"`  // true when real elapsed < 1ms
-	JitterMs         int           `json:"jitterMs,omitempty"`
-	RawProbes        []int         `json:"rawProbes,omitempty"`
-	LatencyLayer     LayerName     `json:"latencyLayer"`            // Explicit layer that produced LatencyMs (never ambiguous!)
-	MethodLabel      string        `json:"methodLabel,omitempty"`      // Human-readable probe method label (e.g. "CF 204 via VLESS", "VALTIS-Aegis adaptive")
-	EndpointLabel    string        `json:"endpointLabel,omitempty"`    // Winning probe endpoint: "cloudflare" | "gstatic" | "trace" | "custom" | "provider"
-	QuickMode        string        `json:"quickMode,omitempty"`        // Active QuickPingMode ID
-	AvailabilityOnly bool          `json:"availabilityOnly,omitempty"` // True when run in fast availability-only mode
-	CloudflareColo   string        `json:"cloudflareColo,omitempty"`   // Cloudflare POP code (e.g. FRA, AMS) from trace mode
-	ExitIP           string        `json:"exitIp,omitempty"`           // Real exit IP parsed from Cloudflare HTTPS trace
-	SpikeDetected    bool          `json:"spikeDetected,omitempty"`    // True when a sudden ping spike was detected
-	SpikeRechecked   bool          `json:"spikeRechecked,omitempty"`   // True when auto-recheck verified the spike
-	SpikeRecovered   bool          `json:"spikeRecovered,omitempty"`   // True when auto-recheck confirmed the spike was transient
-	SpikePrevMs      int           `json:"spikePrevMs,omitempty"`      // Previous baseline latency before jump
-	SpikePeakMs      int           `json:"spikePeakMs,omitempty"`      // Peak latency during spike
-	SpikeDeltaMs     int           `json:"spikeDeltaMs,omitempty"`     // Positive spike jump in ms
-	SpikeReason      string        `json:"spikeReason,omitempty"`      // Human-readable spike/recheck detail
-	OutboundUsed     string        `json:"outboundUsed,omitempty"`     // Outbound tag exercised during probe (never "direct")
-	TUNActive        bool          `json:"tunActive,omitempty"`     // True if an external TUN adapter (e.g. happ-xray) was active
-	TCPFallbackOK    bool          `json:"tcpFallbackOk,omitempty"` // True when TCP/TLS is reachable even though URLTest timed out
-	Slow             bool          `json:"slow,omitempty"`          // True when working latency >= 1000ms
+	Layers            []LayerResult `json:"layers"`
+	LatencyMs         int           `json:"latencyMs"`        // >=0 on ok (0 only when SubMs=true on loopback), -1 on timeout/error
+	ConnectMs         int           `json:"connectMs,omitempty"`
+	HTTPStatus        int           `json:"httpStatus,omitempty"`
+	ConnectionReused  bool          `json:"connectionReused,omitempty"`
+	ResponseKind      string        `json:"responseKind,omitempty"`
+	LastGoodLatencyMs int           `json:"lastGoodLatencyMs,omitempty"` // Preserved positive latency across availability checks / transient timeouts
+	SubMs             bool          `json:"subMs,omitempty"`             // true when real elapsed < 1ms
+	JitterMs          int           `json:"jitterMs,omitempty"`
+	RawProbes         []int         `json:"rawProbes,omitempty"`
+	LatencyLayer      LayerName     `json:"latencyLayer"`            // Explicit layer that produced LatencyMs (never ambiguous!)
+	MethodLabel       string        `json:"methodLabel,omitempty"`   // Human-readable probe method label (e.g. "Clash Unified · VLESS")
+	EndpointLabel     string        `json:"endpointLabel,omitempty"` // Winning probe endpoint: "cloudflare" | "gstatic" | "trace" | "custom" | "owner"
+	QuickMode             string        `json:"quickMode,omitempty"` // Active QuickPingMode ID
+	AvailabilityOnly      bool          `json:"availabilityOnly,omitempty"`
+	AvailabilityStatus    QuickStatus   `json:"availabilityStatus,omitempty"`
+	AvailabilityLatencyMs int           `json:"availabilityLatencyMs,omitempty"`
+	AvailabilityCheckedAt int64         `json:"availabilityCheckedAt,omitempty"`
+	CloudflareColo        string        `json:"cloudflareColo,omitempty"`
+	ExitIP            string        `json:"exitIp,omitempty"`
+	SpikeDetected     bool          `json:"spikeDetected,omitempty"`
+	SpikeRechecked    bool          `json:"spikeRechecked,omitempty"`
+	SpikeRecovered    bool          `json:"spikeRecovered,omitempty"`
+	SpikePrevMs       int           `json:"spikePrevMs,omitempty"`
+	SpikePeakMs       int           `json:"spikePeakMs,omitempty"`
+	SpikeDeltaMs      int           `json:"spikeDeltaMs,omitempty"`
+	SpikeReason       string        `json:"spikeReason,omitempty"`
+	OutboundUsed      string        `json:"outboundUsed,omitempty"`
+	TUNActive         bool          `json:"tunActive,omitempty"`
+	OwnVPNActive      bool          `json:"ownVpnActive,omitempty"`
+	ExternalTUNActive bool          `json:"externalTunActive,omitempty"`
+	TCPFallbackOK     bool          `json:"tcpFallbackOk,omitempty"`
+	Slow              bool          `json:"slow,omitempty"`
 	HostKind         HostKind      `json:"hostKind,omitempty"`
 	Suspicious       bool          `json:"suspicious,omitempty"`
 	CacheSource      CacheSource   `json:"cacheSource,omitempty"` // "live" | "bench" | "unknown"
@@ -74,9 +84,31 @@ type ProbeResult struct {
 type locationTracker struct {
 	lastProbeAt      time.Time
 	lastResult       *ProbeResult
+	lastQuickResult  *ProbeResult
+	lastFullResult   *ProbeResult
 	recentOK         []bool // rolling last 10 runs
 	consecutiveFails int
 	graph            []GraphPoint
+}
+
+// IsNonTransportProbeError returns true for errors caused by probe configuration, test endpoint HTTP status,
+// policy locks, SSRF blocks, or local DNS/FakeIP failures rather than a dead VPN server transport.
+// Such errors MUST NOT increment consecutiveFails, set AutoDisabled, or wipe working servers out of autoswitch.
+func IsNonTransportProbeError(code string) bool {
+	c := strings.ToLower(strings.TrimSpace(code))
+	if c == "" {
+		return false
+	}
+	if strings.HasPrefix(c, "http_") || strings.HasPrefix(c, "ssrf_") || strings.HasPrefix(c, "dual_") {
+		return true
+	}
+	switch c {
+	case "custom_url_missing", "html_captive_portal", "body_too_large", "urltest_unsupported",
+		"blocked_by_policy", "blocked_by_ip_policy", "profile_not_found", "fakeip_dns_detected", "dns_fail":
+		return true
+	default:
+		return false
+	}
 }
 
 // Orchestrator executes 5-layer probes with rate limiting (max 1/location/30s), caching (60s),
@@ -301,9 +333,9 @@ func (o *Orchestrator) ProbeLocation(ctx context.Context, target TargetSpec, byp
 	}
 	successRatePct := round2(float64(okCnt) / float64(len(tr.recentOK)) * 100.0)
 
-	// Preliminary health without consecutive count to decide whether this probe is RED
-	preHealth, _ := Score(protocolWorking, latencyMs, successRatePct, 0)
-	if preHealth == HealthRed {
+	// Only increment consecutiveFails on an actual protocol failure; a working probe always resets it to 0
+	// (prevents FAIL -> OK -> OK from hitting AutoDisabled while rolling successRate is still climbing past 70%).
+	if !protocolWorking {
 		tr.consecutiveFails++
 	} else {
 		tr.consecutiveFails = 0
@@ -446,13 +478,10 @@ func (o *Orchestrator) RecordQuickResult(qr QuickResult) ProbeResult {
 		o.trackers[qr.LocationID] = tr
 	}
 
-	// If cancelled/unknown, preserve any existing record or store neutral unknown state (never RED fail).
+	// If cancelled/unknown, preserve existing measured result intact (never wipe prior good ping!).
 	if qr.Status == QuickStatusUnknown {
 		if tr.lastResult != nil {
-			cp := cloneProbeResult(*tr.lastResult)
-			cp.QuickStatus = QuickStatusUnknown
-			tr.lastResult = &cp
-			return cloneProbeResult(cp)
+			return cloneProbeResult(*tr.lastResult)
 		}
 		res := ProbeResult{
 			LocationID:      qr.LocationID,
@@ -509,15 +538,40 @@ func (o *Orchestrator) RecordQuickResult(qr QuickResult) ProbeResult {
 	}
 
 	isProtoURLTest := method == LayerProtocol
+	isEndpointOrPolicyErr := !isAlive && IsNonTransportProbeError(qr.ErrorCode)
 	resHealth := Health("")
-	resReason := ""
+	resReason := firstNonEmpty(qr.ErrorCode, "")
 	resAutoDisabled := false
 	resProtoDetail := ""
 	resLocationAlive := isAlive
 	resQuickStatus := qr.Status
+	lastGoodMs := 0
+	var prevRealQuick *ProbeResult
+	if tr.lastQuickResult != nil && !tr.lastQuickResult.AvailabilityOnly &&
+		tr.lastQuickResult.LatencyMs > 0 &&
+		(tr.lastQuickResult.QuickStatus == QuickStatusOK || tr.lastQuickResult.QuickStatus == QuickStatusDegraded || tr.lastQuickResult.ProtocolWorking) {
+		prevRealQuick = tr.lastQuickResult
+	}
+	if tr.lastResult != nil {
+		if tr.lastResult.LastGoodLatencyMs > 0 {
+			lastGoodMs = tr.lastResult.LastGoodLatencyMs
+		} else if tr.lastResult.LatencyMs > 0 && !tr.lastResult.AvailabilityOnly &&
+			(tr.lastResult.QuickStatus == QuickStatusOK || tr.lastResult.QuickStatus == QuickStatusDegraded || tr.lastResult.ProtocolWorking) {
+			lastGoodMs = tr.lastResult.LatencyMs
+		}
+	}
+	if prevRealQuick != nil && prevRealQuick.LatencyMs > 0 && lastGoodMs <= 0 {
+		lastGoodMs = prevRealQuick.LatencyMs
+	}
+	if isAlive && layerLatency > 0 && !qr.AvailabilityOnly && isProtoURLTest {
+		lastGoodMs = layerLatency
+	}
+
 	if isProtoURLTest {
 		if isAlive {
-			tr.consecutiveFails = 0
+			if !qr.FromCache {
+				tr.consecutiveFails = 0
+			}
 			resProtoDetail = methodLabel + " OK"
 			if qr.EndpointLabel != "" {
 				resProtoDetail = fmt.Sprintf("%s (%s) OK", methodLabel, qr.EndpointLabel)
@@ -533,9 +587,19 @@ func (o *Orchestrator) RecordQuickResult(qr QuickResult) ProbeResult {
 				resReason = "high proxy latency"
 			}
 		} else if qr.Status != QuickStatusUnknown {
-			if qr.TCPFallbackOK {
-				// TCP port answered, but actual proxy URLTest failed -> NEVER mark as working/alive!
+			// Cache reads AND endpoint/policy/config errors MUST NEVER increment consecutiveFails or auto-disable working servers!
+			if !qr.FromCache && !isEndpointOrPolicyErr {
 				tr.consecutiveFails++
+			}
+			if isEndpointOrPolicyErr {
+				resLocationAlive = false
+				resQuickStatus = qr.Status
+				resProtoDetail = firstNonEmpty(qr.ErrorCode, "probe endpoint error")
+				resHealth = HealthYellow
+				resReason = firstNonEmpty(qr.ErrorCode, "probe_endpoint_error")
+				resAutoDisabled = false
+			} else if qr.TCPFallbackOK {
+				// TCP port answered, but actual proxy URLTest failed -> NEVER mark as working/alive!
 				resLocationAlive = false
 				resQuickStatus = qr.Status
 				resProtoDetail = "TCP порт открыт, но прокси не ответил (таймаут)"
@@ -546,62 +610,98 @@ func (o *Orchestrator) RecordQuickResult(qr QuickResult) ProbeResult {
 				resReason = firstNonEmpty(qr.ErrorCode, "timeout")
 				resAutoDisabled = false
 			} else {
-				tr.consecutiveFails++
 				resProtoDetail = firstNonEmpty(qr.ErrorCode, "proxy failed")
 				resHealth = HealthRed
 				resReason = firstNonEmpty(qr.ErrorCode, "proxy unreachable")
-				// P2 Fix 8: dead (AutoDisabled) ONLY after 3 consecutive failed runs (each 3s + 2 retries),
-				// and server still stays visible in list!
 				resAutoDisabled = o.settings.AutoDisableDead && tr.consecutiveFails >= 3
 			}
 		}
 	}
 
+	tsUnixMs := qr.TimestampUnixMs
+	if tsUnixMs <= 0 {
+		tsUnixMs = now.UnixMilli()
+	}
+
+	// Availability check preserves previously verified real Quick URLTest latency (and autoswitch health on transient availability timeout)
+	// while storing dedicated AvailabilityStatus / AvailabilityLatencyMs / AvailabilityCheckedAt fields.
+	effectiveLatency := layerLatency
+	availStatus := QuickStatus("")
+	availLatency := 0
+	availCheckedAt := int64(0)
+	if qr.AvailabilityOnly {
+		availStatus = qr.Status
+		availLatency = qr.LatencyMs
+		availCheckedAt = tsUnixMs
+		if prevRealQuick != nil && prevRealQuick.LatencyMs > 0 {
+			if isAlive {
+				// Keep the verified Quick URLTest latency (e.g. 58ms) instead of replacing it with slower Availability RTT (e.g. 420ms)!
+				effectiveLatency = prevRealQuick.LatencyMs
+				if effectiveLatency < 250 {
+					resHealth = HealthGreen
+				}
+			} else if qr.Status == QuickStatusTimeout && !isEndpointOrPolicyErr {
+				// Transient Availability timeout keeps LastGoodLatencyMs and does NOT auto-disable the node.
+				resAutoDisabled = false
+			}
+		}
+	}
+
 	res := ProbeResult{
-		LocationID:       qr.LocationID,
-		Name:             qr.Name,
-		Protocol:         qr.Protocol,
-		Target:           qr.Target,
-		Mode:             ModeQuick,
-		QuickStatus:      resQuickStatus,
-		Layers:           []LayerResult{tcpLayer},
-		LatencyMs:        layerLatency,
-		SubMs:            qr.SubMs && isAlive,
-		JitterMs:         qr.JitterMs,
-		RawProbes:        append([]int(nil), qr.RawProbes...),
-		LatencyLayer:     method,
-		MethodLabel:      methodLabel,
-		EndpointLabel:    qr.EndpointLabel,
-		QuickMode:        qr.QuickMode,
-		AvailabilityOnly: qr.AvailabilityOnly,
-		CloudflareColo:   qr.CloudflareColo,
-		ExitIP:           qr.ExitIP,
-		SpikeDetected:    qr.SpikeDetected,
-		SpikeRechecked:   qr.SpikeRechecked,
-		SpikeRecovered:   qr.SpikeRecovered,
-		SpikePrevMs:      qr.SpikePrevMs,
-		SpikePeakMs:      qr.SpikePeakMs,
-		SpikeDeltaMs:     qr.SpikeDeltaMs,
-		SpikeReason:      qr.SpikeReason,
-		OutboundUsed:     qr.OutboundUsed,
-		TUNActive:        qr.TUNActive,
-		TCPFallbackOK:    qr.TCPFallbackOK,
-		Slow:             qr.Slow || (isAlive && layerLatency >= SlowLatencyThresholdMs),
-		HostKind:         qr.HostKind,
-		Suspicious:       qr.Suspicious,
-		CacheSource:      firstCacheSource(qr.CacheSource, CacheSourceLive),
-		LocationAlive:    resLocationAlive,
-		ProtocolTested:   isProtoURLTest && qr.Status != QuickStatusUnknown,
-		ProtocolWorking:  isProtoURLTest && isAlive,
-		ProtocolDetail:   resProtoDetail,
-		Health:           resHealth,
-		HealthReason:     resReason,
-		ConsecutiveFails: tr.consecutiveFails,
-		AutoDisabled:     resAutoDisabled,
-		FromCache:        qr.FromCache,
-		Timestamp:        now,
-		TimestampUnixMs:  now.UnixMilli(),
-		History:          append([]GraphPoint(nil), tr.graph...),
+		LocationID:            qr.LocationID,
+		Name:                  qr.Name,
+		Protocol:              qr.Protocol,
+		Target:                qr.Target,
+		Mode:                  ModeQuick,
+		QuickStatus:           resQuickStatus,
+		Layers:                []LayerResult{tcpLayer},
+		LatencyMs:             effectiveLatency,
+		ConnectMs:             qr.ConnectMs,
+		HTTPStatus:            qr.HTTPStatus,
+		ConnectionReused:      qr.ConnectionReused,
+		ResponseKind:          qr.ResponseKind,
+		LastGoodLatencyMs:     lastGoodMs,
+		SubMs:                 qr.SubMs && isAlive,
+		JitterMs:              qr.JitterMs,
+		RawProbes:             append([]int(nil), qr.RawProbes...),
+		LatencyLayer:          method,
+		MethodLabel:           methodLabel,
+		EndpointLabel:         qr.EndpointLabel,
+		QuickMode:             qr.QuickMode,
+		AvailabilityOnly:      qr.AvailabilityOnly,
+		AvailabilityStatus:    availStatus,
+		AvailabilityLatencyMs: availLatency,
+		AvailabilityCheckedAt: availCheckedAt,
+		CloudflareColo:        qr.CloudflareColo,
+		ExitIP:                qr.ExitIP,
+		SpikeDetected:         qr.SpikeDetected,
+		SpikeRechecked:        qr.SpikeRechecked,
+		SpikeRecovered:        qr.SpikeRecovered,
+		SpikePrevMs:           qr.SpikePrevMs,
+		SpikePeakMs:           qr.SpikePeakMs,
+		SpikeDeltaMs:          qr.SpikeDeltaMs,
+		SpikeReason:           qr.SpikeReason,
+		OutboundUsed:          qr.OutboundUsed,
+		TUNActive:             qr.TUNActive,
+		OwnVPNActive:          qr.OwnVPNActive,
+		ExternalTUNActive:     qr.ExternalTUNActive,
+		TCPFallbackOK:         qr.TCPFallbackOK,
+		Slow:                  qr.Slow || (isAlive && effectiveLatency >= SlowLatencyThresholdMs),
+		HostKind:              qr.HostKind,
+		Suspicious:            qr.Suspicious,
+		CacheSource:           firstCacheSource(qr.CacheSource, CacheSourceLive),
+		LocationAlive:         resLocationAlive,
+		ProtocolTested:        isProtoURLTest && qr.Status != QuickStatusUnknown,
+		ProtocolWorking:       isProtoURLTest && isAlive,
+		ProtocolDetail:        resProtoDetail,
+		Health:                resHealth,
+		HealthReason:          resReason,
+		ConsecutiveFails:      tr.consecutiveFails,
+		AutoDisabled:          resAutoDisabled,
+		FromCache:             qr.FromCache,
+		Timestamp:             now,
+		TimestampUnixMs:       tsUnixMs,
+		History:               append([]GraphPoint(nil), tr.graph...),
 	}
 
 	// Preserve prior Full probe protocol layers/health ONLY for bare background TCP pings when the user
@@ -634,6 +734,10 @@ func (o *Orchestrator) RecordQuickResult(qr QuickResult) ProbeResult {
 	}
 
 	cp := cloneProbeResult(res)
+	if !qr.AvailabilityOnly && !isEndpointOrPolicyErr {
+		qcp := cloneProbeResult(res)
+		tr.lastQuickResult = &qcp
+	}
 	tr.lastResult = &cp
 	return res
 }
@@ -662,6 +766,19 @@ func (o *Orchestrator) RecordFullLayers(target TargetSpec, layers []LayerResult)
 	if !ok {
 		tr = &locationTracker{}
 		o.trackers[target.LocationID] = tr
+	}
+
+	// Cache hit from FullProber MUST NEVER re-increment consecutiveFails, skew successRatePct, or append duplicate graph points!
+	fromCache := len(layers) > 0 && layers[0].FromCache
+	if fromCache && tr.lastFullResult != nil {
+		if tr.lastResult != nil {
+			out := cloneProbeResult(*tr.lastResult)
+			out.FromCache = true
+			return out
+		}
+		out := cloneProbeResult(*tr.lastFullResult)
+		out.FromCache = true
+		return out
 	}
 
 	var icmpRes, tcpRes, tlsRes, protoRes LayerResult
@@ -714,9 +831,21 @@ func (o *Orchestrator) RecordFullLayers(target TargetSpec, layers []LayerResult)
 		latencyLayer = LayerICMP
 	}
 
-	tr.recentOK = append(tr.recentOK, protocolWorking)
-	if len(tr.recentOK) > rollingWindowSize {
-		tr.recentOK = tr.recentOK[len(tr.recentOK)-rollingWindowSize:]
+	hasWorkingQuick := tr.lastQuickResult != nil &&
+		tr.lastQuickResult.Mode == ModeQuick &&
+		tr.lastQuickResult.ProtocolWorking &&
+		tr.lastQuickResult.LatencyMs > 0
+
+	if !fromCache {
+		tr.recentOK = append(tr.recentOK, protocolWorking || hasWorkingQuick)
+		if len(tr.recentOK) > rollingWindowSize {
+			tr.recentOK = tr.recentOK[len(tr.recentOK)-rollingWindowSize:]
+		}
+		if !protocolWorking && !hasWorkingQuick {
+			tr.consecutiveFails++
+		} else {
+			tr.consecutiveFails = 0
+		}
 	}
 	okCnt := 0
 	for _, b := range tr.recentOK {
@@ -724,65 +853,94 @@ func (o *Orchestrator) RecordFullLayers(target TargetSpec, layers []LayerResult)
 			okCnt++
 		}
 	}
-	successRatePct := round2(float64(okCnt) / float64(len(tr.recentOK)) * 100.0)
-
-	preHealth, _ := Score(protocolWorking, latencyMs, successRatePct, 0)
-	if preHealth == HealthRed {
-		tr.consecutiveFails++
-	} else {
-		tr.consecutiveFails = 0
+	successRatePct := 0.0
+	if len(tr.recentOK) > 0 {
+		successRatePct = round2(float64(okCnt) / float64(len(tr.recentOK)) * 100.0)
 	}
 	health, reason := Score(protocolWorking, latencyMs, successRatePct, tr.consecutiveFails)
 
-	cutoff := now.Add(-graphWindow).UnixMilli()
-	pruned := tr.graph[:0]
-	for _, gp := range tr.graph {
-		if gp.TimestampUnixMs >= cutoff {
-			pruned = append(pruned, gp)
+	if !fromCache {
+		cutoff := now.Add(-graphWindow).UnixMilli()
+		pruned := tr.graph[:0]
+		for _, gp := range tr.graph {
+			if gp.TimestampUnixMs >= cutoff {
+				pruned = append(pruned, gp)
+			}
 		}
+		pruned = append(pruned, GraphPoint{
+			TimestampUnixMs: now.UnixMilli(),
+			LatencyMs:       latencyMs,
+			Layer:           latencyLayer,
+			OK:              protocolWorking,
+		})
+		if len(pruned) > maxGraphPoints {
+			pruned = pruned[len(pruned)-maxGraphPoints:]
+		}
+		tr.graph = pruned
 	}
-	pruned = append(pruned, GraphPoint{
-		TimestampUnixMs: now.UnixMilli(),
-		LatencyMs:       latencyMs,
-		Layer:           latencyLayer,
-		OK:              protocolWorking,
-	})
-	if len(pruned) > maxGraphPoints {
-		pruned = pruned[len(pruned)-maxGraphPoints:]
-	}
-	tr.graph = pruned
 
 	fullMethodLabel := string(latencyLayer)
 	if latencyLayer == LayerProtocol && strings.TrimSpace(protoRes.Detail) != "" {
 		fullMethodLabel = protoRes.Detail
 	}
+	lastGoodMs := 0
+	if tr.lastResult != nil {
+		if tr.lastResult.LastGoodLatencyMs > 0 {
+			lastGoodMs = tr.lastResult.LastGoodLatencyMs
+		} else if tr.lastResult.LatencyMs > 0 && !tr.lastResult.AvailabilityOnly &&
+			(tr.lastResult.QuickStatus == QuickStatusOK || tr.lastResult.QuickStatus == QuickStatusDegraded || tr.lastResult.ProtocolWorking) {
+			lastGoodMs = tr.lastResult.LatencyMs
+		}
+	}
+	if hasWorkingQuick && lastGoodMs <= 0 {
+		lastGoodMs = tr.lastQuickResult.LatencyMs
+	}
 	result := ProbeResult{
-		LocationID:       target.LocationID,
-		Name:             target.Name,
-		Protocol:         target.Protocol,
-		Mode:             ModeFull,
-		QuickStatus:      quickStatusFromAlive(locationAlive),
-		Layers:           mergedLayers,
-		LatencyMs:        latencyMs,
-		LatencyLayer:     latencyLayer,
-		MethodLabel:      fullMethodLabel,
-		HostKind:         ClassifyHost(target.Address),
-		CacheSource:      CacheSourceLive,
-		LocationAlive:    locationAlive,
-		ProtocolWorking:  protocolWorking,
-		ProtocolTested:   hasProto,
-		ProtocolDetail:   firstNonEmpty(protoRes.Detail, protoRes.ErrorMsg),
-		Health:           health,
-		HealthReason:     reason,
-		SuccessRatePct:   successRatePct,
-		ConsecutiveFails: tr.consecutiveFails,
-		AutoDisabled:     cfg.AutoDisableDead && tr.consecutiveFails >= 3,
-		FromCache:        false,
-		Timestamp:        now,
-		TimestampUnixMs:  now.UnixMilli(),
-		History:          append([]GraphPoint(nil), tr.graph...),
+		LocationID:        target.LocationID,
+		Name:              target.Name,
+		Protocol:          target.Protocol,
+		Mode:              ModeFull,
+		QuickStatus:       quickStatusFromAlive(locationAlive),
+		Layers:            mergedLayers,
+		LatencyMs:         latencyMs,
+		LastGoodLatencyMs: lastGoodMs,
+		LatencyLayer:      latencyLayer,
+		MethodLabel:       fullMethodLabel,
+		HostKind:          ClassifyHost(target.Address),
+		CacheSource:       CacheSourceLive,
+		LocationAlive:     locationAlive,
+		ProtocolWorking:   protocolWorking,
+		ProtocolTested:    hasProto,
+		ProtocolDetail:    firstNonEmpty(protoRes.Detail, protoRes.ErrorMsg),
+		Health:            health,
+		HealthReason:      reason,
+		SuccessRatePct:    successRatePct,
+		ConsecutiveFails:  tr.consecutiveFails,
+		AutoDisabled:      cfg.AutoDisableDead && tr.consecutiveFails >= 3,
+		FromCache:         fromCache,
+		Timestamp:         now,
+		TimestampUnixMs:   now.UnixMilli(),
+		History:           append([]GraphPoint(nil), tr.graph...),
 	}
 	tr.lastProbeAt = now
+	fcp := cloneProbeResult(result)
+	tr.lastFullResult = &fcp
+
+	// If the server ALREADY passed a real Quick URLTest through its VPN tunnel, NEVER let a direct-TLS/handshake
+	// Full Probe failure clobber the working Quick latency/health in tr.lastResult (e.g. REALITY/DPI direct-TLS block)!
+	// Attach Full Probe's diagnostic layers, success rate, and 5-min history onto the working Quick result instead.
+	if hasWorkingQuick && !protocolWorking {
+		merged := cloneProbeResult(*tr.lastQuickResult)
+		merged.Layers = mergedLayers
+		merged.History = append([]GraphPoint(nil), tr.graph...)
+		merged.SuccessRatePct = successRatePct
+		merged.FromCache = fromCache
+		merged.Timestamp = now
+		merged.TimestampUnixMs = now.UnixMilli()
+		tr.lastResult = &merged
+		return cloneProbeResult(merged)
+	}
+
 	cp := cloneProbeResult(result)
 	tr.lastResult = &cp
 	return result

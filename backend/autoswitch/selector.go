@@ -188,15 +188,17 @@ func (c *Controller) SwitchCount() int {
 }
 
 // ScoreCandidate computes a deterministic lower-is-better quality score.
-// LTE / mobile-quota / whitelist-only locations ALWAYS return math.MaxFloat64 so auto-mode
-// NEVER spends paid/limited LTE quota unless the user explicitly selects an LTE node manually.
+// LTE / mobile-quota / whitelist-only locations and explicitly failed nodes (LatencyMs < 0)
+// ALWAYS return math.MaxFloat64 so auto-mode NEVER picks dead nodes or spends paid LTE quota.
 func ScoreCandidate(cand Candidate, networkType string) float64 {
-	if cand.AutoDisabled || cand.Health == probe.HealthRed || cand.IsLTE || IsLTELocationName(cand.Name) {
+	if cand.AutoDisabled || cand.Health == probe.HealthRed || cand.LatencyMs < 0 || cand.IsLTE || IsLTELocationName(cand.Name) {
 		return math.MaxFloat64
 	}
 	lat := float64(cand.LatencyMs)
-	if lat <= 0 {
-		lat = 250.0
+	untested := lat == 0
+	if untested {
+		// Untested nodes are ranked strictly below verified working nodes (even 400-800ms working nodes!)
+		lat = 2500.0
 	}
 	jit := float64(cand.JitterMs)
 	if jit < 0 {
@@ -204,7 +206,11 @@ func ScoreCandidate(cand Candidate, networkType string) float64 {
 	}
 	sr := cand.SuccessRatePct
 	if sr <= 0 {
-		sr = 90.0
+		if untested {
+			sr = 50.0
+		} else {
+			return math.MaxFloat64
+		}
 	}
 	score := lat + jit*2.0 + (100.0-sr)*4.0
 	if cand.Health == probe.HealthYellow {
@@ -230,12 +236,27 @@ func ScoreCandidate(cand Candidate, networkType string) float64 {
 }
 
 // SelectBest picks the healthiest, fastest server from candidates (excluding optional excludeID).
+// When excludeID is present in candidates with a non-empty SubID, strictly restricts selection to the same SubID.
 func (c *Controller) SelectBest(candidates []Candidate, excludeID, networkType string) (Candidate, bool) {
+	requiredSubID := ""
+	hasRequiredSub := false
+	if excludeID != "" {
+		for _, cand := range candidates {
+			if cand.ID == excludeID && cand.SubID != "" {
+				requiredSubID = cand.SubID
+				hasRequiredSub = true
+				break
+			}
+		}
+	}
 	bestScore := math.MaxFloat64
 	var best Candidate
 	found := false
 	for _, cand := range candidates {
 		if cand.ID == "" || cand.ID == excludeID {
+			continue
+		}
+		if hasRequiredSub && cand.SubID != requiredSubID {
 			continue
 		}
 		s := ScoreCandidate(cand, networkType)
@@ -260,10 +281,6 @@ func (c *Controller) EvaluateDegradation(currentID string, currentHealth probe.H
 	if c.cfg.SwitchMode == ModeOff {
 		return Decision{Reason: "switch_mode_off"}
 	}
-	// If user manually pinned a server and did not enable auto-switch, do not switch.
-	if c.manualSelected && (c.cfg.SwitchMode != ModeSwitch && c.cfg.SwitchMode != ModeSwitchPush) {
-		return Decision{Reason: "manual_override"}
-	}
 
 	now := c.nowFn()
 	since, exists := c.degradedAt[currentID]
@@ -281,6 +298,20 @@ func (c *Controller) EvaluateDegradation(currentID string, currentHealth probe.H
 	}
 
 	delete(c.degradedAt, currentID)
+	// Protect explicit user manual selection from silent auto-switching; still notify in push/switch_push modes!
+	if c.manualSelected {
+		if c.cfg.SwitchMode == ModePush || c.cfg.SwitchMode == ModeSwitchPush {
+			return Decision{
+				ShouldSwitch: false,
+				ShouldNotify: true,
+				TargetID:     best.ID,
+				TargetName:   best.Name,
+				Reason:       "manual_override_notify",
+				Message:      fmt.Sprintf("Сервер замедлился, рекомендуем переключиться на %s", best.Name),
+			}
+		}
+		return Decision{Reason: "manual_override"}
+	}
 	switch c.cfg.SwitchMode {
 	case ModePush:
 		return Decision{

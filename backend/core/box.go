@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter/certificate"
@@ -108,16 +110,19 @@ type RuntimeConfig struct {
 	SplitProcs           []string                       `json:"splitProcs"`
 	PacketTuning         *packet.TuningConfig           `json:"packetTuning,omitempty"`
 	XrayBypassHost       string                         `json:"xrayBypassHost,omitempty"`
-	XrayBypassHosts      []string                       `json:"xrayBypassHosts,omitempty"`
-	XrayBinaryPath       string                         `json:"xrayBinaryPath,omitempty"`
-	ChainEntryOutbound   map[string]any                 `json:"chainEntryOutbound,omitempty"`
-	SRSCacheDir          string                         `json:"srsCacheDir,omitempty"`
+	XrayBypassHosts        []string                       `json:"xrayBypassHosts,omitempty"`
+	XrayBinaryPath         string                         `json:"xrayBinaryPath,omitempty"`
+	ChainEntryOutbound     map[string]any                 `json:"chainEntryOutbound,omitempty"`
+	ChainEntryPacketTuning *packet.TuningConfig           `json:"chainEntryPacketTuning,omitempty"`
+	SRSCacheDir            string                         `json:"srsCacheDir,omitempty"`
 	ServiceToggles       *routing.ServiceRoutingToggles `json:"serviceToggles,omitempty"`
 	CustomRuleSets       []routing.CustomRuleSet        `json:"customRuleSets,omitempty"`
 	ActiveRoutingProfile routing.ProfileID              `json:"activeRoutingProfile,omitempty"`
 	BlockWebRTCSTUN      bool                           `json:"blockWebRtcStun,omitempty"`
 	BlockIPv6            bool                           `json:"blockIpv6,omitempty"`
 	AllowLAN             bool                           `json:"allowLan,omitempty"`
+	HideServerIP         bool                           `json:"hideServerIp,omitempty"`
+	PreviewOnly          bool                           `json:"previewOnly,omitempty"`
 }
 
 // BuildSingBoxJSON builds a validated sing-box 1.14 configuration JSON from a Profile and RuntimeConfig.
@@ -189,7 +194,15 @@ func BuildSingBoxJSON(cfg RuntimeConfig) ([]byte, error) {
 
 	// Multi-Hop / Proxy Chain: emit optional entry hop ("hop-entry") and route proxy outbound via detour.
 	if cfg.ChainEntryOutbound != nil {
+		if obType, _ := proxyOb["type"].(string); strings.EqualFold(obType, "valtis-aegis") {
+			return nil, fmt.Errorf("Multi-Hop detour is not supported directly on native valtis-aegis outbound; use compat VLESS/Vision/AnyTLS exit")
+		}
 		entryOb := cloneMap(cfg.ChainEntryOutbound)
+		if cfg.ChainEntryPacketTuning != nil {
+			entryOb = cfg.ChainEntryPacketTuning.ApplyToOutbound(entryOb)
+		} else if cfg.PacketTuning != nil {
+			entryOb = cfg.PacketTuning.ApplyToOutbound(entryOb)
+		}
 		entryOb["tag"] = "hop-entry"
 		delete(entryOb, "detour")
 		proxyOb["detour"] = "hop-entry"
@@ -225,12 +238,36 @@ func BuildSingBoxJSON(cfg RuntimeConfig) ([]byte, error) {
 
 	// Export rules via Smart Routing Engine when present (offline-expanded geosite/geoip),
 	// otherwise fall back to RuleSet.ExportSingBoxRules.
+	splitProcRules := func(procs []string, outbound string) []map[string]any {
+		var paths, names []string
+		for _, p := range procs {
+			p = strings.TrimSpace(p)
+			if p == "" {
+				continue
+			}
+			if strings.ContainsAny(p, `/\`) {
+				paths = append(paths, p)
+			} else {
+				names = append(names, p)
+			}
+		}
+		var out []map[string]any
+		if len(paths) > 0 {
+			out = append(out, map[string]any{"process_path": paths, "outbound": outbound})
+		}
+		if len(names) > 0 {
+			out = append(out, map[string]any{"process_name": names, "outbound": outbound})
+		}
+		return out
+	}
+
 	var cleanRules []map[string]any
+	var splitBypassRules []map[string]any
 	finalOb := "proxy"
 	if cfg.RoutingEngine != nil {
 		cleanRules, finalOb = cfg.RoutingEngine.ExportSingBoxRules("proxy")
-		if cfg.SplitMode == "on" && len(cfg.SplitProcs) > 0 {
-			// Mode "on": ONLY listed processes route through proxy, everything else direct.
+		if cfg.SplitMode == "on" {
+			// Mode "on": ONLY listed processes route through proxy, everything else direct (even if list is empty!).
 			// H1 fix: VALTIS's own autopilot wave probe requests MUST still exit via "proxy" so they never escape to ISP!
 			procRules := []map[string]any{
 				{"action": "sniff"},
@@ -241,19 +278,15 @@ func BuildSingBoxJSON(cfg RuntimeConfig) ([]byte, error) {
 					"domain":       []string{"speed.cloudflare.com", "cp.cloudflare.com", "www.gstatic.com"},
 					"outbound":     "proxy",
 				},
-				{"process_name": cfg.SplitProcs, "outbound": "proxy"},
+			}
+			if len(cfg.SplitProcs) > 0 {
+				procRules = append(procRules, splitProcRules(cfg.SplitProcs, "proxy")...)
 			}
 			cleanRules = procRules
 			finalOb = "direct"
 		} else if (cfg.SplitMode == "bypass" || cfg.SplitMode == "") && len(cfg.SplitProcs) > 0 {
-			for _, proc := range cfg.SplitProcs {
-				if proc != "" {
-					cleanRules = append(cleanRules, map[string]any{
-						"process_name": []string{proc},
-						"outbound":     "direct",
-					})
-				}
-			}
+			// Split Tunneling bypass rules MUST sit BEFORE SRS/geosite rules so bypassed apps (e.g. Telegram/Discord) actually go direct!
+			splitBypassRules = splitProcRules(cfg.SplitProcs, "direct")
 		}
 	} else {
 		rawRules := rs.ExportSingBoxRules("proxy")
@@ -264,24 +297,40 @@ func BuildSingBoxJSON(cfg RuntimeConfig) ([]byte, error) {
 			}
 			cleanRules = append(cleanRules, r)
 		}
-		if rs.Default == routing.ActionDirect {
+		if cfg.SplitMode == "on" {
+			cleanRules = append([]map[string]any{
+				{"action": "sniff"},
+				{"protocol": "dns", "action": "hijack-dns"},
+				{"ip_is_private": true, "outbound": "direct"},
+			}, splitProcRules(cfg.SplitProcs, "proxy")...)
 			finalOb = "direct"
+		} else {
+			if cfg.SplitMode == "bypass" && len(cfg.SplitProcs) > 0 {
+				splitBypassRules = splitProcRules(cfg.SplitProcs, "direct")
+			}
+			if rs.Default == routing.ActionDirect {
+				finalOb = "direct"
+			}
 		}
 	}
 
 	// Apply real sing-box binary .srs Rule-Sets (or curated domain fallback) for 1-click Service Toggles
-	// Skip SRS rules in SplitMode "on" (whitelist-only apps) or ProfileGlobal (100% VPN tunnel).
+	// Skip SRS rules in SplitMode "on", ProfileGlobal, or ProfileCustom (user rules win).
 	var srsRuleSets []map[string]any
 	actProf := cfg.ActiveRoutingProfile
 	if actProf == "" && cfg.RoutingEngine != nil {
 		actProf = cfg.RoutingEngine.ActiveProfileID()
 	}
-	if cfg.ServiceToggles != nil && cfg.SplitMode != "on" && actProf != routing.ProfileGlobal {
+	if cfg.ServiceToggles != nil && cfg.SplitMode != "on" && actProf != routing.ProfileGlobal && actProf != routing.ProfileCustom {
 		var srsRules []map[string]any
 		srsRuleSets, srsRules = routing.BuildSingBoxSRSSection(cfg.SRSCacheDir, *cfg.ServiceToggles, actProf)
 		if len(srsRules) > 0 {
 			cleanRules = append(srsRules, cleanRules...)
 		}
+	}
+	// Prepend Split Tunneling bypass rules ahead of SRS/geosite/routing rules so bypassed processes ALWAYS go direct.
+	if len(splitBypassRules) > 0 {
+		cleanRules = append(splitBypassRules, cleanRules...)
 	}
 	// Apply user- or provider-imported Custom Routing Rule-Sets (GitHub .srs / sing-box JSON / Happ routing / domain lists)
 	// Excluded in ProfileGlobal (preserves 100% full-tunnel guarantee) and ProfileDirect / SplitMode "on".
@@ -313,8 +362,8 @@ func BuildSingBoxJSON(cfg RuntimeConfig) ([]byte, error) {
 	})
 	if cfg.AllowLAN {
 		guardRules = append(guardRules, map[string]any{
-			"source_ip_cidr": []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"},
-			"ip_cidr":        []string{"127.0.0.0/8", "::1/128", "169.254.0.0/16"},
+			"source_ip_cidr": []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7", "fe80::/10"},
+			"ip_cidr":        []string{"0.0.0.0/8", "127.0.0.0/8", "::1/128", "169.254.0.0/16", "fe80::/10", "fc00::/7"},
 			"action":         "reject",
 		})
 	}
@@ -381,6 +430,7 @@ func BuildSingBoxJSON(cfg RuntimeConfig) ([]byte, error) {
 				excludeCIDRs = append(excludeCIDRs, c)
 			}
 		}
+		var pendingDomains []string
 		for _, bypassHost := range allXrayBypassHosts {
 			if ip := net.ParseIP(bypassHost); ip != nil {
 				if ip4 := ip.To4(); ip4 != nil {
@@ -390,16 +440,41 @@ func BuildSingBoxJSON(cfg RuntimeConfig) ([]byte, error) {
 				}
 			} else {
 				xrayBypassDomains = append(xrayBypassDomains, bypassHost)
-				if ips, err := net.LookupIP(bypassHost); err == nil {
-					for _, ip := range ips {
-						if ip4 := ip.To4(); ip4 != nil {
-							addCIDR(ip4.String() + "/32")
-						} else if len(ip) == net.IPv6len {
-							addCIDR(ip.String() + "/128")
-						}
-					}
-				}
+				pendingDomains = append(pendingDomains, bypassHost)
 			}
+		}
+		if !cfg.PreviewOnly && len(pendingDomains) > 0 {
+			// Bounded parallel DNS lookup with a single 3s total deadline (prevents 60s stall on 40 unreachable domains!)
+			dnsCtx, dnsCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			var dnsMu sync.Mutex
+			var dnsWG sync.WaitGroup
+			sem := make(chan struct{}, 8)
+			for _, dom := range pendingDomains {
+				dnsWG.Add(1)
+				go func(host string) {
+					defer dnsWG.Done()
+					select {
+					case sem <- struct{}{}:
+						defer func() { <-sem }()
+					case <-dnsCtx.Done():
+						return
+					}
+					ips, err := net.DefaultResolver.LookupIPAddr(dnsCtx, host)
+					if err == nil {
+						dnsMu.Lock()
+						for _, ipAddr := range ips {
+							if ip4 := ipAddr.IP.To4(); ip4 != nil {
+								addCIDR(ip4.String() + "/32")
+							} else if len(ipAddr.IP) == net.IPv6len {
+								addCIDR(ipAddr.IP.String() + "/128")
+							}
+						}
+						dnsMu.Unlock()
+					}
+				}(dom)
+			}
+			dnsWG.Wait()
+			dnsCancel()
 		}
 		if len(xrayBypassDomains) > 0 {
 			rule := map[string]any{"domain": xrayBypassDomains, "outbound": "direct"}
@@ -475,6 +550,17 @@ func BuildSingBoxJSON(cfg RuntimeConfig) ([]byte, error) {
 		effDNSCfg.RUDirectDNS = false
 	}
 	dnsBlock := dnsconfig.BuildSingBoxDNSWithMode(effDNSCfg, effSplitMode, cfg.SplitProcs, xrayDNSProcs)
+	// sing-box v1.12+ rejects DNS servers with detour pointing to an empty "direct" outbound.
+	// Only strip detour="proxy" when the primary outbound is literally a plain direct outbound.
+	if obType, _ := proxyOb["type"].(string); strings.EqualFold(obType, "direct") {
+		if servers, ok := dnsBlock["servers"].([]map[string]any); ok {
+			for _, srv := range servers {
+				if d, _ := srv["detour"].(string); d == "proxy" {
+					delete(srv, "detour")
+				}
+			}
+		}
+	}
 	// If Xray sidecar connects to any domain-based server(s), resolve ALL of them via dns-direct
 	// to prevent DNS bootstrap deadlock when TUN intercepts system DNS queries.
 	if len(xrayBypassDomains) > 0 {
@@ -694,9 +780,63 @@ func NewSingBoxInstanceWithLogger(ctx context.Context, cfg RuntimeConfig, logWri
 }
 
 func cloneMap(in map[string]any) map[string]any {
+	if in == nil {
+		return nil
+	}
 	out := make(map[string]any, len(in))
 	for k, v := range in {
-		out[k] = v
+		out[k] = cloneValue(v)
 	}
 	return out
+}
+
+func cloneValue(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		return cloneMap(x)
+	case []string:
+		return append([]string(nil), x...)
+	case []any:
+		cp := make([]any, len(x))
+		for i := range x {
+			cp[i] = cloneValue(x[i])
+		}
+		return cp
+	default:
+		return v
+	}
+}
+
+// sanitizeSingBoxOutboundMap strips dangerous untrusted fields (tls.insecure, file path reads, direct detour)
+// from user-edited or subscription-imported sing-box outbound JSON objects.
+func sanitizeSingBoxOutboundMap(ob map[string]any) {
+	if ob == nil {
+		return
+	}
+	if det, ok := ob["detour"].(string); ok && strings.EqualFold(strings.TrimSpace(det), "direct") {
+		delete(ob, "detour")
+	}
+	var scrub func(node any)
+	scrub = func(node any) {
+		switch m := node.(type) {
+		case map[string]any:
+			for k, v := range m {
+				kl := strings.ToLower(strings.TrimSpace(k))
+				if kl == "insecure" {
+					m[k] = false
+					continue
+				}
+				if kl == "certificate_path" || kl == "key_path" || kl == "config_path" || kl == "private_key_path" || kl == "password_path" {
+					delete(m, k)
+					continue
+				}
+				scrub(v)
+			}
+		case []any:
+			for _, elem := range m {
+				scrub(elem)
+			}
+		}
+	}
+	scrub(ob)
 }

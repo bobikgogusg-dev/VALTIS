@@ -5,6 +5,7 @@ package core
 import (
 	"fmt"
 	"image"
+	"runtime"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -51,10 +52,13 @@ func captureDesktopScreen() (image.Image, error) {
 		dibRGBColors      = 0
 	)
 
-	vx, _, _ := procGetSystemMetrics.Call(smXVirtualScreen)
-	vy, _, _ := procGetSystemMetrics.Call(smYVirtualScreen)
+	vxRaw, _, _ := procGetSystemMetrics.Call(smXVirtualScreen)
+	vyRaw, _, _ := procGetSystemMetrics.Call(smYVirtualScreen)
 	vw, _, _ := procGetSystemMetrics.Call(smCXVirtualScreen)
 	vh, _, _ := procGetSystemMetrics.Call(smCYVirtualScreen)
+	// Sign-extend int32 virtual screen origin so monitors placed left/above primary (negative coords) capture accurately (12m7).
+	vx := uintptr(int(int32(vxRaw)))
+	vy := uintptr(int(int32(vyRaw)))
 	w, h := int(int32(vw)), int(int32(vh))
 	if w <= 0 || h <= 0 {
 		return nil, fmt.Errorf("invalid virtual screen dimensions %dx%d", w, h)
@@ -104,6 +108,8 @@ func captureDesktopScreen() (image.Image, error) {
 		uintptr(unsafe.Pointer(&bih)),
 		dibRGBColors,
 	)
+	runtime.KeepAlive(buf)
+	runtime.KeepAlive(&bih)
 	if lines == 0 {
 		return nil, fmt.Errorf("GetDIBits failed: %v", gerr)
 	}

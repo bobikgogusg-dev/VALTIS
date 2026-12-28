@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -74,9 +76,12 @@ func checkWintunDLLPresent() error {
 	if st, serr := os.Stat(bundled); serr == nil && !st.IsDir() && st.Size() > 0 {
 		return core.VerifyPEArchMatch(bundled)
 	}
-	sysPath := filepath.Join(os.Getenv("SystemRoot"), "System32", "wintun.dll")
-	if st, serr := os.Stat(sysPath); serr == nil && !st.IsDir() && st.Size() > 0 {
-		return core.VerifyPEArchMatch(sysPath)
+	sysRoot := strings.TrimSpace(os.Getenv("SystemRoot"))
+	if sysRoot != "" {
+		sysPath := filepath.Join(sysRoot, "System32", "wintun.dll")
+		if st, serr := os.Stat(sysPath); serr == nil && !st.IsDir() && st.Size() > 0 {
+			return core.VerifyPEArchMatch(sysPath)
+		}
 	}
 	return fmt.Errorf("wintun.dll не найден рядом с %s (переустановите VALTIS через MSI-установщик)", exe)
 }
@@ -103,24 +108,17 @@ func (h *SingBoxTUNHost) StartTUN(rawJSON []byte) (string, error) {
 	// Hardened LocalSystem sandbox:
 	// 1. Disable Experimental (no bbolt cache.db or Clash API)
 	// 2. Disable file logging (prevents arbitrary file write as NT AUTHORITY\SYSTEM via log.output!)
-	// 3. Reject unauthenticated 0.0.0.0 listeners injected over IPC
+	// 3. Reject any unauthenticated non-loopback listener AND any arbitrary LocalSystem file-path reads!
 	opts.Experimental = nil
 	opts.Log = &option.LogOptions{Disabled: true}
 	var rawDoc map[string]any
-	if json.Unmarshal(rawJSON, &rawDoc) == nil {
-		if inbs, ok := rawDoc["inbounds"].([]any); ok {
-			for _, item := range inbs {
-				m, _ := item.(map[string]any)
-				listen, _ := m["listen"].(string)
-				if listen == "0.0.0.0" || listen == "::" {
-					users, _ := m["users"].([]any)
-					if len(users) == 0 {
-						cancel()
-						return "", errors.New("tun-host security: rejected unauthenticated 0.0.0.0 inbound")
-					}
-				}
-			}
-		}
+	if err := json.Unmarshal(rawJSON, &rawDoc); err != nil {
+		cancel()
+		return "", fmt.Errorf("tun-host security: invalid json structure: %w", err)
+	}
+	if err := validateTUNHostSandbox(rawDoc); err != nil {
+		cancel()
+		return "", err
 	}
 
 	inst, err := box.New(box.Options{
@@ -241,3 +239,114 @@ func (h *SingBoxTUNHost) CloseTUNConnection(id string) bool {
 	}
 	return tm.CloseConnection(id)
 }
+
+func validateTUNHostSandbox(doc map[string]any) error {
+	// 1. Reject unauthenticated non-loopback (or unspecified empty) listeners on any non-TUN inbound.
+	if inbs, ok := doc["inbounds"].([]any); ok {
+		for _, item := range inbs {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			typ, _ := m["type"].(string)
+			if strings.EqualFold(typ, "tun") {
+				continue
+			}
+			listen := strings.TrimSpace(asMapStr(m["listen"]))
+			isLoop := listen == "127.0.0.1" || listen == "::1"
+			if !isLoop {
+				users, _ := m["users"].([]any)
+				if len(users) == 0 {
+					return fmt.Errorf("tun-host security: rejected unauthenticated non-loopback inbound listen=%q", listen)
+				}
+			}
+			if err := rejectSensitiveFileKeys(m, "inbound"); err != nil {
+				return err
+			}
+		}
+	}
+	// 2. Reject arbitrary LocalSystem file path reads in outbounds/endpoints (certificate_path, key_path, ech.config_path).
+	for _, section := range []string{"outbounds", "endpoints"} {
+		if arr, ok := doc[section].([]any); ok {
+			for _, item := range arr {
+				if m, ok := item.(map[string]any); ok {
+					if err := rejectSensitiveFileKeys(m, section); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+	// 3. Restrict route.rule_set[].path strictly to .srs/.json files inside VALTIS_NEXT rulesets dir (or TempDir in tests).
+	if rt, ok := doc["route"].(map[string]any); ok {
+		if sets, ok := rt["rule_set"].([]any); ok {
+			for _, item := range sets {
+				m, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				p := strings.TrimSpace(asMapStr(m["path"]))
+				if p == "" {
+					continue
+				}
+				if err := validateRuleSetSandboxPath(p); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func asMapStr(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
+func rejectSensitiveFileKeys(node any, scope string) error {
+	switch x := node.(type) {
+	case map[string]any:
+		for k, v := range x {
+			kl := strings.ToLower(strings.TrimSpace(k))
+			if kl == "certificate_path" || kl == "key_path" || kl == "config_path" || kl == "private_key_path" || kl == "password_path" {
+				if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+					return fmt.Errorf("tun-host security: forbidden file path field %q in %s", k, scope)
+				}
+			}
+			if err := rejectSensitiveFileKeys(v, scope); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for _, elem := range x {
+			if err := rejectSensitiveFileKeys(elem, scope); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func validateRuleSetSandboxPath(raw string) error {
+	clean := filepath.Clean(raw)
+	if !filepath.IsAbs(clean) || strings.Contains(raw, "..") {
+		return fmt.Errorf("tun-host security: rejected relative/traversal rule_set path %q", raw)
+	}
+	ext := strings.ToLower(filepath.Ext(clean))
+	if ext != ".srs" && ext != ".json" {
+		return fmt.Errorf("tun-host security: rejected non-ruleset file extension %q", ext)
+	}
+	// Allow only VALTIS_NEXT/rulesets directories (under any user AppData/config or TempDir in tests).
+	norm := strings.ToLower(filepath.ToSlash(clean))
+	if strings.Contains(norm, "/valtis_next/rulesets/") || strings.Contains(norm, "/valtis_rulesets/") {
+		return nil
+	}
+	// Also permit Go test temporary directories.
+	tmpNorm := strings.ToLower(filepath.ToSlash(filepath.Clean(os.TempDir())))
+	if tmpNorm != "" && strings.HasPrefix(norm, tmpNorm+"/") && strings.Contains(norm, "ruleset") {
+		return nil
+	}
+	return fmt.Errorf("tun-host security: rule_set path %q outside trusted rulesets directory", raw)
+}
+
+var _ = net.ParseIP

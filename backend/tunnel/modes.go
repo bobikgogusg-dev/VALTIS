@@ -3,6 +3,8 @@ package tunnel
 import (
 	"errors"
 	"fmt"
+	"net"
+	"runtime"
 	"strings"
 )
 
@@ -202,12 +204,20 @@ func (c *TunnelConfig) NormalizeAndValidate() error {
 	}
 	if c.AllowLAN {
 		c.BindAddr = "0.0.0.0"
-	} else if strings.TrimSpace(c.BindAddr) == "" || c.BindAddr == "0.0.0.0" {
-		c.BindAddr = "127.0.0.1"
+	} else {
+		bindTrim := strings.TrimSpace(c.BindAddr)
+		if bindTrim == "" || bindTrim == "0.0.0.0" || bindTrim == "::" {
+			c.BindAddr = "127.0.0.1"
+		} else {
+			c.BindAddr = bindTrim
+		}
 	}
-	// Security: require explicit authentication credentials whenever binding a non-loopback LAN listener.
+	// Validate BindAddr is a strict IP literal (sing-box rejects hostnames like "localhost" in listen)
 	bind := strings.TrimSpace(c.BindAddr)
-	isLoopback := bind == "127.0.0.1" || bind == "::1" || strings.EqualFold(bind, "localhost")
+	if ip := net.ParseIP(bind); ip == nil {
+		return fmt.Errorf("tunnel: invalid bindAddr %q (must be a valid IPv4 or IPv6 address)", bind)
+	}
+	isLoopback := bind == "127.0.0.1" || bind == "::1"
 	if (c.AllowLAN || !isLoopback) && (strings.TrimSpace(c.Username) == "" || strings.TrimSpace(c.Password) == "") {
 		return errors.New("tunnel: LAN / non-loopback proxy listener requires both username and password")
 	}
@@ -252,13 +262,36 @@ func (c TunnelConfig) UsesSystemProxy() bool {
 	return c.Mode == ModeSystemProxy || (c.Mode == ModeMixed && c.Mixed.EnableSystemProxy)
 }
 
+// SysProxyPort returns the loopback HTTP port pointed to by OS System Proxy.
+// When LAN sharing is enabled (0.0.0.0 with mandatory auth), allocates a dedicated unauthenticated
+// loopback-only port so local browsers/OS apps never receive HTTP 407 Proxy Authentication Required.
+func (c TunnelConfig) SysProxyPort() int {
+	if c.UsesSystemProxy() && c.AllowLAN && strings.TrimSpace(c.Username) != "" {
+		cand := c.HTTPPort + 10
+		if cand > 49150 {
+			cand = c.HTTPPort - 10
+		}
+		if cand == c.SOCKS5Port || cand == c.HTTPPort || cand < 1024 {
+			cand = 20819
+		}
+		if cand == c.SOCKS5Port || cand == c.HTTPPort {
+			cand = 20829
+		}
+		return cand
+	}
+	return c.HTTPPort
+}
+
 // KillSwitchSupport computes the honest kill-switch protection level of this config.
 func (c TunnelConfig) KillSwitchSupport() KillSwitchSupportLevel {
 	switch c.Mode {
 	case ModeTUN:
 		return KillSwitchFull
 	case ModeTProxy:
-		return KillSwitchPartial
+		if runtime.GOOS == "linux" {
+			return KillSwitchPartial
+		}
+		return KillSwitchNone
 	case ModeMixed:
 		if c.Mixed.EnableTUN {
 			return KillSwitchFull

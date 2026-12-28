@@ -3,6 +3,7 @@ package ping
 import (
 	"errors"
 	"fmt"
+	"math"
 	"math/rand"
 	"slices"
 	"strings"
@@ -75,7 +76,7 @@ func (c *Config) Normalize() {
 	if c.IntervalSec > MaxIntervalSec {
 		c.IntervalSec = MaxIntervalSec
 	}
-	if c.JitterFraction < MinJitterFraction {
+	if math.IsNaN(c.JitterFraction) || math.IsInf(c.JitterFraction, 0) || c.JitterFraction < MinJitterFraction {
 		c.JitterFraction = MinJitterFraction
 	}
 	if c.JitterFraction > 0.50 {
@@ -120,12 +121,20 @@ func (c Config) IsTypeAllowed(probeType string) bool {
 	if len(c.AllowedTypes) == 0 {
 		return true
 	}
-	return slices.Contains(c.AllowedTypes, strings.ToLower(strings.TrimSpace(probeType)))
+	want := strings.ToLower(strings.TrimSpace(probeType))
+	for _, a := range c.AllowedTypes {
+		if strings.ToLower(strings.TrimSpace(a)) == want {
+			return true
+		}
+	}
+	return false
 }
 
 // ApplyProviderPolicy merges provider constraints onto a base or user Config per Invariant #11.
 func (c Config) ApplyProviderPolicy(allowedTypes []string, providerEndpoint string, locked map[string]bool) Config {
 	out := c
+	out.AllowedTypes = append([]string(nil), c.AllowedTypes...)
+	out.LockedFields = nil
 	out.Normalize()
 	if len(allowedTypes) > 0 {
 		clean := make([]string, 0, len(allowedTypes))
@@ -137,19 +146,27 @@ func (c Config) ApplyProviderPolicy(allowedTypes []string, providerEndpoint stri
 		}
 		if len(clean) > 0 {
 			out.AllowedTypes = clean
-			if !slices.Contains(out.AllowedTypes, out.Type) {
-				out.Type = out.AllowedTypes[0]
-			}
+		} else {
+			// Fail-closed: non-empty unrecognized allowlist must not silently re-open all types (03m19)
+			out.AllowedTypes = []string{TypeTCP}
 		}
+		if !out.IsTypeAllowed(out.Type) {
+			out.Type = out.AllowedTypes[0]
+		}
+	} else {
+		// Provider cleared restrictions: restore full default list
+		out.AllowedTypes = append([]string(nil), AllPingTypes...)
 	}
 	if providerEndpoint != "" && (out.Endpoint == "" || (locked != nil && locked["ping_endpoint"])) {
 		out.Endpoint = providerEndpoint
 	}
-	if locked != nil {
+	if len(locked) > 0 {
 		out.LockedFields = make(map[string]bool, len(locked))
 		for k, v := range locked {
 			out.LockedFields[k] = v
 		}
+	} else {
+		out.LockedFields = map[string]bool{}
 	}
 	return out
 }
@@ -160,8 +177,8 @@ func (c Config) NextInterval(rng *rand.Rand) time.Duration {
 	cp := c
 	cp.Normalize()
 	if rng == nil {
-		// Seed derived strictly from Config.Seed (never time.Now)
-		rng = rand.New(rand.NewSource(cp.Seed))
+		// Non-fixed fallback seed when caller omits stateful rng (never a constant heartbeat!)
+		rng = rand.New(rand.NewSource(cp.Seed ^ time.Now().UnixNano()))
 	}
 	base := float64(cp.IntervalSec) * float64(time.Second)
 	span := base * cp.JitterFraction

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"valtis-next/backend/diagnostics"
 	"valtis-next/backend/probe"
@@ -50,7 +51,8 @@ func (s *CoreService) RunConnectionDiagnostics() diagnostics.DiagReport {
 	s.ensureProbeEngine()
 	s.ensureDNSManager()
 
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
 	dnsCfg := s.GetDNSConfig()
 	activeID := s.GetActiveProfileID()
 	var activeProf *Profile
@@ -111,7 +113,7 @@ func (s *CoreService) RunConnectionDiagnostics() diagnostics.DiagReport {
 			return cachedProbe.ProtocolWorking, strings.ToUpper(strings.TrimPrefix(cachedProbe.Protocol, "valtis-")), cachedProbe.ProtocolDetail
 		},
 		CheckSpeed: func(c context.Context) (bool, float64, string) {
-			sp := probe.RunSpeedTest(c, 100, s.probeOrch.Settings().ProviderEndpoint, probe.DefaultSpeedTestTimeout, nil)
+			sp := probe.RunSpeedTest(c, 100, s.probeOrch.Settings().ProviderEndpoint, probe.DefaultSpeedTestTimeout, s.vpnAwareDataGetFunc())
 			if sp.Success {
 				s.diagStats.RecordSpeed(sp.ThroughputMbps)
 			}

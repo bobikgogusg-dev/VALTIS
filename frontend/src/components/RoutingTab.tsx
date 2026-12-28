@@ -39,6 +39,8 @@ export const RoutingTab: React.FC = () => {
   const [subs, setSubs] = useState<Subscription[]>([])
   const [defaultChainId, setDefaultChainId] = useState('')
   const [msg, setMsg] = useState('')
+  const [msgErr, setMsgErr] = useState(false)
+  const [loadErr, setLoadErr] = useState('')
   const [busy, setBusy] = useState(false)
   const [busySrs, setBusySrs] = useState(false)
 
@@ -63,6 +65,7 @@ export const RoutingTab: React.FC = () => {
   const [testResult, setTestResult] = useState<Decision | null>(null)
 
   const load = useCallback(async () => {
+    setLoadErr('')
     try {
       const [rt, srs, profs, subList, cfg, cSets, cPresets] = await Promise.all([
         GetRoutingState(),
@@ -80,7 +83,9 @@ export const RoutingTab: React.FC = () => {
       setDefaultChainId(cfg?.defaultChainEntryId || '')
       setCustomSets(cSets || [])
       setCustomPresets(cPresets || [])
-    } catch {}
+    } catch (e: unknown) {
+      setLoadErr(e instanceof Error ? e.message : String(e))
+    }
   }, [])
 
   useEffect(() => {
@@ -89,18 +94,22 @@ export const RoutingTab: React.FC = () => {
 
   const handleSelectProfile = async (id: string) => {
     setMsg('')
+    setMsgErr(false)
     try {
       const next = await SetRoutingProfile(id)
       setSnap(next)
       setMsg(`Профиль маршрутизации "${id}" применен (Hot Reload).`)
     } catch (e: unknown) {
+      setMsgErr(true)
       setMsg(e instanceof Error ? e.message : String(e))
+      void load()
     }
   }
 
   const handleAddRule = async () => {
-    if (!snap || !ruleValue.trim()) return
+    if (!snap || snap.locked || !ruleValue.trim()) return
     setMsg('')
+    setMsgErr(false)
     const nextRules: Rule[] = [
       ...(snap.userRules || []),
       {
@@ -116,19 +125,24 @@ export const RoutingTab: React.FC = () => {
       setRuleValue('')
       setMsg('Правило сохранено в user-rules.json (Hot Reload).')
     } catch (e: unknown) {
+      setMsgErr(true)
       setMsg(e instanceof Error ? e.message : String(e))
+      void load()
     }
   }
 
   const handleDeleteRule = async (idx: number) => {
-    if (!snap) return
+    if (!snap || snap.locked) return
+    setMsgErr(false)
     const nextRules = (snap.userRules || []).filter((_, i) => i !== idx)
     try {
       const updated = await SaveUserRoutingRules(nextRules)
       setSnap(updated)
       setMsg('Правило удалено (Hot Reload).')
     } catch (e: unknown) {
+      setMsgErr(true)
       setMsg(e instanceof Error ? e.message : String(e))
+      void load()
     }
   }
 
@@ -136,17 +150,22 @@ export const RoutingTab: React.FC = () => {
     try {
       const dec = await EvaluateRoute(testDomain, testIP, testProc, 0)
       setTestResult(dec)
-    } catch {}
+    } catch (e: unknown) {
+      setMsgErr(true)
+      setMsg(e instanceof Error ? e.message : String(e))
+    }
   }
 
   const handleSyncGeo = async () => {
     setBusy(true)
     setMsg('')
+    setMsgErr(false)
     try {
       const updated = await SyncGeoDatabases()
       setSnap(updated)
       setMsg('Базы geosite.dat и geoip.dat (Loyalsoldier) обновлены и закэшированы.')
     } catch (e: unknown) {
+      setMsgErr(true)
       setMsg(`Geo sync: ${e instanceof Error ? e.message : String(e)} (работает оффлайн-база РФ)`)
     } finally {
       setBusy(false)
@@ -156,12 +175,14 @@ export const RoutingTab: React.FC = () => {
   const handleSyncSRS = async () => {
     setBusySrs(true)
     setMsg('')
+    setMsgErr(false)
     try {
       const updated = await SyncSingBoxRuleSets()
       setSrsSnap(updated)
       const cnt = (updated.entries || []).filter((e) => e.downloaded).length
       setMsg(`Бинарные .srs базы sing-box обновлены: ${cnt}/${updated.entries?.length || 0} (Hot Reload).`)
     } catch (e: unknown) {
+      setMsgErr(true)
       setMsg(`SRS sync: ${e instanceof Error ? e.message : String(e)}`)
     } finally {
       setBusySrs(false)
@@ -169,7 +190,8 @@ export const RoutingTab: React.FC = () => {
   }
 
   const handleToggleService = async (key: keyof ServiceRoutingToggles) => {
-    if (!srsSnap?.toggles) return
+    if (!srsSnap?.toggles || snap?.locked) return
+    setMsgErr(false)
     const next: ServiceRoutingToggles = {
       ...srsSnap.toggles,
       [key]: !srsSnap.toggles[key],
@@ -179,37 +201,47 @@ export const RoutingTab: React.FC = () => {
       setSrsSnap(updated)
       setMsg('Правила сервисов применены в sing-box (Hot Reload).')
     } catch (e: unknown) {
-      setMsg(String(e))
+      setMsgErr(true)
+      setMsg(e instanceof Error ? e.message : String(e))
+      void load()
     }
   }
 
   const handleChainChange = async (entryId: string) => {
     setMsg('')
+    setMsgErr(false)
     try {
       const next = await SetDefaultChainEntry(entryId)
       setDefaultChainId(next.defaultChainEntryId || '')
       setMsg(entryId ? 'Multi-Hop цепочка (Entry -> Exit) активирована (Hot Reload).' : 'Multi-Hop цепочка отключена.')
     } catch (e: unknown) {
-      setMsg(String(e))
+      setMsgErr(true)
+      setMsg(e instanceof Error ? e.message : String(e))
+      void load()
     }
   }
 
   const handleSubRoutingChange = async (subId: string, rp: string) => {
     setMsg('')
+    setMsgErr(false)
     try {
       const next = await SetSubscriptionRoutingProfile(subId, rp)
       setSubs(next || [])
       setMsg('Персональный профиль маршрутизации для подписки сохранен.')
     } catch (e: unknown) {
-      setMsg(String(e))
+      setMsgErr(true)
+      setMsg(e instanceof Error ? e.message : String(e))
+      void load()
     }
   }
 
   const handleImportCustomSet = async (raw?: string, nameOverride?: string, actOverride?: Action) => {
+    if (snap?.locked) return
     const src = (raw ?? customInput).trim()
     if (!src) return
     setBusyCustomImport(true)
     setMsg('')
+    setMsgErr(false)
     try {
       const next = await ImportCustomRuleSet(src, (nameOverride ?? customName).trim(), String(actOverride ?? customAction))
       setCustomSets(next || [])
@@ -219,6 +251,7 @@ export const RoutingTab: React.FC = () => {
       }
       setMsg('Список маршрутизации загружен, скомпилирован и применен в sing-box (Hot Reload).')
     } catch (e: unknown) {
+      setMsgErr(true)
       setMsg(e instanceof Error ? e.message : String(e))
     } finally {
       setBusyCustomImport(false)
@@ -226,46 +259,70 @@ export const RoutingTab: React.FC = () => {
   }
 
   const handleToggleCustomSet = async (id: string, enabled: boolean) => {
+    if (snap?.locked) return
     setBusyCustomId(id)
+    setMsgErr(false)
     try {
       const next = await ToggleCustomRuleSet(id, enabled)
       setCustomSets(next || [])
       setMsg(enabled ? 'Список маршрутизации включен (Hot Reload).' : 'Список маршрутизации выключен (Hot Reload).')
     } catch (e: unknown) {
-      setMsg(String(e))
+      setMsgErr(true)
+      setMsg(e instanceof Error ? e.message : String(e))
+      void load()
     } finally {
       setBusyCustomId('')
     }
   }
 
   const handleRefreshCustomSet = async (id: string) => {
+    if (snap?.locked) return
     setBusyCustomId(id)
     setMsg('')
+    setMsgErr(false)
     try {
       const next = await RefreshCustomRuleSet(id)
       setCustomSets(next || [])
       setMsg('Удаленный список маршрутизации обновлен (Hot Reload).')
     } catch (e: unknown) {
+      setMsgErr(true)
       setMsg(e instanceof Error ? e.message : String(e))
+      void load()
     } finally {
       setBusyCustomId('')
     }
   }
 
   const handleDeleteCustomSet = async (id: string) => {
+    if (snap?.locked) return
     setBusyCustomId(id)
+    setMsgErr(false)
     try {
       const next = await DeleteCustomRuleSet(id)
       setCustomSets(next || [])
       setMsg('Список маршрутизации удален (Hot Reload).')
     } catch (e: unknown) {
-      setMsg(String(e))
+      setMsgErr(true)
+      setMsg(e instanceof Error ? e.message : String(e))
+      void load()
     } finally {
       setBusyCustomId('')
     }
   }
 
-  if (!snap) return null
+  if (!snap) {
+    if (loadErr) {
+      return (
+        <div className="vt-panel rounded-xl p-4 space-y-2 text-xs">
+          <div className="text-rose-300 font-mono">Не удалось загрузить настройки маршрутизации: {loadErr}</div>
+          <button type="button" onClick={() => void load()} className="vt-btn vt-btn-secondary px-3 py-1.5">
+            Повторить
+          </button>
+        </div>
+      )
+    }
+    return <div className="py-6 text-xs text-[#94A3B8]">Загрузка маршрутизации...</div>
+  }
 
   return (
     <div className="space-y-4 text-xs">
@@ -322,7 +379,17 @@ export const RoutingTab: React.FC = () => {
           })}
         </div>
 
-        {msg && <div className="p-2 rounded-xl bg-black/50 border border-white/10 font-mono text-[11px] text-valtis-mint">{msg}</div>}
+        {msg && (
+          <div
+            className={`p-2 rounded-xl border font-mono text-[11px] ${
+              msgErr
+                ? 'bg-rose-500/10 border-rose-500/40 text-rose-300'
+                : 'bg-black/50 border-white/10 text-valtis-mint'
+            }`}
+          >
+            {msg}
+          </div>
+        )}
       </section>
 
       {/* Real sing-box binary .srs Rule-Sets + 1-click Service Toggles */}
@@ -366,8 +433,9 @@ export const RoutingTab: React.FC = () => {
                 <button
                   key={item.k}
                   type="button"
+                  disabled={snap.locked}
                   onClick={() => void handleToggleService(item.k)}
-                  className={`text-left p-2.5 rounded-xl border transition-all ${
+                  className={`text-left p-2.5 rounded-xl border transition-all disabled:opacity-40 ${
                     on
                       ? 'bg-[#142024] border-[#00FFFF]/50 text-[#EDEDED]'
                       : 'bg-black/40 border-white/10 text-slate-400 hover:border-white/25'
@@ -410,7 +478,8 @@ export const RoutingTab: React.FC = () => {
             <option value="">Выкл (прямое подключение к выбранной локации)</option>
             {profiles.map((p) => (
               <option key={p.id} value={p.id}>
-                {p.name} ({p.address})
+                {p.name}
+                {p.address && !p.address.includes('скрыт') ? ` (${p.address})` : ''}
               </option>
             ))}
           </select>
@@ -425,26 +494,40 @@ export const RoutingTab: React.FC = () => {
             <div className="text-[11px] text-slate-500">Добавьте подписку, чтобы назначить ей отдельный профиль маршрутизации.</div>
           ) : (
             <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
-              {subs.map((sub) => (
-                <div
-                  key={sub.id}
-                  className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-black/40 border border-white/10"
-                >
-                  <span className="text-[11px] text-slate-200 truncate">{sub.name}</span>
-                  <select
-                    aria-label={`Профиль маршрутизации для ${sub.name}`}
-                    value={sub.routingProfile || ''}
-                    onChange={(e) => void handleSubRoutingChange(sub.id, e.target.value)}
-                    className="px-2 py-1 rounded-lg bg-valtis-bg border border-valtis-cyan/25 text-[11px] font-mono text-white"
+              {subs.map((sub) => {
+                const subLocked = Boolean(snap.locked || sub.ownerPolicy?.lockRouting)
+                const effectiveVal = sub.ownerPolicy?.lockRouting
+                  ? sub.ownerPolicy.routingProfile || 'smart'
+                  : sub.policy?.routingProfile || sub.routingProfile || ''
+                return (
+                  <div
+                    key={sub.id}
+                    className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-black/40 border border-white/10"
                   >
-                    <option value="">Глобальный ({snap.activeProfile})</option>
-                    <option value="smart">Smart</option>
-                    <option value="ru-direct">RU Direct</option>
-                    <option value="global">Global (весь трафик)</option>
-                    <option value="direct">Direct (без прокси)</option>
-                  </select>
-                </div>
-              ))}
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-[11px] text-slate-200 truncate">{sub.name}</span>
+                      {subLocked && (
+                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/35 text-amber-200 text-[9px] font-mono shrink-0">
+                          <Lock className="w-2.5 h-2.5" /> Замок
+                        </span>
+                      )}
+                    </div>
+                    <select
+                      aria-label={`Профиль маршрутизации для ${sub.name}`}
+                      disabled={subLocked}
+                      value={effectiveVal}
+                      onChange={(e) => void handleSubRoutingChange(sub.id, e.target.value)}
+                      className="px-2 py-1 rounded-lg bg-valtis-bg border border-valtis-cyan/25 text-[11px] font-mono text-white disabled:opacity-45"
+                    >
+                      <option value="">Глобальный ({snap.activeProfile})</option>
+                      <option value="smart">Smart</option>
+                      <option value="ru_direct">RU Direct</option>
+                      <option value="global">Global (весь трафик)</option>
+                      <option value="direct">Direct (без прокси)</option>
+                    </select>
+                  </div>
+                )
+              })}
             </div>
           )}
         </section>
@@ -492,7 +575,7 @@ export const RoutingTab: React.FC = () => {
           </select>
           <button
             type="button"
-            disabled={busyCustomImport || !customInput.trim()}
+            disabled={snap.locked || busyCustomImport || !customInput.trim()}
             onClick={() => void handleImportCustomSet()}
             className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-valtis-cyan/20 hover:bg-valtis-cyan/30 border border-valtis-cyan/40 text-valtis-cyan font-medium disabled:opacity-40"
           >
@@ -514,7 +597,7 @@ export const RoutingTab: React.FC = () => {
                   <button
                     key={pr.id}
                     type="button"
-                    disabled={busyCustomImport}
+                    disabled={snap.locked || busyCustomImport}
                     onClick={() => void handleImportCustomSet(pr.url, pr.name, pr.action)}
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] transition-colors disabled:opacity-40 ${
                       already
@@ -564,14 +647,14 @@ export const RoutingTab: React.FC = () => {
                 <div className="flex items-center gap-2 shrink-0">
                   <ToggleSwitch
                     checked={Boolean(cs.enabled)}
-                    disabled={busyCustomId === cs.id}
+                    disabled={snap.locked || busyCustomId === cs.id}
                     ariaLabel={`Включить список ${cs.name}`}
                     onChange={(v) => void handleToggleCustomSet(cs.id, v)}
                   />
                   {cs.url && cs.url !== 'inline' && !cs.url.toLowerCase().startsWith('happ://') && (
                     <button
                       type="button"
-                      disabled={busyCustomId === cs.id}
+                      disabled={snap.locked || busyCustomId === cs.id}
                       onClick={() => void handleRefreshCustomSet(cs.id)}
                       className="p-1.5 rounded-lg bg-white/5 hover:bg-valtis-cyan/15 border border-white/10 text-slate-300 hover:text-valtis-cyan disabled:opacity-40"
                     >
@@ -580,7 +663,7 @@ export const RoutingTab: React.FC = () => {
                   )}
                   <button
                     type="button"
-                    disabled={busyCustomId === cs.id}
+                    disabled={snap.locked || busyCustomId === cs.id}
                     onClick={() => void handleDeleteCustomSet(cs.id)}
                     className="p-1.5 rounded-lg bg-white/5 hover:bg-rose-500/15 border border-white/10 text-slate-400 hover:text-rose-400 disabled:opacity-40"
                   >
@@ -628,8 +711,9 @@ export const RoutingTab: React.FC = () => {
             </select>
             <button
               type="button"
+              disabled={snap.locked}
               onClick={() => void handleAddRule()}
-              className="px-3 py-2 rounded-xl bg-valtis-cyan/20 hover:bg-valtis-cyan/30 border border-valtis-cyan/40 text-valtis-cyan"
+              className="px-3 py-2 rounded-xl bg-valtis-cyan/20 hover:bg-valtis-cyan/30 border border-valtis-cyan/40 text-valtis-cyan disabled:opacity-40"
             >
               <Plus className="w-4 h-4" />
             </button>
@@ -657,7 +741,12 @@ export const RoutingTab: React.FC = () => {
                     >
                       {r.action}
                     </span>
-                    <button type="button" onClick={() => void handleDeleteRule(i)} className="text-slate-400 hover:text-rose-400">
+                    <button
+                      type="button"
+                      disabled={snap.locked}
+                      onClick={() => void handleDeleteRule(i)}
+                      className="text-slate-400 hover:text-rose-400 disabled:opacity-40"
+                    >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>

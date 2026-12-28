@@ -53,21 +53,28 @@ type QuickResult struct {
 	SpikePeakMs      int         `json:"spikePeakMs,omitempty"`      // Peak latency seen during the spike
 	SpikeDeltaMs     int         `json:"spikeDeltaMs,omitempty"`     // Positive latency jump in ms
 	SpikeReason      string      `json:"spikeReason,omitempty"`      // Human-readable spike/recheck summary
-	OutboundUsed     string      `json:"outboundUsed,omitempty"`     // Explicit outbound tag exercised by URLTest (never "direct")
-	TUNActive     bool        `json:"tunActive,omitempty"`     // True if an external TUN adapter (e.g. happ-xray) was active during probe
-	TCPFallbackOK bool        `json:"tcpFallbackOk,omitempty"` // True if URLTest failed but physical-NIC TCP/TLS succeeded (degraded, not dead)
-	Slow          bool        `json:"slow,omitempty"`          // True when latency >= 1000ms (e.g. Japan/distant relay)
-	LatencyMs     int         `json:"latencyMs"`               // >=0 on ok (0 only when SubMs=true on loopback), -1 on timeout/error/unknown
-	SubMs       bool        `json:"subMs,omitempty"`       // true when real elapsed < 1ms
-	JitterMs    int         `json:"jitterMs,omitempty"`
-	RawProbes   []int       `json:"rawProbes,omitempty"`
-	Status      QuickStatus `json:"status"`
-	HostKind    HostKind    `json:"hostKind,omitempty"`    // "loopback" | "lan" | "wan"
-	Suspicious  bool        `json:"suspicious,omitempty"`  // true if external WAN IP returned <1ms TCP SYN-ACK
-	CacheSource CacheSource `json:"cacheSource,omitempty"` // "live" | "bench" | "unknown"
-	ErrorCode   string      `json:"errorCode,omitempty"`
-	FromCache   bool        `json:"fromCache"`
-	Timestamp   time.Time   `json:"timestamp"`
+	OutboundUsed      string      `json:"outboundUsed,omitempty"`      // Explicit outbound tag exercised by URLTest (never "direct")
+	TUNActive         bool        `json:"tunActive,omitempty"`         // True if an external TUN adapter (e.g. happ-xray) with active route was detected
+	OwnVPNActive      bool        `json:"ownVpnActive,omitempty"`      // True if VALTIS itself was connected during probe
+	ExternalTUNActive bool        `json:"externalTunActive,omitempty"` // True strictly for external VPN TUN route (never VALTIS own VPN)
+	TCPFallbackOK     bool        `json:"tcpFallbackOk,omitempty"`     // True if URLTest failed but physical-NIC TCP/TLS succeeded (degraded, not dead)
+	Slow              bool        `json:"slow,omitempty"`              // True when latency >= 1000ms (e.g. Japan/distant relay)
+	LatencyMs         int         `json:"latencyMs"`                   // >=0 on ok (0 only when SubMs=true on loopback), -1 on timeout/error/unknown
+	ConnectMs         int         `json:"connectMs,omitempty"`         // Cold 1st-request connect+TLS+HTTP time in warm keep-alive modes
+	HTTPStatus        int         `json:"httpStatus,omitempty"`        // Actual HTTP status code returned by probe target (204, 200, 403, 302, etc.)
+	ConnectionReused  bool        `json:"connectionReused,omitempty"`  // Verified via httptrace GotConnInfo.Reused in warm keep-alive modes
+	ResponseKind      string      `json:"responseKind,omitempty"`      // "keepalive_204" | "http_204" | "http_200" | "https_trace" | "tls_handshake" | "tcp_port" | "quic_udp"
+	SubMs             bool        `json:"subMs,omitempty"`             // true when real elapsed < 1ms
+	JitterMs          int         `json:"jitterMs,omitempty"`
+	RawProbes         []int       `json:"rawProbes,omitempty"`
+	Status            QuickStatus `json:"status"`
+	HostKind          HostKind    `json:"hostKind,omitempty"`    // "loopback" | "lan" | "wan"
+	Suspicious        bool        `json:"suspicious,omitempty"`  // true if external WAN IP returned <1ms TCP SYN-ACK
+	CacheSource       CacheSource `json:"cacheSource,omitempty"` // "live" | "bench" | "unknown"
+	ErrorCode         string      `json:"errorCode,omitempty"`
+	FromCache         bool        `json:"fromCache"`
+	Timestamp         time.Time   `json:"timestamp"`
+	TimestampUnixMs   int64       `json:"timestampUnixMs,omitempty"`
 }
 
 type quickCacheEntry struct {
@@ -222,6 +229,7 @@ func (q *QuickPinger) PingAll(ctx context.Context, targets []TargetSpec, force b
 		sem := semaphore.NewWeighted(int64(q.concurrency))
 		var wg sync.WaitGroup
 
+	targetLoop:
 		for _, t := range targets {
 			if !force {
 				if cached, ok := q.cache.Get(t.LocationID); ok {
@@ -230,7 +238,7 @@ func (q *QuickPinger) PingAll(ctx context.Context, targets []TargetSpec, force b
 					select {
 					case out <- cached:
 					case <-ctx.Done():
-						return
+						break targetLoop
 					}
 					continue
 				}
@@ -444,7 +452,8 @@ func (q *QuickPinger) pingOne(ctx context.Context, spec TargetSpec) QuickResult 
 	// Failed probes NEVER convert to 0ms: 0 successful probes => LatencyMs=-1, Status=timeout|error.
 	if len(okSamples) == 0 {
 		st := QuickStatusTimeout
-		if lastErrCode == "dns_error" || lastErrCode == "invalid_target" {
+		switch lastErrCode {
+		case "dns_error", "invalid_target", "connection_refused", "connection_reset", "tls_fail":
 			st = QuickStatusError
 		}
 		probeDebugLog("[quick] loc=%s target=%s final median=-1 jitter=0 source=%s cache=false status=%s err=%v",

@@ -38,12 +38,12 @@ func TestDNSModesDoHFakeDNSCustomAdBlockAndProviderLock(t *testing.T) {
 		t.Fatalf("custom DoH mismatch")
 	}
 
-	// 3. FakeDNS preserves RU direct & split-tunnel process rules (does not break split tunneling)
+	// 3. FakeDNS preserves RU direct & split-tunnel process rules and scopes fakeip to A/AAAA (keeping final=dns-proxy)
 	fake := def
 	fake.Mode = ModeFakeDNS
 	fdoc := BuildSingBoxDNS(fake, []string{"sberbank.exe"})
-	if fdoc["final"] != "dns-fakeip" {
-		t.Fatalf("expected final=dns-fakeip in FakeDNS mode, got %v", fdoc["final"])
+	if fdoc["final"] != "dns-proxy" {
+		t.Fatalf("expected final=dns-proxy in FakeDNS mode (with A/AAAA rule to dns-fakeip), got %v", fdoc["final"])
 	}
 	fServers := fdoc["servers"].([]map[string]any)
 	if len(fServers) != 3 || fServers[2]["type"] != "fakeip" {
@@ -63,8 +63,8 @@ func TestDNSModesDoHFakeDNSCustomAdBlockAndProviderLock(t *testing.T) {
 		t.Fatalf("expected custom DoT tls transport")
 	}
 	sysDoc := BuildSingBoxDNS(Config{Mode: ModeDefault}, nil)
-	if sysDoc["servers"].([]map[string]any)[1]["type"] != "local" {
-		t.Fatalf("expected local transport for ModeDefault")
+	if sysDoc["servers"].([]map[string]any)[1]["type"] != "https" || sysDoc["servers"].([]map[string]any)[1]["detour"] != "proxy" {
+		t.Fatalf("expected tunneled https DNS over proxy for ModeDefault (zero ISP DNS leak), got %+v", sysDoc["servers"].([]map[string]any)[1])
 	}
 
 	// 5. Manager + Provider Lock (Invariant #11/#14)

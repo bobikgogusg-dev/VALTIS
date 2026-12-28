@@ -284,8 +284,46 @@ func CloseAllTrafficConnections(tm *trafficcontrol.Manager) {
 }
 
 // GetTrafficSnapshot returns live throughput (bytes/sec), total session bytes, and active connections for UI.
+// Redacts internal Xray sidecar / hidden VPN server endpoints when the active subscription enforces hide-server-ip=1.
 func (s *CoreService) GetTrafficSnapshot() TrafficSnapshot {
-	return s.engine.TrafficSnapshot()
+	snap := s.engine.TrafficSnapshot()
+	s.mu.RLock()
+	runID := strings.TrimSpace(s.runningProfileID)
+	if runID == "" {
+		runID = strings.TrimSpace(s.activeProfileID)
+	}
+	hideIP := false
+	hiddenHosts := map[string]bool{}
+	for _, p := range s.profiles {
+		if p.ID == runID && s.isSubIPLockedLocked(p.SubID) {
+			hideIP = true
+			if h := strings.ToLower(strings.TrimSpace(p.Address)); h != "" {
+				hiddenHosts[h] = true
+			}
+			for _, xh := range ExtractXrayOutboundHosts(p) {
+				if xl := strings.ToLower(strings.TrimSpace(xh)); xl != "" {
+					hiddenHosts[xl] = true
+				}
+			}
+			break
+		}
+	}
+	s.mu.RUnlock()
+	if hideIP && len(snap.Connections) > 0 {
+		filtered := make([]ActiveConnection, 0, len(snap.Connections))
+		for _, c := range snap.Connections {
+			procLow := strings.ToLower(strings.TrimSpace(c.Process))
+			hostLow := strings.ToLower(strings.Trim(strings.TrimSpace(c.Host), "[]"))
+			ipLow := strings.ToLower(strings.Trim(strings.TrimSpace(c.DestIP), "[]"))
+			if procLow == "xray.exe" || procLow == "xray" || (hostLow != "" && hiddenHosts[hostLow]) || (ipLow != "" && hiddenHosts[ipLow]) {
+				continue
+			}
+			filtered = append(filtered, c)
+		}
+		snap.Connections = filtered
+		snap.ActiveCount = len(filtered)
+	}
+	return snap
 }
 
 // CloseActiveConnection terminates a single active connection by ID (works in local and service TUN modes).
@@ -298,21 +336,54 @@ func (s *CoreService) CloseAllActiveConnections() {
 	s.engine.CloseAllConnections()
 }
 
-// QuickAddRoutingRule adds a domain or process rule directly from the live Connections Monitor
-// and hot-reloads the routing engine cleanly.
+// QuickAddRoutingRule adds a domain, IP/CIDR, or process rule directly from the live Connections Monitor
+// while enforcing OwnerPolicy.LockRouting on the active subscription.
 func (s *CoreService) QuickAddRoutingRule(ruleType, match, outbound string) error {
 	cleanMatch := strings.TrimSpace(match)
 	if cleanMatch == "" {
 		return fmt.Errorf("пустое значение правила")
 	}
+	s.mu.RLock()
+	runID := strings.TrimSpace(s.runningProfileID)
+	if runID == "" {
+		runID = strings.TrimSpace(s.activeProfileID)
+	}
+	for _, pr := range s.profiles {
+		if pr.ID == runID && pr.SubID != "" {
+			for _, sub := range s.subscriptions {
+				if sub.ID == pr.SubID && sub.OwnerPolicy != nil && sub.OwnerPolicy.LockRouting {
+					reason := sub.OwnerPolicy.LockRoutingReason
+					if reason == "" {
+						reason = "администратор подписки «" + sub.Name + "» заблокировал изменение правил маршрутизации"
+					}
+					s.mu.RUnlock()
+					return fmt.Errorf("%s", reason)
+				}
+			}
+			break
+		}
+	}
+	s.mu.RUnlock()
+
 	rt := routing.RuleFixedDomain
 	switch strings.ToLower(strings.TrimSpace(ruleType)) {
 	case "process":
 		rt = routing.RuleProcess
 	case "domain_suffix", "domain-suffix":
 		rt = routing.RuleDomainSuffix
+	case "fixed_ip", "ip":
+		rt = routing.RuleFixedIP
 	case "ip_cidr", "ip-cidr", "cidr":
 		rt = routing.RuleCIDR
+	}
+	// Auto-detect bare IP address passed as domain so sing-box receives fixed_ip instead of non-matching domain rule!
+	if rt == routing.RuleFixedDomain {
+		if strings.Contains(cleanMatch, "/") {
+			rt = routing.RuleCIDR
+		} else if ip := net.ParseIP(strings.Trim(cleanMatch, "[]")); ip != nil {
+			cleanMatch = ip.String()
+			rt = routing.RuleFixedIP
+		}
 	}
 	act := routing.ActionDirect
 	switch strings.ToLower(strings.TrimSpace(outbound)) {

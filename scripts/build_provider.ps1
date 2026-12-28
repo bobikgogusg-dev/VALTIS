@@ -77,7 +77,7 @@ try {
     $env:CGO_ENABLED = "0"
     $env:GOOS = "windows"
     $env:GOARCH = "amd64"
-    go build -buildvcs=true -tags "production,with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,wv2runtime.browser,badlinkname" -ldflags $ldflags -o $outExe .
+    go build -buildvcs=true -tags "production,with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,with_external_windivert,with_external_usbip_drivers,wv2runtime.browser,badlinkname" -ldflags $ldflags -o $outExe .
     Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $repoRoot "rsrc_windows_*.syso")
     if ($LASTEXITCODE -ne 0) {
         throw "go build failed!"

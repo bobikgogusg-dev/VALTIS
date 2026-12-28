@@ -89,7 +89,11 @@ func SelectURIsForClient(kind ClientKind, b aegis.CompatExportBundle, bridgeOnly
 			out = append(out, u)
 		}
 	}
-	if bridgeOnly && strings.TrimSpace(b.BridgeURI) != "" {
+	if bridgeOnly {
+		// Fail-closed OPSEC: when BridgeOnly is enabled, NEVER fall through to direct EU exit URIs!
+		if strings.TrimSpace(b.BridgeURI) == "" {
+			return nil
+		}
 		if kind == ClientValtis {
 			add(b.ValtisURI)
 		}
@@ -142,9 +146,24 @@ func NewHandler(cfg ServerConfig) http.Handler {
 		_, _ = w.Write([]byte("ok\n"))
 	})
 	mux.HandleFunc("/sub/", func(w http.ResponseWriter, r *http.Request) {
+		serveDecoy := func() {
+			safeTitle := html.EscapeString(cfg.DecoyTitle)
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_, _ = fmt.Fprintf(w, "<!doctype html><html><head><title>%s</title></head><body><h1>%s</h1><p>Status: OK</p></body></html>", safeTitle, safeTitle)
+		}
+
+		kind := DetectClientKind(r.Header.Get("User-Agent"))
+		// Protect against browsers, curl, active DPI crawlers, and token enumeration scanners:
+		// return identical decoy HTML before revealing whether a token exists!
+		if kind == ClientBrowser {
+			serveDecoy()
+			return
+		}
+
 		token := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/sub/"))
 		if token == "" || strings.Contains(token, "/") {
-			http.NotFound(w, r)
+			serveDecoy()
 			return
 		}
 		var matched *UserSubscription
@@ -155,18 +174,7 @@ func NewHandler(cfg ServerConfig) http.Handler {
 			}
 		}
 		if matched == nil {
-			http.NotFound(w, r)
-			return
-		}
-
-		kind := DetectClientKind(r.Header.Get("User-Agent"))
-
-		// Protect against browsers, curl, active DPI crawlers, and scanners (zero query-param bypasses!)
-		if kind == ClientBrowser {
-			safeTitle := html.EscapeString(cfg.DecoyTitle)
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.WriteHeader(http.StatusOK)
-			_, _ = fmt.Fprintf(w, "<!doctype html><html><head><title>%s</title></head><body><h1>%s</h1><p>Status: OK</p></body></html>", safeTitle, safeTitle)
+			serveDecoy()
 			return
 		}
 
@@ -176,6 +184,10 @@ func NewHandler(cfg ServerConfig) http.Handler {
 			return
 		}
 		uris := SelectURIsForClient(kind, bundle, matched.Config.BridgeOnly)
+		if len(uris) == 0 {
+			http.Error(w, "no eligible endpoints for subscription policy", http.StatusInternalServerError)
+			return
+		}
 		plain := strings.Join(uris, "\n") + "\n"
 
 		w.Header().Set("profile-title", "base64:"+base64.StdEncoding.EncodeToString([]byte(cfg.ProfileTitle)))

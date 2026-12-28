@@ -203,16 +203,22 @@ func (s *WFPServiceServer) dispatch(req IPCRequest) IPCResponse {
 		}
 		return IPCResponse{OK: true, Active: s.active, TUNActive: tunAct, TUNInterface: tunIface, FilterCount: s.filterCountLocked(), ServiceName: WindowsServiceName}
 	case "tun_metrics":
-		var snap core.TrafficSnapshot
+		tunAct, tunIface := false, ""
 		if s.tunHost != nil {
-			snap = s.tunHost.TUNMetrics()
-		} else {
-			snap.Connections = []core.ActiveConnection{}
+			tunAct, tunIface = s.tunHost.TUNStatus()
 		}
-		return IPCResponse{OK: true, Active: s.active, Traffic: &snap, ServiceName: WindowsServiceName}
+		if !tunAct {
+			return IPCResponse{OK: false, Active: s.active, TUNActive: false, Error: "tun session inactive", ServiceName: WindowsServiceName}
+		}
+		snap := s.tunHost.TUNMetrics()
+		return IPCResponse{OK: true, Active: s.active, TUNActive: true, TUNInterface: tunIface, Traffic: &snap, ServiceName: WindowsServiceName}
 	case "tun_close_conn":
+		closed := false
 		if s.tunHost != nil && req.ConnectionID != "" {
-			s.tunHost.CloseTUNConnection(req.ConnectionID)
+			closed = s.tunHost.CloseTUNConnection(req.ConnectionID)
+		}
+		if !closed {
+			return IPCResponse{OK: false, Active: s.active, Error: "connection not found", ServiceName: WindowsServiceName}
 		}
 		return IPCResponse{OK: true, Active: s.active, ServiceName: WindowsServiceName}
 	case "status", "ping":
@@ -295,13 +301,21 @@ func NewServiceFirewallBackend(pipePath string) *ServiceFirewallBackend {
 	}
 	return &ServiceFirewallBackend{
 		pipePath: pipePath,
-		timeout:  2 * time.Second,
+		timeout:  8 * time.Second,
 	}
 }
+
+// ErrServiceBusyTimeout indicates the service pipe accepted the connection (service IS running)
+// but did not reply within timeout; callers MUST NOT treat this as "service stopped / filters cleared".
+var ErrServiceBusyTimeout = errors.New("wfp-ipc service busy/timeout")
 
 func (c *ServiceFirewallBackend) roundTrip(req IPCRequest) (IPCResponse, error) {
 	conn, err := dialPipe(c.pipePath, c.timeout)
 	if err != nil {
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			return IPCResponse{}, fmt.Errorf("%w (%v)", ErrServiceBusyTimeout, err)
+		}
 		return IPCResponse{}, fmt.Errorf("%w (%v)", ErrServiceUnavailable, err)
 	}
 	defer conn.Close()
@@ -313,6 +327,10 @@ func (c *ServiceFirewallBackend) roundTrip(req IPCRequest) (IPCResponse, error) 
 	}
 	raw = append(raw, '\n')
 	if _, err := conn.Write(raw); err != nil {
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			return IPCResponse{}, fmt.Errorf("%w (%v)", ErrServiceBusyTimeout, err)
+		}
 		return IPCResponse{}, fmt.Errorf("%w (%v)", ErrServiceUnavailable, err)
 	}
 
@@ -320,6 +338,10 @@ func (c *ServiceFirewallBackend) roundTrip(req IPCRequest) (IPCResponse, error) 
 	scanner.Buffer(make([]byte, 0, 4096), 65536)
 	if !scanner.Scan() {
 		if err := scanner.Err(); err != nil {
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				return IPCResponse{}, fmt.Errorf("%w (%v)", ErrServiceBusyTimeout, err)
+			}
 			return IPCResponse{}, fmt.Errorf("%w (%v)", ErrServiceUnavailable, err)
 		}
 		return IPCResponse{}, fmt.Errorf("%w (empty response)", ErrServiceUnavailable)
@@ -492,6 +514,13 @@ func (r *ServiceTUNRunner) TUNMetrics() (core.TrafficSnapshot, error) {
 	resp, err := r.roundTrip(IPCRequest{Cmd: "tun_metrics"}, 2*time.Second)
 	if err != nil {
 		return core.TrafficSnapshot{Connections: []core.ActiveConnection{}}, err
+	}
+	if !resp.OK || !resp.TUNActive {
+		msg := strings.TrimSpace(resp.Error)
+		if msg == "" {
+			msg = "tun session inactive"
+		}
+		return core.TrafficSnapshot{Connections: []core.ActiveConnection{}}, errors.New(msg)
 	}
 	if resp.Traffic == nil {
 		return core.TrafficSnapshot{Connections: []core.ActiveConnection{}}, nil

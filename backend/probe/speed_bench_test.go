@@ -287,6 +287,8 @@ func TestFullProbeStreamingOrderCancelAndExplicitSpeedTest(t *testing.T) {
 	}
 
 	// Explicit 100 KB SpeedTest against local HTTP server
+	SetAllowLoopbackProbeURLForTest(true)
+	defer SetAllowLoopbackProbeURLForTest(false)
 	payload := bytes.Repeat([]byte("V"), 100*1024)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(payload)
@@ -476,10 +478,10 @@ func TestOrchestratorRecordQuickResultPreservesUnknownAndFull(t *testing.T) {
 	if !afterQuick.ProtocolTested {
 		t.Fatalf("quick ping after full must preserve protocolTested")
 	}
-	// Cancelled quick ping after existing record preserves previous record with unknown quickStatus
+	// Cancelled quick ping after existing record preserves previous measured quickStatus intact (18m4)
 	afterCancel := orch.RecordQuickResult(QuickResult{LocationID: "loc-x", Status: QuickStatusUnknown})
-	if afterCancel.QuickStatus != QuickStatusUnknown {
-		t.Fatalf("expected unknown quickStatus after cancel, got %+v", afterCancel)
+	if afterCancel.QuickStatus != QuickStatusOK || afterCancel.LatencyMs != 45 {
+		t.Fatalf("expected cancelled quick ping to preserve previous OK status/latency, got %+v", afterCancel)
 	}
 
 	// 3x consecutive RED via RecordFullLayers -> AutoDisabled
@@ -542,8 +544,8 @@ func TestQuickAndFullEdgeCasesCacheAndClamping(t *testing.T) {
 	}, true) {
 		edgeByID[r.LocationID] = r
 	}
-	if len(edgeByID) != 2 || edgeByID["empty-host"].Status != QuickStatusError || edgeByID["refused-host"].Status != QuickStatusTimeout {
-		t.Fatalf("expected error + timeout status for invalid & refused hosts, got %+v", edgeByID)
+	if len(edgeByID) != 2 || edgeByID["empty-host"].Status != QuickStatusError || edgeByID["refused-host"].Status != QuickStatusError {
+		t.Fatalf("expected error status for invalid & refused hosts (18m5), got %+v", edgeByID)
 	}
 
 	// Pre-cancelled context marks unknown immediately

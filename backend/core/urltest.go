@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -56,9 +58,10 @@ type URLTestOptions struct {
 	Timeout          time.Duration
 	Probes           int                  // Default 3 (median of up to 3 probes + jitter); 1 in availability_only
 	Retries          int                  // Default 2 (3 attempts total before timeout); 0 in availability_only
+	NoRetries        bool                 // Explicitly disable retries when true (distinguishes intentional 0 from unset default)
 	ProviderEndpoint string               // Provider remote config ping_endpoint override (highest priority)
 	CustomPingURL    string               // Optional user Cloudflare Worker / custom 204 URL
-	QuickMode        probe.QuickPingMode  // smart_universal (default) | clash_unified | happ_proxy | cloudflare_204 | ...
+	QuickMode        probe.QuickPingMode  // clash_unified (default #2) | smart_universal | happ_proxy | cloudflare_204 | ...
 	PingOrder        probe.PingOrder      // top_down (default) | bottom_up | fastest_first | interleaved
 	LoadMode         probe.PingLoadMode   // default (balanced) | blocks (sequential lag-free chunks) | medium | all_at_once
 	Seed             int64                // Deterministic seed for native VALTIS handshakes
@@ -75,8 +78,8 @@ type URLTestOptions struct {
 	SpikeSettings    probe.Settings                 // Spike detection & auto-recheck settings (defaults applied if zero)
 }
 
-func profileCacheEndpointKey(mode probe.QuickPingMode, customURL, providerEP string, vpnRunning, ipLocked bool) string {
-	return fmt.Sprintf("%s|vpn=%v|lock=%v", quickCacheEndpointKey(mode, customURL, providerEP), vpnRunning, ipLocked)
+func profileCacheEndpointKey(mode probe.QuickPingMode, customURL, providerEP string, ownVPN, externalTUN, ipLocked bool) string {
+	return fmt.Sprintf("%s|own=%v|ext=%v|lock=%v", quickCacheEndpointKey(mode, customURL, providerEP), ownVPN, externalTUN, ipLocked)
 }
 
 func (o URLTestOptions) effectivePingForProfile(p Profile) (mode probe.QuickPingMode, customURL, providerEP string) {
@@ -88,11 +91,16 @@ func (o URLTestOptions) effectivePingForProfile(p Profile) (mode probe.QuickPing
 			mode = probe.NormalizeQuickPingMode(string(sm))
 		}
 		if o.SubPingLocked[p.SubID] {
-			// HIGH #3 fix: owner LockPing suppresses user's global CustomPingURL so it can NEVER override locked owner endpoint!
+			// Owner LockPing isolates BOTH global CustomPingURL and global ProviderEndpoint so neither can leak into a locked sub!
 			customURL = ""
+			providerEP = ""
 		}
 		if se, ok := o.SubPingEndpoints[p.SubID]; ok && strings.TrimSpace(se) != "" {
-			providerEP = strings.TrimSpace(se)
+			cleanSE := strings.TrimSpace(se)
+			providerEP = cleanSE
+			if !o.SubPingLocked[p.SubID] {
+				customURL = cleanSE
+			}
 		}
 	}
 	return mode, customURL, providerEP
@@ -584,6 +592,18 @@ func RunRealProxyURLTestBatchWithOpts(
 	if len(profiles) == 0 || onResult == nil {
 		return
 	}
+	var cbMu sync.Mutex
+	rawOnResult := onResult
+	onResult = func(res probe.QuickResult) {
+		if opts.LockedIPs[res.LocationID] {
+			res.Target = ""
+			res.ExitIP = ""
+			res.CloudflareColo = ""
+		}
+		cbMu.Lock()
+		rawOnResult(res)
+		cbMu.Unlock()
+	}
 	mode := probe.NormalizeQuickPingMode(string(opts.QuickMode))
 	opts.QuickMode = mode
 	order := probe.NormalizePingOrder(string(opts.PingOrder))
@@ -627,7 +647,7 @@ func RunRealProxyURLTestBatchWithOpts(
 	if opts.Timeout <= 0 {
 		if mode == probe.QuickModeAvailability {
 			if vpnRunning {
-				opts.Timeout = 2600 * time.Millisecond
+				opts.Timeout = 4500 * time.Millisecond
 			} else {
 				opts.Timeout = AvailabilityFastTimeout
 			}
@@ -646,48 +666,22 @@ func RunRealProxyURLTestBatchWithOpts(
 			opts.Probes = DefaultURLTestProbes
 		}
 	}
-	if opts.Retries <= 0 {
-		if mode == probe.QuickModeAvailability {
-			opts.Retries = 0
-		} else {
-			opts.Retries = DefaultURLTestRetries
-		}
+	if opts.NoRetries || mode == probe.QuickModeAvailability {
+		opts.Retries = 0
+	} else if opts.Retries <= 0 {
+		opts.Retries = DefaultURLTestRetries
 	}
 	if opts.Force && opts.Cache != nil {
-		opts.Cache.Clear()
+		// Invalidate ONLY the targeted profiles so scoped per-subscription ping preserves other keys' caches!
+		for _, p := range profiles {
+			opts.Cache.Delete(p.ID)
+		}
 	}
 
-	probe.LogDebug("[quick] mode=%s order=%s own_vpn=%v active_tun=%v concurrent_probes=%d timeout=%s total=%d",
-		mode, order, opts.OwnVPNActive, activeTUNs, opts.Concurrency, opts.Timeout, len(profiles))
+	probe.LogDebug("[quick] mode=%s order=%s load=%s own_vpn=%v active_tun=%v concurrent_probes=%d timeout=%s total=%d",
+		mode, order, loadMode, opts.OwnVPNActive, activeTUNs, opts.Concurrency, opts.Timeout, len(profiles))
 
 	ordered := orderProfilesForPing(profiles, order)
-
-	// Sequential block mode ("Поэтапно блоками"): processes tidy 4-5 server blocks end-to-end
-	// before moving to the next block so weak PCs / routers / mobile hotspots never lag or spike CPU.
-	if loadMode == probe.PingLoadBlocks && len(ordered) > opts.Concurrency {
-		blockSize := opts.Concurrency
-		if blockSize < 2 {
-			blockSize = 4
-		}
-		subOpts := opts
-		subOpts.LoadMode = probe.PingLoadMedium
-		subOpts.PingOrder = probe.PingOrderTopDown
-		subOpts.Force = false // Cache already cleared once above when opts.Force is true
-		for start := 0; start < len(ordered); start += blockSize {
-			if ctx.Err() != nil {
-				for i := start; i < len(ordered); i++ {
-					onResult(makeURLTestCancelledResult(ordered[i], modeMethodLabel(mode, ordered[i].Protocol, opts.ProviderEndpoint)))
-				}
-				return
-			}
-			end := start + blockSize
-			if end > len(ordered) {
-				end = len(ordered)
-			}
-			RunRealProxyURLTestBatchWithOpts(ctx, ordered[start:end], subOpts, onResult)
-		}
-		return
-	}
 
 	// Ordered result sequencer: for top_down / bottom_up / fastest_first, buffers finished results
 	// so healthy locations emit strictly in exact selected list order (including deduplicated siblings),
@@ -701,11 +695,24 @@ func RunRealProxyURLTestBatchWithOpts(
 			seqOf[p.ID] = i
 		}
 		var omu sync.Mutex
+		var emitMu sync.Mutex
+		var timerWG sync.WaitGroup
+		sendOrdered := func(items []probe.QuickResult) {
+			if len(items) == 0 {
+				return
+			}
+			emitMu.Lock()
+			for _, r := range items {
+				onResult(r)
+			}
+			emitMu.Unlock()
+		}
 		pending := make(map[int]probe.QuickResult, len(ordered))
 		emitted := make([]bool, len(ordered))
 		nextIdx := 0
 		var holTimer *time.Timer
 		holTargetIdx := -1
+		sequencerClosed := false
 
 		var flushLocked func(forceSkip bool) []probe.QuickResult
 		flushLocked = func(forceSkip bool) []probe.QuickResult {
@@ -748,19 +755,23 @@ func RunRealProxyURLTestBatchWithOpts(
 			}
 			// Arm HOL timer ONCE per missing head index (never postpone on subsequent out-of-order completions!)
 			// 700ms keeps strict top-down step-by-step cadence while preventing a single dead top node from stalling the list.
-			if holTimer == nil && len(pending) > 0 && nextIdx < len(ordered) && !emitted[nextIdx] {
+			if !sequencerClosed && holTimer == nil && len(pending) > 0 && nextIdx < len(ordered) && !emitted[nextIdx] {
 				holTargetIdx = nextIdx
 				armedFor := nextIdx
 				holTimer = time.AfterFunc(700*time.Millisecond, func() {
 					omu.Lock()
+					if sequencerClosed {
+						omu.Unlock()
+						return
+					}
+					timerWG.Add(1)
 					var toSend []probe.QuickResult
 					if holTargetIdx == armedFor && nextIdx == armedFor {
 						toSend = flushLocked(true)
 					}
 					omu.Unlock()
-					for _, r := range toSend {
-						onResult(r)
-					}
+					defer timerWG.Done()
+					sendOrdered(toSend)
 				})
 			}
 			return ready
@@ -771,7 +782,7 @@ func RunRealProxyURLTestBatchWithOpts(
 			idx, ok := seqOf[res.LocationID]
 			if !ok {
 				omu.Unlock()
-				onResult(res)
+				sendOrdered([]probe.QuickResult{res})
 				return
 			}
 			if emitted[idx] {
@@ -781,12 +792,11 @@ func RunRealProxyURLTestBatchWithOpts(
 			pending[idx] = res
 			toSend := flushLocked(false)
 			omu.Unlock()
-			for _, r := range toSend {
-				onResult(r)
-			}
+			sendOrdered(toSend)
 		}
 		flushOrdered = func() {
 			omu.Lock()
+			sequencerClosed = true
 			if holTimer != nil {
 				holTimer.Stop()
 				holTimer = nil
@@ -800,36 +810,31 @@ func RunRealProxyURLTestBatchWithOpts(
 				}
 			}
 			omu.Unlock()
-			for _, r := range toSend {
-				onResult(r)
-			}
+			// Wait for any in-flight HOL timer callback to finish emitting before returning (guarantees complete after ALL partials!).
+			timerWG.Wait()
+			sendOrdered(toSend)
 		}
 	}
 
-	// Dedicated lightweight modes: TCP-only port check OR Protocol/TLS Handshake check.
-	if mode == probe.QuickModeTCPOnly || mode == probe.QuickModeProtoHandshake {
-		runDirectLightModeBatch(ctx, ordered, opts, tunActive, emit)
-		if flushOrdered != nil {
-			flushOrdered()
-		}
-		return
-	}
-
+	// Partition profiles by EACH profile's effective mode (respecting per-sub LockPing & SubPingModes!)
+	// so global tcp_only/protocol_handshake NEVER bypasses a locked subscription's real URLTest mode.
+	var lightProfs []Profile
 	var nativeProfs []Profile
 	var xrayProfs []Profile
 	var singBoxProfs []Profile
 
 	for _, p := range ordered {
 		pMode, pCustom, pProv := opts.effectivePingForProfile(p)
-		pEPKey := profileCacheEndpointKey(pMode, pCustom, pProv, vpnRunning, opts.LockedIPs[p.ID])
+		pEPKey := profileCacheEndpointKey(pMode, pCustom, pProv, opts.OwnVPNActive, tunActive, opts.LockedIPs[p.ID])
 		if !opts.Force && opts.Cache != nil {
 			if cached, ok := opts.Cache.Get(p.ID); ok && cached.QuickMode == string(pMode) && cached.EndpointKey == pEPKey {
-				cached.TUNActive = vpnRunning
 				emit(cached)
 				continue
 			}
 		}
-		if isNativeValtisProtocol(p.Protocol, opts.Registry) {
+		if pMode == probe.QuickModeTCPOnly || pMode == probe.QuickModeProtoHandshake {
+			lightProfs = append(lightProfs, p)
+		} else if isNativeValtisProtocol(p.Protocol, opts.Registry) {
 			nativeProfs = append(nativeProfs, p)
 		} else if RequiresXrayCore(p) {
 			xrayProfs = append(xrayProfs, p)
@@ -838,8 +843,24 @@ func RunRealProxyURLTestBatchWithOpts(
 		}
 	}
 
+	if len(lightProfs) > 0 && len(nativeProfs) == 0 && len(xrayProfs) == 0 && len(singBoxProfs) == 0 {
+		runDirectLightModeBatch(ctx, lightProfs, opts, tunActive, emit)
+		if flushOrdered != nil {
+			flushOrdered()
+		}
+		return
+	}
+
 	sem := semaphore.NewWeighted(int64(opts.Concurrency))
 	var wg sync.WaitGroup
+
+	if len(lightProfs) > 0 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			runDirectLightModeBatch(ctx, lightProfs, opts, tunActive, emit)
+		}()
+	}
 
 	// 1. Unified VALTIS-Aegis protocol: real protocol handshake / adaptive gear check
 	for _, p := range nativeProfs {
@@ -856,9 +877,22 @@ func RunRealProxyURLTestBatchWithOpts(
 			defer wg.Done()
 			defer sem.Release(1)
 			pMode, pCustom, pProv := opts.effectivePingForProfile(prof)
+			epKey := profileCacheEndpointKey(pMode, pCustom, pProv, opts.OwnVPNActive, tunActive, opts.LockedIPs[prof.ID])
+			// Strict Custom URL mode requires a genuine HTTP request to the user's URL:
+			// native handshakes (e.g. VALTIS-Aegis) do NOT fetch HTTP URLs and MUST NEVER return false OK!
+			if pMode == probe.QuickModeCustomCF {
+				res := makeURLTestErrorResult(prof, modeMethodLabel(pMode, prof.Protocol, pProv), "urltest_unsupported")
+				res.QuickMode = string(pMode)
+				res.EndpointKey = epKey
+				res.TUNActive = tunActive
+				res.OwnVPNActive = opts.OwnVPNActive
+				res.ExternalTUNActive = tunActive
+				emit(res)
+				return
+			}
 			res := runNativeProtocolQuickPing(ctx, prof, opts, tunActive)
 			res.QuickMode = string(pMode)
-			res.EndpointKey = profileCacheEndpointKey(pMode, pCustom, pProv, vpnRunning, opts.LockedIPs[prof.ID])
+			res.EndpointKey = epKey
 			res.AvailabilityOnly = pMode == probe.QuickModeAvailability
 			res = applySpikePolicy(ctx, res, opts.PrevLatencies[prof.ID], opts, func(rctx context.Context) (int, bool) {
 				lr := probe.RunProtocolHandshake(rctx, profileToProbeTarget(prof, opts.Registry), opts.Timeout, opts.Seed)
@@ -897,7 +931,7 @@ func RunRealProxyURLTestBatchWithOpts(
 		}
 		emitXGroup := func(g *xrayRouteGroup, res probe.QuickResult) {
 			pMode, pCustom, pProv := opts.effectivePingForProfile(g.rep)
-			res.EndpointKey = profileCacheEndpointKey(pMode, pCustom, pProv, vpnRunning, opts.LockedIPs[g.rep.ID])
+			res.EndpointKey = profileCacheEndpointKey(pMode, pCustom, pProv, opts.OwnVPNActive, tunActive, opts.LockedIPs[g.rep.ID])
 			if opts.Cache != nil && res.Status != probe.QuickStatusUnknown {
 				opts.Cache.Set(g.rep.ID, res)
 			}
@@ -951,7 +985,6 @@ func runDirectLightModeBatch(
 	tunActive bool,
 	onResult func(probe.QuickResult),
 ) {
-	mode := opts.QuickMode
 	jobs := make(chan Profile, len(ordered))
 	for _, p := range ordered {
 		jobs <- p
@@ -968,18 +1001,22 @@ func runDirectLightModeBatch(
 		go func() {
 			defer wg.Done()
 			for p := range jobs {
-				label := modeMethodLabel(mode, p.Protocol, opts.ProviderEndpoint)
+				pMode, pCustom, pProv := opts.effectivePingForProfile(p)
+				label := modeMethodLabel(pMode, p.Protocol, pProv)
+				epKey := profileCacheEndpointKey(pMode, pCustom, pProv, opts.OwnVPNActive, tunActive, opts.LockedIPs[p.ID])
 				if ctx.Err() != nil {
 					onResult(makeURLTestCancelledResult(p, label))
 					continue
 				}
-				if mode == probe.QuickModeTCPOnly {
+				if pMode == probe.QuickModeTCPOnly {
 					if opts.LockedIPs[p.ID] {
 						res := makeURLTestErrorResult(p, label, "blocked_by_ip_policy")
 						res.Method = probe.LayerTCP
-						res.QuickMode = string(mode)
-						res.EndpointKey = quickCacheEndpointKey(mode, opts.CustomPingURL, opts.ProviderEndpoint)
+						res.QuickMode = string(pMode)
+						res.EndpointKey = epKey
 						res.TUNActive = tunActive
+						res.OwnVPNActive = opts.OwnVPNActive
+						res.ExternalTUNActive = tunActive
 						onResult(res)
 						continue
 					}
@@ -992,23 +1029,33 @@ func runDirectLightModeBatch(
 						if ms < 1 {
 							ms = 1
 						}
+						st := probe.QuickStatusOK
+						if ms > probe.DegradedLatencyMs {
+							st = probe.QuickStatusDegraded
+						}
+						now := time.Now()
 						res := probe.QuickResult{
-							LocationID:    p.ID,
-							Name:          p.Name,
-							Protocol:      p.Protocol,
-							Target:        p.Address,
-							Method:        probe.LayerTCP,
-							MethodLabel:   label,
-							EndpointLabel: "tcp-port",
-							EndpointKey:   quickCacheEndpointKey(mode, opts.CustomPingURL, opts.ProviderEndpoint),
-							QuickMode:     string(mode),
-							TUNActive:     tunActive,
-							LatencyMs:     ms,
-							RawProbes:     []int{ms},
-							Status:        probe.QuickStatusOK,
-							HostKind:      probe.ClassifyHost(p.Address),
-							CacheSource:   probe.CacheSourceLive,
-							Timestamp:     time.Now(),
+							LocationID:        p.ID,
+							Name:              p.Name,
+							Protocol:          p.Protocol,
+							Target:            p.Address,
+							Method:            probe.LayerTCP,
+							MethodLabel:       label,
+							EndpointLabel:     "tcp-port",
+							EndpointKey:       epKey,
+							QuickMode:         string(pMode),
+							TUNActive:         tunActive,
+							OwnVPNActive:      opts.OwnVPNActive,
+							ExternalTUNActive: tunActive,
+							Slow:              ms >= probe.SlowLatencyThresholdMs,
+							LatencyMs:         ms,
+							ResponseKind:      "tcp_port",
+							RawProbes:         []int{ms},
+							Status:            st,
+							HostKind:          probe.ClassifyHost(p.Address),
+							CacheSource:       probe.CacheSourceLive,
+							Timestamp:         now,
+							TimestampUnixMs:   now.UnixMilli(),
 						}
 						res = applySpikePolicy(ctx, res, opts.PrevLatencies[p.ID], opts, func(rctx context.Context) (int, bool) {
 							rt0 := time.Now()
@@ -1031,23 +1078,31 @@ func runDirectLightModeBatch(
 					} else if ctx.Err() != nil {
 						onResult(makeURLTestCancelledResult(p, label))
 					} else {
-						res := makeURLTestErrorResult(p, label, classifyURLTestError(err))
+						code := classifyURLTestError(err)
+						res := makeURLTestErrorResult(p, label, code)
+						if code == "timeout" {
+							res.Status = probe.QuickStatusTimeout
+						}
 						res.Method = probe.LayerTCP
-						res.QuickMode = string(mode)
-						res.EndpointKey = quickCacheEndpointKey(mode, opts.CustomPingURL, opts.ProviderEndpoint)
+						res.QuickMode = string(pMode)
+						res.EndpointKey = epKey
 						res.TUNActive = tunActive
+						res.OwnVPNActive = opts.OwnVPNActive
+						res.ExternalTUNActive = tunActive
 						onResult(res)
 					}
 					continue
 				}
 
-				// QuickModeProtoHandshake: TLS SNI or native VALTIS-Aegis handshake
+				// QuickModeProtoHandshake: TLS SNI / QUIC UDP / native VALTIS-Aegis handshake
 				if opts.LockedIPs[p.ID] {
 					res := makeURLTestErrorResult(p, label, "blocked_by_ip_policy")
 					res.Method = probe.LayerTLS
-					res.QuickMode = string(mode)
-					res.EndpointKey = quickCacheEndpointKey(mode, opts.CustomPingURL, opts.ProviderEndpoint)
+					res.QuickMode = string(pMode)
+					res.EndpointKey = epKey
 					res.TUNActive = tunActive
+					res.OwnVPNActive = opts.OwnVPNActive
+					res.ExternalTUNActive = tunActive
 					onResult(res)
 					continue
 				}
@@ -1057,28 +1112,45 @@ func runDirectLightModeBatch(
 					onResult(makeURLTestCancelledResult(p, label))
 					continue
 				}
+				respKind := "tls_handshake"
+				lowProto := strings.ToLower(strings.TrimSpace(p.Protocol))
+				if lowProto == "hysteria2" || lowProto == "tuic" {
+					respKind = "quic_udp"
+				} else if lowProto == "shadowsocks" || lowProto == "socks5" || lowProto == "socks" {
+					respKind = "tcp_port"
+				}
 				if lr.Success {
 					ms := lr.LatencyMs
 					if ms < 1 {
 						ms = 1
 					}
+					st := probe.QuickStatusOK
+					if ms > probe.DegradedLatencyMs {
+						st = probe.QuickStatusDegraded
+					}
+					now := time.Now()
 					res := probe.QuickResult{
-						LocationID:    p.ID,
-						Name:          p.Name,
-						Protocol:      p.Protocol,
-						Target:        p.Address,
-						Method:        probe.LayerTLS,
-						MethodLabel:   label,
-						EndpointLabel: "handshake",
-						EndpointKey:   quickCacheEndpointKey(mode, opts.CustomPingURL, opts.ProviderEndpoint),
-						QuickMode:     string(mode),
-						TUNActive:     tunActive,
-						LatencyMs:     ms,
-						RawProbes:     []int{ms},
-						Status:        probe.QuickStatusOK,
-						HostKind:      probe.ClassifyHost(p.Address),
-						CacheSource:   probe.CacheSourceLive,
-						Timestamp:     time.Now(),
+						LocationID:        p.ID,
+						Name:              p.Name,
+						Protocol:          p.Protocol,
+						Target:            p.Address,
+						Method:            probe.LayerTLS,
+						MethodLabel:       label,
+						EndpointLabel:     "handshake",
+						EndpointKey:       epKey,
+						QuickMode:         string(pMode),
+						TUNActive:         tunActive,
+						OwnVPNActive:      opts.OwnVPNActive,
+						ExternalTUNActive: tunActive,
+						Slow:              ms >= probe.SlowLatencyThresholdMs,
+						LatencyMs:         ms,
+						ResponseKind:      respKind,
+						RawProbes:         []int{ms},
+						Status:            st,
+						HostKind:          probe.ClassifyHost(p.Address),
+						CacheSource:       probe.CacheSourceLive,
+						Timestamp:         now,
+						TimestampUnixMs:   now.UnixMilli(),
 					}
 					res = applySpikePolicy(ctx, res, opts.PrevLatencies[p.ID], opts, func(rctx context.Context) (int, bool) {
 						rlr := probe.RunProtocolHandshake(rctx, spec, opts.Timeout, opts.Seed)
@@ -1094,8 +1166,11 @@ func runDirectLightModeBatch(
 				} else {
 					res := makeURLTestErrorResult(p, label, firstNonEmpty(lr.ErrorCode, "handshake_fail"))
 					res.Method = probe.LayerTLS
-					res.QuickMode = string(mode)
+					res.QuickMode = string(pMode)
+					res.EndpointKey = epKey
 					res.TUNActive = tunActive
+					res.OwnVPNActive = opts.OwnVPNActive
+					res.ExternalTUNActive = tunActive
 					onResult(res)
 				}
 			}
@@ -1108,7 +1183,23 @@ func runXrayQuickPing(ctx context.Context, p Profile, opts URLTestOptions, tunAc
 	effMode, effCustom, effProv := opts.effectivePingForProfile(p)
 	label := modeMethodLabel(effMode, p.Protocol, effProv)
 	hostKind := probe.ClassifyHost(p.Address)
-	epKey := quickCacheEndpointKey(effMode, effCustom, effProv)
+	vpnRunning := tunActive || opts.OwnVPNActive
+	epKey := profileCacheEndpointKey(effMode, effCustom, effProv, opts.OwnVPNActive, tunActive, opts.LockedIPs[p.ID])
+	logTarget := fmt.Sprintf("%s:%d", p.Address, p.Port)
+	if opts.LockedIPs[p.ID] {
+		logTarget = "<redacted>"
+	}
+	effTimeout := opts.Timeout
+	if effMode == probe.QuickModeAvailability {
+		effTimeout = AvailabilityFastTimeout
+		if vpnRunning {
+			effTimeout = 4500 * time.Millisecond
+		}
+	} else if vpnRunning && effTimeout < ActiveVPNURLTestTimeout {
+		effTimeout = ActiveVPNURLTestTimeout
+	} else if effTimeout <= 0 {
+		effTimeout = DefaultURLTestTimeout
+	}
 
 	sc, err := StartXraySidecar(p)
 	if err == nil {
@@ -1127,8 +1218,10 @@ func runXrayQuickPing(ctx context.Context, p Profile, opts URLTestOptions, tunAc
 				}
 				return dialer.Dial(network, addr)
 			}
-			out, perr := runHTTPProbeOverDialer(ctx, dialFn, effMode, effCustom, effProv, opts.Timeout)
-			if perr != nil && ctx.Err() == nil && opts.Retries > 0 && effMode != probe.QuickModeAvailability && classifyURLTestError(perr) == "timeout" {
+			out, perr := runHTTPProbeOverDialer(ctx, dialFn, effMode, effCustom, effProv, effTimeout)
+			code1 := classifyURLTestError(perr)
+			if perr != nil && ctx.Err() == nil && opts.Retries > 0 && effMode != probe.QuickModeAvailability &&
+				(code1 == "timeout" || code1 == "eof_closed" || code1 == "reset_by_dpi") {
 				waitDelay := 200 * time.Millisecond
 				if strings.TrimSpace(p.RawXrayJSON) != "" {
 					// Give multi-outbound burstObservatory a brief beat to finish initial selection before retrying.
@@ -1141,7 +1234,7 @@ func runXrayQuickPing(ctx context.Context, p Profile, opts URLTestOptions, tunAc
 					return makeURLTestCancelledResult(p, label)
 				case <-rt.C:
 				}
-				retryBudget := opts.Timeout
+				retryBudget := effTimeout
 				if retryBudget < DefaultURLTestTimeout {
 					retryBudget = DefaultURLTestTimeout
 				}
@@ -1153,38 +1246,53 @@ func runXrayQuickPing(ctx context.Context, p Profile, opts URLTestOptions, tunAc
 			}
 			if perr == nil && out.LatencyMs > 0 {
 				st := probe.QuickStatusOK
-				if effMode != probe.QuickModeAvailability && out.LatencyMs >= probe.SlowLatencyThresholdMs {
+				if effMode != probe.QuickModeAvailability && out.LatencyMs > probe.DegradedLatencyMs {
 					st = probe.QuickStatusDegraded
 				}
 				exitIP := out.ExitIP
 				if opts.LockedIPs[p.ID] {
 					exitIP = ""
 				}
-				probe.LogDebug("[quick-xray] loc=%s target=%s:%d latency=%dms endpoint=%s status=ok",
-					p.Name, p.Address, p.Port, out.LatencyMs, out.EndpointLabel)
-				return probe.QuickResult{
-					LocationID:       p.ID,
-					Name:             p.Name,
-					Protocol:         p.Protocol,
-					Target:           p.Address,
-					Method:           probe.LayerProtocol,
-					MethodLabel:      label,
-					EndpointLabel:    out.EndpointLabel,
-					EndpointKey:      epKey,
-					QuickMode:        string(effMode),
-					AvailabilityOnly: effMode == probe.QuickModeAvailability,
-					CloudflareColo:   out.CloudflareColo,
-					ExitIP:           exitIP,
-					OutboundUsed:     "xray-sidecar",
-					TUNActive:        tunActive || opts.OwnVPNActive,
-					Slow:             effMode != probe.QuickModeAvailability && out.LatencyMs >= probe.SlowLatencyThresholdMs,
-					LatencyMs:        out.LatencyMs,
-					RawProbes:        []int{out.LatencyMs},
-					Status:           st,
-					HostKind:         hostKind,
-					CacheSource:      probe.CacheSourceLive,
-					Timestamp:        time.Now(),
+				probe.LogDebug("[quick-xray] loc=%s target=%s latency=%dms endpoint=%s status=ok",
+					p.Name, logTarget, out.LatencyMs, out.EndpointLabel)
+				now := time.Now()
+				res := probe.QuickResult{
+					LocationID:        p.ID,
+					Name:              p.Name,
+					Protocol:          p.Protocol,
+					Target:            p.Address,
+					Method:            probe.LayerProtocol,
+					MethodLabel:       label,
+					EndpointLabel:     out.EndpointLabel,
+					EndpointKey:       epKey,
+					QuickMode:         string(effMode),
+					AvailabilityOnly:  effMode == probe.QuickModeAvailability,
+					CloudflareColo:    out.CloudflareColo,
+					ExitIP:            exitIP,
+					OutboundUsed:      "xray-sidecar",
+					TUNActive:         tunActive,
+					OwnVPNActive:      opts.OwnVPNActive,
+					ExternalTUNActive: tunActive,
+					Slow:              effMode != probe.QuickModeAvailability && out.LatencyMs >= probe.SlowLatencyThresholdMs,
+					LatencyMs:         out.LatencyMs,
+					ConnectMs:         out.ConnectMs,
+					HTTPStatus:        out.HTTPStatus,
+					ConnectionReused:  out.ConnectionReused,
+					ResponseKind:      out.ResponseKind,
+					RawProbes:         []int{out.LatencyMs},
+					Status:            st,
+					HostKind:          hostKind,
+					CacheSource:       probe.CacheSourceLive,
+					Timestamp:         now,
+					TimestampUnixMs:   now.UnixMilli(),
 				}
+				return applySpikePolicy(ctx, res, opts.PrevLatencies[p.ID], opts, func(rctx context.Context) (int, bool) {
+					rout, rerr := runHTTPProbeOverDialer(rctx, dialFn, effMode, effCustom, effProv, effTimeout)
+					if rerr == nil && rout.LatencyMs > 0 {
+						return rout.LatencyMs, true
+					}
+					return -1, false
+				})
 			}
 			err = perr
 		}
@@ -1192,26 +1300,31 @@ func runXrayQuickPing(ctx context.Context, p Profile, opts URLTestOptions, tunAc
 	if ctx.Err() != nil {
 		return makeURLTestCancelledResult(p, label)
 	}
-	// Check raw TCP reachability for honest degraded diagnostics ONLY when subscription IP is not owner-locked
-	tcpOK := false
-	if !opts.LockedIPs[p.ID] && p.Address != "" && p.Port > 0 {
-		if c, derr := net.DialTimeout("tcp", net.JoinHostPort(p.Address, fmt.Sprintf("%d", p.Port)), 1200*time.Millisecond); derr == nil {
-			_ = c.Close()
-			tcpOK = true
-		}
-	}
 	errCode := classifyURLTestError(err)
+	httpStatus := extractHTTPStatus(err)
 	if err != nil && strings.Contains(strings.ToLower(err.Error()), "xray.exe") {
 		errCode = "xray_missing"
 	}
+	// Check raw TCP reachability ONLY on ambiguous timeouts (NEVER masking xray_missing/config_invalid/HTTP errors!).
+	tcpOK := false
+	if !opts.LockedIPs[p.ID] && errCode == "timeout" && p.Address != "" && p.Port > 0 && probe.ClassifyHost(p.Address) == probe.HostKindWAN {
+		if okTCP, _ := probe.CheckDirectTCPReachable(ctx, p.Address, p.Port, extractProfileSNI(p), 1200*time.Millisecond); okTCP {
+			tcpOK = true
+		}
+	}
 	res := makeURLTestErrorResult(p, label, errCode)
-	res.TUNActive = tunActive || opts.OwnVPNActive
+	if errCode == "timeout" {
+		res.Status = probe.QuickStatusTimeout
+	}
+	res.HTTPStatus = httpStatus
+	res.TUNActive = tunActive
+	res.OwnVPNActive = opts.OwnVPNActive
+	res.ExternalTUNActive = tunActive
 	res.QuickMode = string(effMode)
 	res.EndpointKey = epKey
 	res.AvailabilityOnly = effMode == probe.QuickModeAvailability
 	res.TCPFallbackOK = tcpOK
-	// NEVER upgrade a failed proxy URLTest to QuickStatusDegraded solely because bare TCP port answered!
-	probe.LogDebug("[quick-xray] loc=%s target=%s:%d err=%v tcp_ok=%v", p.Name, p.Address, p.Port, err, tcpOK)
+	probe.LogDebug("[quick-xray] loc=%s target=%s status=%s http=%d tcp_ok=%v", p.Name, logTarget, errCode, httpStatus, tcpOK)
 	return res
 }
 
@@ -1219,6 +1332,10 @@ func runNativeProtocolQuickPing(ctx context.Context, p Profile, opts URLTestOpti
 	label := nativeMethodLabel(p.Protocol)
 	spec := profileToProbeTarget(p, opts.Registry)
 	hostKind := probe.ClassifyHost(p.Address)
+	logTarget := fmt.Sprintf("%s:%d", p.Address, p.Port)
+	if opts.LockedIPs[p.ID] {
+		logTarget = "<redacted>"
+	}
 	samples := make([]int, 0, opts.Probes)
 	var lastErrCode string
 	var lastDetail string
@@ -1240,8 +1357,8 @@ func runNativeProtocolQuickPing(ctx context.Context, p Profile, opts URLTestOpti
 			if lastErrCode == "" {
 				lastErrCode = "protocol_fail"
 			}
-			probe.LogDebug("[quick] loc=%s target=%s:%d timeout=%s attempt=%d/%d result=-1 status=%s",
-				p.Name, p.Address, p.Port, opts.Timeout, attempt+1, maxAttempts, lastErrCode)
+			probe.LogDebug("[quick] loc=%s target=%s timeout=%s attempt=%d/%d result=-1 status=%s",
+				p.Name, logTarget, opts.Timeout, attempt+1, maxAttempts, lastErrCode)
 			// Hard refused/reset errors don't benefit from 3x retries; transient timeouts retry cleanly
 			if lastErrCode == "connection_refused" {
 				break
@@ -1256,34 +1373,38 @@ func runNativeProtocolQuickPing(ctx context.Context, p Profile, opts URLTestOpti
 		if lr.Detail != "" {
 			lastDetail = lr.Detail
 		}
-		probe.LogDebug("[quick] loc=%s target=%s:%d timeout=%s attempt=%d/%d result=%dms status=ok",
-			p.Name, p.Address, p.Port, opts.Timeout, attempt+1, maxAttempts, ms)
+		probe.LogDebug("[quick] loc=%s target=%s timeout=%s attempt=%d/%d result=%dms status=ok",
+			p.Name, logTarget, opts.Timeout, attempt+1, maxAttempts, ms)
 	}
 
 	if len(samples) == 0 {
 		tcpOK := false
-		if hostKind == probe.HostKindWAN {
+		if !opts.LockedIPs[p.ID] && hostKind == probe.HostKindWAN {
 			tcpOK, _ = probe.CheckDirectTCPReachable(ctx, p.Address, p.Port, spec.SNI, 1500*time.Millisecond)
 		}
 		probe.LogDebug("[quick] loc=%s final median=-1 jitter=0 tcp_fallback=%v cache=live source=native status=timeout err=%s",
 			p.Name, tcpOK, lastErrCode)
+		now := time.Now()
 		return probe.QuickResult{
-			LocationID:    p.ID,
-			Name:          p.Name,
-			Protocol:      p.Protocol,
-			Target:        p.Address,
-			Method:        probe.LayerProtocol,
-			MethodLabel:   label,
-			EndpointLabel: "native",
-			OutboundUsed:  p.Protocol,
-			TUNActive:     tunActive,
-			TCPFallbackOK: tcpOK,
-			LatencyMs:     -1,
-			Status:        probe.QuickStatusTimeout,
-			HostKind:      hostKind,
-			CacheSource:   probe.CacheSourceLive,
-			ErrorCode:     lastErrCode,
-			Timestamp:     time.Now(),
+			LocationID:        p.ID,
+			Name:              p.Name,
+			Protocol:          p.Protocol,
+			Target:            p.Address,
+			Method:            probe.LayerProtocol,
+			MethodLabel:       label,
+			EndpointLabel:     "native",
+			OutboundUsed:      p.Protocol,
+			TUNActive:         tunActive,
+			OwnVPNActive:      opts.OwnVPNActive,
+			ExternalTUNActive: tunActive,
+			TCPFallbackOK:     tcpOK,
+			LatencyMs:         -1,
+			Status:            probe.QuickStatusTimeout,
+			HostKind:          hostKind,
+			CacheSource:       probe.CacheSourceLive,
+			ErrorCode:         lastErrCode,
+			Timestamp:         now,
+			TimestampUnixMs:   now.UnixMilli(),
 		}
 	}
 
@@ -1302,24 +1423,29 @@ func runNativeProtocolQuickPing(ctx context.Context, p Profile, opts URLTestOpti
 	}
 	probe.LogDebug("[quick] loc=%s final median=%dms jitter=%dms cache=live source=native", p.Name, med, jit)
 
+	now := time.Now()
 	return probe.QuickResult{
-		LocationID:    p.ID,
-		Name:          p.Name,
-		Protocol:      p.Protocol,
-		Target:        p.Address,
-		Method:        probe.LayerProtocol,
-		MethodLabel:   methodLabel,
-		EndpointLabel: "native",
-		OutboundUsed:  p.Protocol,
-		TUNActive:     tunActive,
-		Slow:          med >= probe.SlowLatencyThresholdMs,
-		LatencyMs:     med,
-		JitterMs:      jit,
-		RawProbes:     samples,
-		Status:        st,
-		HostKind:      hostKind,
-		CacheSource:   probe.CacheSourceLive,
-		Timestamp:     time.Now(),
+		LocationID:        p.ID,
+		Name:              p.Name,
+		Protocol:          p.Protocol,
+		Target:            p.Address,
+		Method:            probe.LayerProtocol,
+		MethodLabel:       methodLabel,
+		EndpointLabel:     "native",
+		OutboundUsed:      p.Protocol,
+		TUNActive:         tunActive,
+		OwnVPNActive:      opts.OwnVPNActive,
+		ExternalTUNActive: tunActive,
+		Slow:              med >= probe.SlowLatencyThresholdMs,
+		LatencyMs:         med,
+		ResponseKind:      "native_handshake",
+		JitterMs:          jit,
+		RawProbes:         samples,
+		Status:            st,
+		HostKind:          hostKind,
+		CacheSource:       probe.CacheSourceLive,
+		Timestamp:         now,
+		TimestampUnixMs:   now.UnixMilli(),
 	}
 }
 
@@ -1445,12 +1571,17 @@ func runSingBoxURLTestGroup(
 	runCtx, cancelBox := context.WithCancel(BuildCoreContext(context.Background()))
 	defer cancelBox()
 
-	// When an external VPN TUN (e.g. Happ) is active (NOT VALTIS's own TUN, so zero self-loop risk):
-	// Pass 1 routes natively via OS/external-VPN (`auto_detect_interface: false`) so ISP-blocked foreign nodes
-	// succeed immediately in 150-400ms in strict top-down order instead of stalling 6s each on physical Wi-Fi!
-	// Pass 2 retries ONLY Pass-1 timeouts via physical NIC (`auto_detect_interface: true`) for RU-only bridges.
-	// When VALTIS's own TUN is active or no external TUN exists, Pass 1 keeps `auto_detect_interface: true` (zero self-loop).
+	// When an external VPN TUN (e.g. Happ) is actively routing traffic (NOT VALTIS's own TUN):
+	// Pass 1 routes natively via OS/external-VPN (`auto_detect_interface: false`, `dns-local`).
+	// Pass 2 retries ALL Pass-1 timeouts AND transient network/DNS errors via physical NIC (`auto_detect_interface: true`) + DoH (`8.8.8.8`).
+	// When VPN is completely OFF (`!tunActive && !opts.OwnVPNActive`): Pass 1 uses `dns-local` (OS/ISP DNS, immune to RU ISP UDP 1.1.1.1 blocks!),
+	// and Pass 2 automatically retries any `dns_fail` / `fakeip_dns_detected` over DoH (`https://8.8.8.8/dns-query`).
+	// When VALTIS's own TUN is active (`opts.OwnVPNActive`): Pass 1 uses `auto_detect_interface: true` + `dns-doh-google` (zero self-loop & zero FakeDNS leak).
 	externalTUNFallback := tunActive && !opts.OwnVPNActive
+	pass1DNSFinal := "dns-local"
+	if opts.OwnVPNActive {
+		pass1DNSFinal = "dns-doh-google"
+	}
 	doc := map[string]any{
 		"log": map[string]any{
 			"level": "error",
@@ -1458,17 +1589,17 @@ func runSingBoxURLTestGroup(
 		"dns": map[string]any{
 			"servers": []map[string]any{
 				{"type": "local", "tag": "dns-local"},
-				{"type": "udp", "tag": "dns-cf", "server": "1.1.1.1"},
+				{"type": "https", "tag": "dns-doh-google", "server": "8.8.8.8", "path": "/dns-query"},
 				{"type": "udp", "tag": "dns-google", "server": "8.8.8.8"},
 			},
-			"final": "dns-local",
+			"final": pass1DNSFinal,
 		},
 		"inbounds":  []map[string]any{},
 		"outbounds": validOutbounds,
 		"route": map[string]any{
 			"final":                   "direct",
 			"auto_detect_interface":   !externalTUNFallback,
-			"default_domain_resolver": "dns-local",
+			"default_domain_resolver": pass1DNSFinal,
 		},
 	}
 	if len(validEndpoints) > 0 {
@@ -1511,14 +1642,7 @@ func runSingBoxURLTestGroup(
 		return
 	}
 
-	// Run diagnostic DNS pre-flight asynchronously so probes start immediately at t=0ms (<500ms first results).
-	go func() {
-		dnsCheckCtx, dnsCancel := context.WithTimeout(ctx, 1200*time.Millisecond)
-		defer dnsCancel()
-		if _, dnsLookupErr := net.DefaultResolver.LookupHost(dnsCheckCtx, "cp.cloudflare.com"); dnsLookupErr != nil && ctx.Err() == nil {
-			probe.LogDebug("[quick] dns_preflight host=cp.cloudflare.com status=dns_fail err=%v (falling back to IP trace endpoint when needed)", dnsLookupErr)
-		}
-	}()
+	// Pass-1 DNS/network errors are retried cleanly in Pass 2 over DoH (`https://8.8.8.8/dns-query`).
 
 	heavyHosts := make(map[string]bool)
 	for hk, cnt := range hostUniqueRoutes {
@@ -1579,13 +1703,19 @@ func runSingBoxURLTestGroup(
 			var res probe.QuickResult
 			if isSharedHost && pacer.isDeadHost(hostKey) {
 				// Host already verified unreachable (2 consecutive full timeouts + TCP unreachable)
-				probe.LogDebug("[quick] loc=%s target=%s:%d host_circuit_open=true status=timeout",
-					item.rep.Name, item.rep.Address, item.rep.Port)
+				logTarget := fmt.Sprintf("%s:%d", item.rep.Address, item.rep.Port)
+				resTarget := item.rep.Address
+				if opts.LockedIPs[item.rep.ID] {
+					logTarget = "<redacted>"
+					resTarget = ""
+				}
+				probe.LogDebug("[quick] loc=%s target=%s host_circuit_open=true status=timeout",
+					item.rep.Name, logTarget)
 				res = probe.QuickResult{
 					LocationID:    item.rep.ID,
 					Name:          item.rep.Name,
 					Protocol:      item.rep.Protocol,
-					Target:        item.rep.Address,
+					Target:        resTarget,
 					Method:        probe.LayerProtocol,
 					MethodLabel:   urlTestMethodLabel(item.rep.Protocol, opts.ProviderEndpoint),
 					EndpointLabel: buildEndpointChain(opts.ProviderEndpoint)[0].label,
@@ -1617,7 +1747,12 @@ func runSingBoxURLTestGroup(
 			if releaseHost != nil {
 				releaseHost()
 			}
-			if externalTUNFallback && res.Status == probe.QuickStatusTimeout && ctx.Err() == nil {
+			isTransientPass1Err := res.Status == probe.QuickStatusTimeout ||
+				(res.Status == probe.QuickStatusError && (res.ErrorCode == "dns_fail" || res.ErrorCode == "fakeip_dns_detected" ||
+					res.ErrorCode == "eof_closed" || res.ErrorCode == "reset_by_dpi" || res.ErrorCode == "proxy_unreachable"))
+			isVPNOffDNSErr := !opts.OwnVPNActive && !tunActive && !externalTUNFallback && res.Status == probe.QuickStatusError &&
+				(res.ErrorCode == "dns_fail" || res.ErrorCode == "fakeip_dns_detected")
+			if ((externalTUNFallback && isTransientPass1Err) || isVPNOffDNSErr) && ctx.Err() == nil {
 				fallbackMu.Lock()
 				deferredTimeouts = append(deferredTimeouts, deferredTimeout{grp: item, firstRes: res})
 				fallbackMu.Unlock()
@@ -1638,8 +1773,8 @@ func runSingBoxURLTestGroup(
 	case <-time.After(2 * time.Second):
 	}
 
-	// Pass 2 (External VPN TUN fallback only): retry pass-1 timed-out groups via physical NIC
-	// (`auto_detect_interface: true`) so RU-only bridges blocked by an external foreign VPN still succeed.
+	// Pass 2: retry deferred Pass-1 failures over physical NIC (`auto_detect_interface: true`) with DoH (`https://8.8.8.8/dns-query`)
+	// covering BOTH external-TUN fallback (RU-only bridges) AND VPN-OFF DNS failures (ISP/FakeDNS hijacks)!
 	if len(deferredTimeouts) > 0 {
 		if ctx.Err() != nil {
 			for _, dt := range deferredTimeouts {
@@ -1647,13 +1782,7 @@ func runSingBoxURLTestGroup(
 			}
 			return
 		}
-		if opts.OwnVPNActive || len(tunnel.DetectActiveExternalTUNAdapters()) == 0 {
-			for _, dt := range deferredTimeouts {
-				emitGroup(dt.grp, dt.firstRes)
-			}
-			return
-		}
-		probe.LogDebug("[quick] external_tun_fallback retrying=%d mode=physical_nic", len(deferredTimeouts))
+		probe.LogDebug("[quick] pass2_fallback retrying=%d external_tun=%v dns=doh_google", len(deferredTimeouts), externalTUNFallback)
 		fbOutbounds := make([]map[string]any, 0, len(deferredTimeouts)+1)
 		fbEndpoints := make([]map[string]any, 0)
 		for _, dt := range deferredTimeouts {
@@ -1669,17 +1798,18 @@ func runSingBoxURLTestGroup(
 			"log": map[string]any{"level": "error"},
 			"dns": map[string]any{
 				"servers": []map[string]any{
+					{"type": "https", "tag": "dns-doh-google", "server": "8.8.8.8", "path": "/dns-query"},
+					{"type": "udp", "tag": "dns-google", "server": "8.8.8.8"},
 					{"type": "local", "tag": "dns-local"},
-					{"type": "udp", "tag": "dns-cf", "server": "1.1.1.1"},
 				},
-				"final": "dns-local",
+				"final": "dns-doh-google",
 			},
 			"inbounds":  []map[string]any{},
 			"outbounds": fbOutbounds,
 			"route": map[string]any{
 				"final":                   "direct",
 				"auto_detect_interface":   true,
-				"default_domain_resolver": "dns-local",
+				"default_domain_resolver": "dns-doh-google",
 			},
 		}
 		if len(fbEndpoints) > 0 {
@@ -1782,7 +1912,7 @@ func runOneOutboundURLTest(
 	mode, customURL, providerEP := opts.effectivePingForProfile(p)
 	label := modeMethodLabel(mode, p.Protocol, providerEP)
 	vpnRunning := tunActive || opts.OwnVPNActive
-	epKey := profileCacheEndpointKey(mode, customURL, providerEP, vpnRunning, opts.LockedIPs[p.ID])
+	epKey := profileCacheEndpointKey(mode, customURL, providerEP, opts.OwnVPNActive, tunActive, opts.LockedIPs[p.ID])
 
 	if ctx.Err() != nil {
 		return makeURLTestCancelledResult(p, label)
@@ -1819,31 +1949,47 @@ func runOneOutboundURLTest(
 	if opts.LockedIPs[p.ID] {
 		logTarget = "<redacted>"
 	}
-	// MEDIUM #14 + #25 fix: bind ALL samples of this profile to ONE bounded deadline and pin subsequent samples to the winning endpoint!
-	profBudget := opts.Timeout
+	// Compute per-profile effective timeout based on THIS profile's effective mode (respecting per-sub LockPing/SubPingModes!)
+	effTimeout := opts.Timeout
+	if mode == probe.QuickModeAvailability {
+		if effTimeout <= 0 || effTimeout == DefaultURLTestTimeout || effTimeout == ActiveVPNURLTestTimeout {
+			effTimeout = AvailabilityFastTimeout
+			if vpnRunning {
+				effTimeout = 4500 * time.Millisecond
+			}
+		}
+	} else if effTimeout <= 0 || effTimeout == AvailabilityFastTimeout {
+		effTimeout = DefaultURLTestTimeout
+		if vpnRunning {
+			effTimeout = ActiveVPNURLTestTimeout
+		}
+	}
+
+	// Bind ALL samples of this profile to ONE bounded deadline and pin subsequent samples to the winning endpoint!
+	profBudget := effTimeout
 	if targetProbes > 1 {
-		profBudget = opts.Timeout + 1500*time.Millisecond
+		profBudget = effTimeout + 1500*time.Millisecond
 	}
 	profCtx, profCancel := context.WithTimeout(ctx, profBudget)
 	defer profCancel()
 
 	// Attempt #1: under ONE unified per-profile budget.
-	out1, err1 := runHTTPProbeOverDialer(profCtx, dialFn, mode, customURL, providerEP, opts.Timeout)
+	out1, err1 := runHTTPProbeOverDialer(profCtx, dialFn, mode, customURL, providerEP, effTimeout)
 	if ctx.Err() != nil {
 		return makeURLTestCancelledResult(p, label)
 	}
 	if err1 == nil && out1.LatencyMs > 0 {
 		samples = append(samples, out1.LatencyMs)
 		winningOut = out1
-		probe.LogDebug("[quick] loc=%s target=%s mode=%s endpoint=%s outbound=%s result=%dms status=ok",
-			p.Name, logTarget, mode, out1.EndpointLabel, tag, out1.LatencyMs)
+		probe.LogDebug("[quick] loc=%s target=%s mode=%s endpoint=%s outbound=%s result=%dms connect=%dms reused=%v http=%d status=ok",
+			p.Name, logTarget, mode, out1.EndpointLabel, tag, out1.LatencyMs, out1.ConnectMs, out1.ConnectionReused, out1.HTTPStatus)
 	} else {
 		lastErr = err1
 		code1 := classifyURLTestError(err1)
-		probe.LogDebug("[quick] loc=%s target=%s mode=%s outbound=%s result=fail status=%s",
-			p.Name, logTarget, mode, tag, code1)
-		// Single clean retry on transient timeout (eliminates VPN-ON / burst handshake flake without slowing dead nodes)
-		if code1 == "timeout" && opts.Retries > 0 && mode != probe.QuickModeAvailability && ctx.Err() == nil {
+		probe.LogDebug("[quick] loc=%s target=%s mode=%s outbound=%s result=fail status=%s http=%d",
+			p.Name, logTarget, mode, tag, code1, extractHTTPStatus(err1))
+		// Single clean retry on transient timeout/reset/EOF (eliminates VPN-ON / burst handshake flake without slowing dead nodes)
+		if (code1 == "timeout" || code1 == "eof_closed" || code1 == "reset_by_dpi") && opts.Retries > 0 && mode != probe.QuickModeAvailability && ctx.Err() == nil {
 			retryTimer := time.NewTimer(150 * time.Millisecond)
 			select {
 			case <-ctx.Done():
@@ -1851,7 +1997,7 @@ func runOneOutboundURLTest(
 				return makeURLTestCancelledResult(p, label)
 			case <-retryTimer.C:
 			}
-			retryBudget := opts.Timeout
+			retryBudget := effTimeout
 			if retryBudget < DefaultURLTestTimeout {
 				retryBudget = DefaultURLTestTimeout
 			}
@@ -1876,18 +2022,22 @@ func runOneOutboundURLTest(
 	// Pin additional samples strictly to the winning endpoint URL under the remaining profile deadline
 	// so Smart Universal NEVER mixes latencies from two different endpoints!
 	for len(samples) > 0 && len(samples) < targetProbes && samples[0] < 1200 {
-		rem := time.Until(deadlineOr(profCtx, time.Now().Add(opts.Timeout)))
+		rem := time.Until(deadlineOr(profCtx, time.Now().Add(effTimeout)))
 		if rem < 250*time.Millisecond || ctx.Err() != nil {
 			break
 		}
 		var out2 httpProbeOutcome
 		var err2 error
 		if winningOut.EndpointURL != "" {
-			ms2, _, _, serr := runSingleHTTPProbe(profCtx, dialFn, winningOut.EndpointURL, rem, winningOut.Expectation)
-			if serr == nil && ms2 > 0 {
-				out2 = httpProbeOutcome{LatencyMs: ms2}
+			if mode == probe.QuickModeSmartUniversal || mode == probe.QuickModeClashUnified || mode == probe.QuickModeCustomCF {
+				out2, err2 = runWarmKeepAliveHTTPProbe(profCtx, dialFn, winningOut.EndpointURL, rem, winningOut.Expectation, "VALTIS/1.5 Probe", mode == probe.QuickModeCustomCF)
 			} else {
-				err2 = serr
+				ms2, _, _, serr := runSingleHTTPProbe(profCtx, dialFn, winningOut.EndpointURL, rem, winningOut.Expectation)
+				if serr == nil && ms2 > 0 {
+					out2 = httpProbeOutcome{LatencyMs: ms2}
+				} else {
+					err2 = serr
+				}
 			}
 		} else {
 			out2, err2 = runHTTPProbeOverDialer(profCtx, dialFn, mode, customURL, providerEP, rem)
@@ -1904,43 +2054,51 @@ func runOneOutboundURLTest(
 
 	if len(samples) == 0 {
 		code := classifyURLTestError(lastErr)
+		httpStatus := extractHTTPStatus(lastErr)
 		status := probe.QuickStatusError
 		if code == "timeout" {
 			status = probe.QuickStatusTimeout
 		}
-		// Run physical-NIC TCP/TLS reachability check ONLY on ambiguous timeout errors (never masking hard protocol/DNS/HTTP errors
-		// and strictly respecting LockedIPs!). Never mark a failed proxy as QuickStatusDegraded when URLTest failed!
+		// Run physical-NIC TCP/TLS reachability check ONLY on ambiguous timeout errors in full ping modes
+		// (skip in availability_only to stay strictly inside the 3.5s/4.5s budget, and strictly respect LockedIPs!).
 		tcpOK := false
-		if !opts.LockedIPs[p.ID] && code == "timeout" && ctx.Err() == nil && probe.ClassifyHost(p.Address) == probe.HostKindWAN {
+		if mode != probe.QuickModeAvailability && !opts.LockedIPs[p.ID] && code == "timeout" && ctx.Err() == nil && probe.ClassifyHost(p.Address) == probe.HostKindWAN {
 			tcpOK, _ = probe.CheckDirectTCPReachable(ctx, p.Address, p.Port, extractProfileSNI(p), 1200*time.Millisecond)
 		}
 		eps := buildModeEndpoints(mode, customURL, providerEP)
 		epLabel := "cloudflare"
 		if len(eps) > 0 {
 			epLabel = eps[0].label
+		} else if mode == probe.QuickModeCustomCF {
+			epLabel = "custom-cf"
 		}
-		probe.LogDebug("[quick] loc=%s final median=-1 jitter=0 outbound=%s tcp_fallback=%v status=%s err=%s",
-			p.Name, tag, tcpOK, status, code)
+		probe.LogDebug("[quick] loc=%s final median=-1 jitter=0 outbound=%s tcp_fallback=%v status=%s http=%d err=%s",
+			p.Name, tag, tcpOK, status, httpStatus, code)
+		now := time.Now()
 		return probe.QuickResult{
-			LocationID:       p.ID,
-			Name:             p.Name,
-			Protocol:         p.Protocol,
-			Target:           p.Address,
-			Method:           probe.LayerProtocol,
-			MethodLabel:      label,
-			EndpointLabel:    epLabel,
-			EndpointKey:      epKey,
-			QuickMode:        string(mode),
-			AvailabilityOnly: mode == probe.QuickModeAvailability,
-			OutboundUsed:     tag,
-			TUNActive:        vpnRunning,
-			TCPFallbackOK:    tcpOK,
-			LatencyMs:        -1,
-			Status:           status,
-			HostKind:         probe.ClassifyHost(p.Address),
-			CacheSource:      probe.CacheSourceLive,
-			ErrorCode:        code,
-			Timestamp:        time.Now(),
+			LocationID:        p.ID,
+			Name:              p.Name,
+			Protocol:          p.Protocol,
+			Target:            p.Address,
+			Method:            probe.LayerProtocol,
+			MethodLabel:       label,
+			EndpointLabel:     epLabel,
+			EndpointKey:       epKey,
+			QuickMode:         string(mode),
+			AvailabilityOnly:  mode == probe.QuickModeAvailability,
+			OutboundUsed:      tag,
+			TUNActive:         tunActive,
+			OwnVPNActive:      opts.OwnVPNActive,
+			ExternalTUNActive: tunActive,
+			TCPFallbackOK:     tcpOK,
+			LatencyMs:         -1,
+			HTTPStatus:        httpStatus,
+			Status:            status,
+			HostKind:          probe.ClassifyHost(p.Address),
+			CacheSource:       probe.CacheSourceLive,
+			ErrorCode:         code,
+			Timestamp:         now,
+			TimestampUnixMs:   now.UnixMilli(),
 		}
 	}
 
@@ -1953,35 +2111,58 @@ func runOneOutboundURLTest(
 	if mode != probe.QuickModeAvailability && med > probe.DegradedLatencyMs {
 		status = probe.QuickStatusDegraded
 	}
-	probe.LogDebug("[quick] loc=%s final median=%dms jitter=%dms endpoint=%s outbound=%s",
-		p.Name, med, jit, winningOut.EndpointLabel, tag)
+	probe.LogDebug("[quick] loc=%s final median=%dms connect=%dms reused=%v jitter=%dms endpoint=%s outbound=%s",
+		p.Name, med, winningOut.ConnectMs, winningOut.ConnectionReused, jit, winningOut.EndpointLabel, tag)
 
+	now := time.Now()
 	res := probe.QuickResult{
-		LocationID:       p.ID,
-		Name:             p.Name,
-		Protocol:         p.Protocol,
-		Target:           p.Address,
-		Method:           probe.LayerProtocol,
-		MethodLabel:      label,
-		EndpointLabel:    winningOut.EndpointLabel,
-		EndpointKey:      epKey,
-		QuickMode:        string(mode),
-		AvailabilityOnly: mode == probe.QuickModeAvailability,
-		CloudflareColo:   winningOut.CloudflareColo,
-		ExitIP:           winningOut.ExitIP,
-		OutboundUsed:     tag,
-		TUNActive:        vpnRunning,
-		Slow:             mode != probe.QuickModeAvailability && med >= probe.SlowLatencyThresholdMs,
-		LatencyMs:        med,
-		JitterMs:         jit,
-		RawProbes:        samples,
-		Status:           status,
-		HostKind:         probe.ClassifyHost(p.Address),
-		CacheSource:      probe.CacheSourceLive,
-		Timestamp:        time.Now(),
+		LocationID:        p.ID,
+		Name:              p.Name,
+		Protocol:          p.Protocol,
+		Target:            p.Address,
+		Method:            probe.LayerProtocol,
+		MethodLabel:       label,
+		EndpointLabel:     winningOut.EndpointLabel,
+		EndpointKey:       epKey,
+		QuickMode:         string(mode),
+		AvailabilityOnly:  mode == probe.QuickModeAvailability,
+		CloudflareColo:    winningOut.CloudflareColo,
+		ExitIP:            winningOut.ExitIP,
+		OutboundUsed:      tag,
+		TUNActive:         tunActive,
+		OwnVPNActive:      opts.OwnVPNActive,
+		ExternalTUNActive: tunActive,
+		Slow:              mode != probe.QuickModeAvailability && med >= probe.SlowLatencyThresholdMs,
+		LatencyMs:         med,
+		ConnectMs:         winningOut.ConnectMs,
+		HTTPStatus:        winningOut.HTTPStatus,
+		ConnectionReused:  winningOut.ConnectionReused,
+		ResponseKind:      winningOut.ResponseKind,
+		JitterMs:          jit,
+		RawProbes:         samples,
+		Status:            status,
+		HostKind:          probe.ClassifyHost(p.Address),
+		CacheSource:       probe.CacheSourceLive,
+		Timestamp:         now,
+		TimestampUnixMs:   now.UnixMilli(),
 	}
+	// Pin spike recheck strictly to the exact winning endpoint URL & measurement method (never switches endpoints!).
 	return applySpikePolicy(ctx, res, opts.PrevLatencies[p.ID], opts, func(rctx context.Context) (int, bool) {
-		rout, rerr := runHTTPProbeOverDialer(rctx, dialFn, mode, customURL, providerEP, opts.Timeout)
+		if winningOut.EndpointURL != "" {
+			if mode == probe.QuickModeClashUnified || mode == probe.QuickModeSmartUniversal || mode == probe.QuickModeCustomCF {
+				rout, rerr := runWarmKeepAliveHTTPProbe(rctx, dialFn, winningOut.EndpointURL, effTimeout, winningOut.Expectation, "VALTIS/1.5 Recheck", mode == probe.QuickModeCustomCF)
+				if rerr == nil && rout.LatencyMs > 0 {
+					return rout.LatencyMs, true
+				}
+				return -1, false
+			}
+			rms, _, _, rerr := runSingleHTTPProbe(rctx, dialFn, winningOut.EndpointURL, effTimeout, winningOut.Expectation)
+			if rerr == nil && rms > 0 {
+				return rms, true
+			}
+			return -1, false
+		}
+		rout, rerr := runHTTPProbeOverDialer(rctx, dialFn, mode, customURL, providerEP, effTimeout)
 		if rerr == nil && rout.LatencyMs > 0 {
 			return rout.LatencyMs, true
 		}
@@ -2036,9 +2217,37 @@ func classifyURLTestError(err error) string {
 	if err == nil {
 		return "timeout"
 	}
-	l := strings.ToLower(err.Error())
+	var pe *httpProbeError
+	if errors.As(err, &pe) && pe != nil && strings.TrimSpace(pe.Code) != "" {
+		return pe.Code
+	}
+	// Unwrap *url.Error first so path segments like "/dns/204" in the URL never hijack error classification!
+	inner := err
+	var ue *url.Error
+	if errors.As(err, &ue) && ue != nil && ue.Err != nil {
+		inner = ue.Err
+	}
+	if errors.Is(inner, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	var dnsErr *net.DNSError
+	if errors.As(inner, &dnsErr) {
+		if dnsErr.IsTimeout {
+			return "timeout"
+		}
+		return "dns_fail"
+	}
+	var netErr net.Error
+	if errors.As(inner, &netErr) && netErr.Timeout() {
+		return "timeout"
+	}
+	l := strings.ToLower(inner.Error())
 	switch {
-	case strings.Contains(l, "no such host"), strings.Contains(l, "server misbehaving"), strings.Contains(l, "dns"), strings.Contains(l, "lookup "):
+	case strings.Contains(l, "fakeip_dns_detected"):
+		return "fakeip_dns_detected"
+	case strings.Contains(l, "custom_url_missing"):
+		return "custom_url_missing"
+	case strings.Contains(l, "no such host"), strings.Contains(l, "server misbehaving"), strings.Contains(l, "lookup "):
 		return "dns_fail"
 	case strings.Contains(l, "v2ray-http-upgrade"), strings.Contains(l, "unexpected status"):
 		return "unsupported_transport"

@@ -69,9 +69,13 @@ func detectWindowsModel() string {
 }
 
 func readRegString(root registry.Key, path, name string) string {
-	k, err := registry.OpenKey(root, path, registry.QUERY_VALUE)
+	// Read 64-bit registry view even from 32-bit x86 builds so MachineGuid HWID stays identical across architectures.
+	k, err := registry.OpenKey(root, path, registry.QUERY_VALUE|registry.WOW64_64KEY)
 	if err != nil {
-		return ""
+		k, err = registry.OpenKey(root, path, registry.QUERY_VALUE)
+		if err != nil {
+			return ""
+		}
 	}
 	defer k.Close()
 	val, _, err := k.GetStringValue(name)

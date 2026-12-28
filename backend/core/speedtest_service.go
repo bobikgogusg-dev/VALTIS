@@ -2,7 +2,7 @@ package core
 
 import (
 	"context"
-	"fmt"
+	"strings"
 
 	"valtis-next/backend/speedtest"
 	"valtis-next/backend/state"
@@ -20,26 +20,32 @@ func (s *CoreService) ensureSpeedRunner() {
 func (s *CoreService) RunFullSpeedTest() (speedtest.Result, error) {
 	s.ensureSpeedRunner()
 	s.ensureDiagnostics()
+	proxyURL := ""
+	if s.engine != nil && s.engine.Status().State == state.StateConnected {
+		// Uses active HTTP/SOCKS5 inbound with auth when in proxy/mixed mode, or empty (OS TUN) when in TUN mode (13m2)!
+		proxyURL = s.activeLocalSubscriptionProxyURL()
+	}
 	s.mu.Lock()
 	if s.speedCancel != nil {
 		s.speedCancel()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	s.speedRunSeq++
+	mySeq := s.speedRunSeq
 	s.speedCancel = cancel
-	proxyURL := ""
 	proto := s.settings.PreferredProto
 	srvName := "Direct"
-	if s.engine != nil && s.engine.Status().State == state.StateConnected {
-		port := s.settings.MixedPort
-		if port <= 0 {
-			port = 2080
-		}
-		proxyURL = fmt.Sprintf("http://127.0.0.1:%d", port)
+	targetID := strings.TrimSpace(s.runningProfileID)
+	if targetID == "" {
+		targetID = strings.TrimSpace(s.activeProfileID)
 	}
 	for _, p := range s.profiles {
-		if p.ID == s.activeProfileID {
+		if p.ID == targetID {
 			proto = p.Protocol
 			srvName = p.Name
+			if s.isSubIPLockedLocked(p.SubID) {
+				srvName = scrubLockedProfileName(srvName, p.Address)
+			}
 			break
 		}
 	}
@@ -47,7 +53,9 @@ func (s *CoreService) RunFullSpeedTest() (speedtest.Result, error) {
 
 	res, err := s.speedRunner.Run(ctx, proto, srvName, proxyURL)
 	s.mu.Lock()
-	s.speedCancel = nil
+	if s.speedRunSeq == mySeq {
+		s.speedCancel = nil
+	}
 	s.mu.Unlock()
 	if err == nil && s.diagStats != nil {
 		s.diagStats.RecordSpeed(res.DownloadMbps)

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"valtis-next/backend/autoswitch"
 )
 
 const (
@@ -34,7 +36,7 @@ type NotificationSettings struct {
 	NotifyErrors       bool              `json:"notifyErrors"`
 	NotifySubscription bool              `json:"notifySubscription"`
 	NotifyDegradation  bool              `json:"notifyDegradation"`
-	SoundPreset        string            `json:"soundPreset,omitempty"`      // "minimal" | "soft" | "tech" | "classic" | "silent"
+	SoundPreset        string            `json:"soundPreset,omitempty"`      // "glass" (default) | "soft" | "minimal" | "tech" | "classic" | "silent"
 	SoundVolume        int               `json:"soundVolume,omitempty"`      // 0..100 (default 75)
 	CustomSounds       map[string]string `json:"customSounds,omitempty"`     // event -> stored filename in <storageDir>/sounds/
 	ToastPosition      string            `json:"toastPosition,omitempty"`    // "bottom-right" | "top-right" | "bottom-left" | "top-left"
@@ -57,20 +59,20 @@ func cloneNotificationSettings(in NotificationSettings) NotificationSettings {
 	return out
 }
 
-// DefaultNotificationSettings returns safe defaults: Toast ON, Windows ON, Sound OFF, Tray ON.
+// DefaultNotificationSettings returns modern defaults: Toast ON, Windows ON, Studio Sound ON (glass), Tray ON.
 func DefaultNotificationSettings() NotificationSettings {
 	return NotificationSettings{
 		ToastInApp:         true,
 		WindowsNative:      true,
-		SoundEffects:       false,
+		SoundEffects:       true,
 		TrayNotifications:  true,
 		NotifyConnect:      true,
 		NotifyDisconnect:   true,
 		NotifyErrors:       true,
 		NotifySubscription: true,
 		NotifyDegradation:  true,
-		SoundPreset:        "minimal",
-		SoundVolume:        75,
+		SoundPreset:        "glass",
+		SoundVolume:        70,
 		CustomSounds:       map[string]string{},
 		ToastPosition:      "bottom-right",
 		ToastDurationSec:   4,
@@ -81,12 +83,11 @@ func DefaultNotificationSettings() NotificationSettings {
 
 func normalizeNotificationSettings(in NotificationSettings) NotificationSettings {
 	out := cloneNotificationSettings(in)
-	out.ToastInApp = true
 	switch strings.ToLower(strings.TrimSpace(out.SoundPreset)) {
-	case "minimal", "soft", "tech", "classic", "silent":
+	case "glass", "minimal", "soft", "tech", "classic", "silent":
 		out.SoundPreset = strings.ToLower(strings.TrimSpace(out.SoundPreset))
 	default:
-		out.SoundPreset = "minimal"
+		out.SoundPreset = "glass"
 	}
 	if out.SoundVolume < 0 || out.SoundVolume > 100 {
 		out.SoundVolume = 75
@@ -120,7 +121,7 @@ func normalizeNotificationSettings(in NotificationSettings) NotificationSettings
 
 func normalizeSoundEventKey(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "connect", "connected", "disconnect", "error", "subscription", "degradation":
+	case "connect", "connected", "disconnect", "switch", "error", "subscription", "announcement", "degradation":
 		return strings.ToLower(strings.TrimSpace(raw))
 	default:
 		return ""
@@ -423,28 +424,49 @@ func (s *CoreService) applyCustomTemplateLocked(kind, title, message string) (st
 	return tpl, message
 }
 
+func (s *CoreService) isEventKindEnabledLocked(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "connect", "connected", "success":
+		return s.notifyCfg.NotifyConnect
+	case "disconnect", "disconnected":
+		return s.notifyCfg.NotifyDisconnect
+	case "error", "err":
+		return s.notifyCfg.NotifyErrors
+	case "subscription":
+		return s.notifyCfg.NotifySubscription
+	case "degradation", "warning", "warn", "autoswitch":
+		return s.notifyCfg.NotifyDegradation
+	default:
+		return true
+	}
+}
+
 // NotifyUser emits an in-app toast event and (subject to settings + DND + 30s per-type rate limit)
 // triggers a native Windows notification.
 func (s *CoreService) NotifyUser(kind, title, message string) {
 	s.mu.Lock()
 	s.ensureNotificationStateLocked()
 	title, message = s.applyCustomTemplateLocked(kind, title, message)
+	eventEnabled := s.isEventKindEnabledLocked(kind)
+	toastEnabled := s.notifyCfg.ToastInApp
 	sendNative := s.shouldSendNativeLocked(kind)
 	dnd := s.notifyCfg.DoNotDisturb
 	notifier := s.nativeNotifier
 	ts := s.notifyNow()
 	s.mu.Unlock()
 
-	if dnd {
+	if dnd || !eventEnabled {
 		return
 	}
 
-	s.emitProbeEvent("valtis:notification", NotificationEvent{
-		Kind:      kind,
-		Title:     title,
-		Message:   message,
-		Timestamp: ts,
-	})
+	if toastEnabled {
+		s.emitProbeEvent("valtis:notification", NotificationEvent{
+			Kind:      kind,
+			Title:     title,
+			Message:   message,
+			Timestamp: ts,
+		})
+	}
 
 	if sendNative && notifier != nil {
 		id := fmt.Sprintf("valtis-%s-%d", strings.ToLower(kind), ts.UnixNano())
@@ -485,6 +507,10 @@ func (s *CoreService) GetTopFastestProfiles(limit int) []Profile {
 	}
 	items := make([]scored, 0, len(profs))
 	for i, p := range profs {
+		// Exclude paid/quota LTE locations from quick-switch top fastest list (LTE is manual-only, 12m8).
+		if autoswitch.IsLTELocationName(p.Name) {
+			continue
+		}
 		lat := p.LatencyMs
 		dead := false
 		if pr, ok := probeRes[p.ID]; ok {

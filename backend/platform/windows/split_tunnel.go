@@ -87,8 +87,12 @@ func (m *SplitTunnelManager) Update(next SplitTunnelConfig) (SplitTunnelConfig, 
 	if err != nil {
 		return m.copyConfigLocked(), err
 	}
+	// Never let unprivileged callers self-lock via Update(); preserve existing Locked state.
+	norm.Locked = m.cfg.Locked
+	prev := m.copyConfigLocked()
 	m.cfg = norm
 	if err := m.saveLocked(); err != nil {
+		m.cfg = prev
 		return m.copyConfigLocked(), err
 	}
 	return m.copyConfigLocked(), nil
@@ -99,13 +103,16 @@ func (m *SplitTunnelManager) ApplyProviderPolicy(mode SplitMode, procs []string,
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	norm, err := normalizeSplitConfig(SplitTunnelConfig{Mode: mode, Processes: procs})
-	if err == nil {
-		m.cfg = norm
+	if err != nil {
+		return
 	}
-	m.cfg.Locked = locked
+	norm.Locked = locked
+	m.cfg = norm
 }
 
 // ShouldUseTunnel evaluates whether a process (name or full path) should be routed through VPN.
+// When a configured rule specifies a full path (contains path separator), requires an exact full-path match
+// so untrusted binaries with the same basename in another folder cannot spoof it.
 func (m *SplitTunnelManager) ShouldUseTunnel(processNameOrPath string) bool {
 	m.mu.RLock()
 	mode := m.cfg.Mode
@@ -116,14 +123,21 @@ func (m *SplitTunnelManager) ShouldUseTunnel(processNameOrPath string) bool {
 		return true
 	}
 	base := strings.ToLower(strings.TrimSpace(filepath.Base(processNameOrPath)))
-	full := strings.ToLower(strings.TrimSpace(processNameOrPath))
+	full := strings.ToLower(strings.TrimSpace(filepath.Clean(processNameOrPath)))
 	matched := false
 	for _, p := range procs {
 		pl := strings.ToLower(strings.TrimSpace(p))
 		if pl == "" {
 			continue
 		}
-		if base == pl || full == pl || strings.EqualFold(filepath.Base(pl), base) {
+		if strings.ContainsAny(pl, `/\`) {
+			if full == strings.ToLower(filepath.Clean(pl)) {
+				matched = true
+				break
+			}
+			continue
+		}
+		if base == pl {
 			matched = true
 			break
 		}
@@ -214,12 +228,37 @@ func (m *SplitTunnelManager) saveLocked() error {
 	if m.filePath == "" {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(m.filePath), 0o700); err != nil {
+	dir := filepath.Dir(m.filePath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(m.cfg, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(m.filePath, data, 0o600)
+	f, err := os.CreateTemp(dir, ".split-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	_ = os.Chmod(tmp, 0o600)
+	if err := os.Rename(tmp, m.filePath); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }

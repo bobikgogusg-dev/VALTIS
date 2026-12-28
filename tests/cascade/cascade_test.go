@@ -41,7 +41,10 @@ func TestCascadeRUCleanAndForwardChain(t *testing.T) {
 		t.Fatalf("missing EU tunnel unit: %v", err)
 	}
 	unitText := string(tunnelUnit)
-	if !strings.Contains(unitText, "/usr/bin/ssh") || !strings.Contains(unitText, "-R 0.0.0.0:443:127.0.0.1:8443") {
+	if !strings.Contains(unitText, "/usr/bin/ssh") ||
+		!strings.Contains(unitText, "-R 0.0.0.0:${RU_PUBLIC_PORT}:127.0.0.1:${EU_LOCAL_PORT}") ||
+		!strings.Contains(unitText, "RU_PUBLIC_PORT=443") ||
+		!strings.Contains(unitText, "EU_LOCAL_PORT=8443") {
 		t.Fatalf("EU tunnel unit missing expected ssh -R forwarding config")
 	}
 

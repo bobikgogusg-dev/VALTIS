@@ -14,6 +14,23 @@ type LockInfo struct {
 	Reason string `json:"reason"`
 }
 
+// cloneConstraints creates an isolated deep copy of packet.Constraints so concurrent readers/writers never race on maps.
+func cloneConstraints(src *packet.Constraints) packet.Constraints {
+	if src == nil {
+		return packet.DefaultConstraints()
+	}
+	cp := *src
+	cp.Locked = make(map[string]bool, len(src.Locked))
+	for k, v := range src.Locked {
+		cp.Locked[k] = v
+	}
+	cp.LockReasons = make(map[string]string, len(src.LockReasons))
+	for k, v := range src.LockReasons {
+		cp.LockReasons[k] = v
+	}
+	return cp
+}
+
 // BuildPacketPolicy converts provider locked_settings and packet defaults into a concrete
 // base TuningConfig + enforced Constraints + UI-visible lock explanations.
 func BuildPacketPolicy(cfg *RemoteConfig) (*packet.TuningConfig, packet.Constraints, []LockInfo) {
@@ -24,15 +41,18 @@ func BuildPacketPolicy(cfg *RemoteConfig) (*packet.TuningConfig, packet.Constrai
 	base := packet.DefaultTuningConfig()
 	if cfg.PacketDefaults != nil {
 		base = *cfg.PacketDefaults
+		if cfg.PacketDefaults.SNIPool != nil {
+			base.SNIPool = append([]string(nil), cfg.PacketDefaults.SNIPool...)
+		}
+		if cfg.PacketDefaults.UserSNIPool != nil {
+			base.UserSNIPool = append([]string(nil), cfg.PacketDefaults.UserSNIPool...)
+		}
+		if cfg.PacketDefaults.ALPN != nil {
+			base.ALPN = append([]string(nil), cfg.PacketDefaults.ALPN...)
+		}
 	}
 	if cfg.PacketConstraints != nil {
-		cons = *cfg.PacketConstraints
-		if cons.Locked == nil {
-			cons.Locked = map[string]bool{}
-		}
-		if cons.LockReasons == nil {
-			cons.LockReasons = map[string]string{}
-		}
+		cons = cloneConstraints(cfg.PacketConstraints)
 	}
 
 	brandName := cfg.Brand.Name

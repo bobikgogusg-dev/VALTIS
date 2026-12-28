@@ -24,6 +24,7 @@ export const RawJSONModal: React.FC<RawJSONModalProps> = ({ open, profile, onClo
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const [okMsg, setOkMsg] = useState('')
+  const [loadFailed, setLoadFailed] = useState(false)
   const sync = useServersStore((s) => s.sync)
 
   useEffect(() => {
@@ -31,14 +32,25 @@ export const RawJSONModal: React.FC<RawJSONModalProps> = ({ open, profile, onClo
     setTab('outbound')
     setErr('')
     setOkMsg('')
+    setLoadFailed(false)
     setBusy(true)
-    void Promise.all([
-      GetProfileOutboundJSON(profile.id).catch(() => '{}'),
-      PreviewProfileFullSingBoxJSON(profile.id).catch((e: unknown) => `// Ошибка предпросмотра: ${String(e)}`),
+    void Promise.allSettled([
+      GetProfileOutboundJSON(profile.id),
+      PreviewProfileFullSingBoxJSON(profile.id),
     ])
-      .then(([ob, full]) => {
-        setDraft(ob || '{}')
-        setFullPreview(full || '{}')
+      .then(([obRes, fullRes]) => {
+        if (obRes.status === 'fulfilled') {
+          setDraft(obRes.value || '{}')
+        } else {
+          setDraft('')
+          setLoadFailed(true)
+          setErr(obRes.reason instanceof Error ? obRes.reason.message : String(obRes.reason))
+        }
+        if (fullRes.status === 'fulfilled') {
+          setFullPreview(fullRes.value || '{}')
+        } else {
+          setFullPreview(`// ${fullRes.reason instanceof Error ? fullRes.reason.message : String(fullRes.reason)}`)
+        }
       })
       .finally(() => setBusy(false))
   }, [open, profile])
@@ -171,6 +183,7 @@ export const RawJSONModal: React.FC<RawJSONModalProps> = ({ open, profile, onClo
                   variant="accent"
                   size="sm"
                   loading={busy}
+                  disabled={loadFailed || !draft.trim()}
                   onClick={() => void handleSave()}
                   icon={<Save className="w-3.5 h-3.5" />}
                 >

@@ -18,10 +18,22 @@ services:
     image: ghcr.io/xtls/xray-core:latest
     restart: unless-stopped
     network_mode: host
+    env_file:
+      - ../.env
     volumes:
-      - ./xray-aegis.json:/etc/xray/config.json:ro
+      - ./xray-aegis.json:/etc/valtis/templates/xray-aegis.json:ro
       - /etc/valtis:/etc/valtis:ro
-    command: ["run", "-c", "/etc/xray/config.json"]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        sed \
+          -e "s|\$${VALTIS_UUID}|$${VALTIS_UUID}|g" \
+          -e "s|\$${VALTIS_MLKEM_DECRYPTION:-none}|$${VALTIS_MLKEM_DECRYPTION:-none}|g" \
+          -e "s|\$${VALTIS_XHTTP_PATH:-/static/js/app}|$${VALTIS_XHTTP_PATH:-/static/js/app}|g" \
+          -e "s|\$${VALTIS_REALITY_PRIVATE_KEY}|$${VALTIS_REALITY_PRIVATE_KEY}|g" \
+          -e "s|\$${VALTIS_SHORT_ID}|$${VALTIS_SHORT_ID}|g" \
+          /etc/valtis/templates/xray-aegis.json > /tmp/xray-aegis.json
+        exec xray run -c /tmp/xray-aegis.json
 
   sing-box-aegis:
     build:
@@ -29,9 +41,22 @@ services:
       dockerfile: Dockerfile
     restart: unless-stopped
     network_mode: host
+    env_file:
+      - ../.env
     volumes:
-      - ./sing-box.json:/etc/valtis/sing-box.json:ro
+      - ./sing-box.json:/etc/valtis/templates/sing-box.json:ro
       - /etc/valtis:/etc/valtis:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        sed \
+          -e "s|\$${VALTIS_UUID}|$${VALTIS_UUID}|g" \
+          -e "s|\$${VALTIS_REALITY_PRIVATE_KEY}|$${VALTIS_REALITY_PRIVATE_KEY}|g" \
+          -e "s|\$${VALTIS_SHORT_ID}|$${VALTIS_SHORT_ID}|g" \
+          -e "s|\$${VALTIS_ANYTLS_PASSWORD}|$${VALTIS_ANYTLS_PASSWORD}|g" \
+          -e "s|\$${VALTIS_ANYTLS_DOMAIN}|$${VALTIS_ANYTLS_DOMAIN}|g" \
+          /etc/valtis/templates/sing-box.json > /tmp/sing-box.json
+        exec sing-box run -c /tmp/sing-box.json
 
   sub-router:
     build:

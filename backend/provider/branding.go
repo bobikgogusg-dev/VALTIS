@@ -1,6 +1,9 @@
 package provider
 
-import "strings"
+import (
+	"net/url"
+	"strings"
+)
 
 // BrandColors defines dynamic CSS color tokens applied at runtime without client rebuild.
 type BrandColors struct {
@@ -36,7 +39,7 @@ func DefaultBrand() BrandConfig {
 	}
 }
 
-// Normalize fills missing branding fields from vanilla VALTIS defaults and validates hex colors.
+// Normalize fills missing branding fields from vanilla VALTIS defaults and validates colors & URLs.
 func (b BrandConfig) Normalize(isProvider bool) BrandConfig {
 	def := DefaultBrand()
 	out := b
@@ -49,11 +52,54 @@ func (b BrandConfig) Normalize(isProvider bool) BrandConfig {
 	out.Colors.Bg = sanitizeHex(out.Colors.Bg, def.Colors.Bg)
 	out.Colors.Surface = sanitizeHex(out.Colors.Surface, def.Colors.Surface)
 	out.Colors.Text = sanitizeHex(out.Colors.Text, def.Colors.Text)
+	out.SupportURL = sanitizeSupportURL(out.SupportURL)
+	out.LogoURL = sanitizeLogoURL(out.LogoURL)
 	if out.ShowPoweredBy == nil {
 		v := isProvider
 		out.ShowPoweredBy = &v
 	}
 	return out
+}
+
+func sanitizeSupportURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > 2048 || strings.ContainsAny(s, "\r\n\t ") {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return ""
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https", "tg":
+		if u.Host == "" && strings.ToLower(u.Scheme) == "https" {
+			return ""
+		}
+		return s
+	default:
+		return ""
+	}
+}
+
+func sanitizeLogoURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > 256*1024 || strings.ContainsAny(s, "\r\n") {
+		return ""
+	}
+	low := strings.ToLower(s)
+	if strings.HasPrefix(low, "data:image/png;base64,") ||
+		strings.HasPrefix(low, "data:image/jpeg;base64,") ||
+		strings.HasPrefix(low, "data:image/webp;base64,") {
+		return s
+	}
+	u, err := url.Parse(s)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Hostname() == "" {
+		return ""
+	}
+	if isDisallowedProviderHost(u.Hostname()) {
+		return ""
+	}
+	return s
 }
 
 func sanitizeHex(raw, fallback string) string {

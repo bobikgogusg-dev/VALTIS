@@ -74,6 +74,10 @@ func ExportCompatBundle(rawCfg Config) (CompatExportBundle, error) {
 		CompatMatrix:     BuildCompatMatrix(),
 	}
 	if cfg.BridgeOnly && cfg.BridgeAddress != "" {
+		// Hide EU exit IP completely across ALL exported URIs when BridgeOnly=true (19m2)!
+		bundle.XHTTPRealityURI = ""
+		bundle.VisionRealityURI = ""
+		bundle.AnyTLSURI = ""
 		bundle.AllCompatURIs = nil
 	}
 
@@ -350,9 +354,12 @@ func BuildXrayServerConfigJSON(cfg Config) string {
 						"xPaddingObfsMode": cfg.XPaddingObfsMode,
 						"noGRPCHeader":     true,
 					},
+					"sockopt": map[string]any{
+						"acceptProxyProtocol": true,
+					},
 					"realitySettings": map[string]any{
 						"target":       xhttpSNI + ":443",
-						"xver":         1,
+						"xver":         0,
 						"maxTimeDiff":  60000,
 						"minClientVer": "25.8.0",
 						"serverNames":  []string{xhttpSNI},
@@ -375,9 +382,12 @@ func BuildXrayServerConfigJSON(cfg Config) string {
 				"streamSettings": map[string]any{
 					"network":  "tcp",
 					"security": "reality",
+					"sockopt": map[string]any{
+						"acceptProxyProtocol": true,
+					},
 					"realitySettings": map[string]any{
 						"target":       visionSNI + ":443",
-						"xver":         1,
+						"xver":         0,
 						"maxTimeDiff":  60000,
 						"minClientVer": "25.8.0",
 						"serverNames":  []string{visionSNI},

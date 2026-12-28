@@ -2,6 +2,8 @@ package probe
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"sync"
 	"time"
 )
@@ -94,15 +96,31 @@ func (f *FullProber) InvalidateAll() {
 	f.mu.Unlock()
 }
 
-// InvalidateLocation removes one location's cached full-probe result (subscription/profile change).
+// InvalidateLocation removes one location's cached full-probe results across all layer masks.
 func (f *FullProber) InvalidateLocation(locationID string) {
 	f.mu.Lock()
 	delete(f.cache, locationID)
+	prefix := locationID + "|m="
+	for k := range f.cache {
+		if strings.HasPrefix(k, prefix) {
+			delete(f.cache, k)
+		}
+	}
 	f.mu.Unlock()
 }
 
-// CachedLayers returns a 60s cached layer slice if fresh.
+func fullCacheKey(locationID string, mask uint32) string {
+	return fmt.Sprintf("%s|m=%d", locationID, mask)
+}
+
+// CachedLayers returns a 60s cached layer slice if fresh (checks default mask and legacy bare key).
 func (f *FullProber) CachedLayers(locationID string) ([]LayerResult, bool) {
+	if cp, ok := f.CachedLayersWithMask(locationID, LayerBitTCP|LayerBitTLS|LayerBitProtocol); ok {
+		return cp, true
+	}
+	if cp, ok := f.CachedLayersWithMask(locationID, LayerBitTCP|LayerBitTLS|LayerBitProtocol|LayerBitICMP); ok {
+		return cp, true
+	}
 	f.mu.RLock()
 	e, ok := f.cache[locationID]
 	now := f.nowFn()
@@ -111,7 +129,27 @@ func (f *FullProber) CachedLayers(locationID string) ([]LayerResult, bool) {
 		return nil, false
 	}
 	cp := make([]LayerResult, len(e.layers))
-	copy(cp, e.layers)
+	for i := range e.layers {
+		cp[i] = e.layers[i]
+		cp[i].FromCache = true
+	}
+	return cp, true
+}
+
+// CachedLayersWithMask returns a 60s cached layer slice matching the requested layers bitmask.
+func (f *FullProber) CachedLayersWithMask(locationID string, mask uint32) ([]LayerResult, bool) {
+	f.mu.RLock()
+	e, ok := f.cache[fullCacheKey(locationID, mask)]
+	now := f.nowFn()
+	f.mu.RUnlock()
+	if !ok || now.After(e.expiresAt) {
+		return nil, false
+	}
+	cp := make([]LayerResult, len(e.layers))
+	for i := range e.layers {
+		cp[i] = e.layers[i]
+		cp[i].FromCache = true
+	}
 	return cp, true
 }
 
@@ -119,13 +157,28 @@ func (f *FullProber) CachedLayers(locationID string) ([]LayerResult, bool) {
 // streaming each completed LayerResult immediately onto the returned channel.
 // Cancelling ctx halts execution between or during layers in < 100ms.
 func (f *FullProber) ProbeStream(ctx context.Context, target TargetSpec, includeICMP bool, force bool) <-chan LayerResult {
+	mask := LayerBitTCP | LayerBitTLS | LayerBitProtocol
+	if includeICMP {
+		mask |= LayerBitICMP
+	}
+	return f.ProbeStreamWithMask(ctx, target, mask, force, false)
+}
+
+// ProbeStreamWithMask runs only the enabled diagnostic layers (TCP, TLS, Protocol, ICMP) from layersMask,
+// marks cache hits with LayerResult.FromCache=true, and redacts target.Address in debug logs when redactIP is true.
+func (f *FullProber) ProbeStreamWithMask(ctx context.Context, target TargetSpec, layersMask uint32, force bool, redactIP bool) <-chan LayerResult {
+	// Mask out LayerBitData (Speed Test is strictly manual/on-demand)
+	mask := layersMask & (LayerBitTCP | LayerBitTLS | LayerBitProtocol | LayerBitICMP)
+	if mask == 0 {
+		mask = LayerBitTCP | LayerBitTLS | LayerBitProtocol
+	}
 	out := make(chan LayerResult, 4)
 
 	go func() {
 		defer close(out)
 
 		if !force {
-			if cached, ok := f.CachedLayers(target.LocationID); ok {
+			if cached, ok := f.CachedLayersWithMask(target.LocationID, mask); ok {
 				for _, lr := range cached {
 					if ctx.Err() != nil {
 						return
@@ -148,46 +201,56 @@ func (f *FullProber) ProbeStream(ctx context.Context, target TargetSpec, include
 
 		collected := make([]LayerResult, 0, 4)
 		locLabel := firstNonEmpty(target.Name, target.LocationID)
+		logAddr := fmt.Sprintf("%s:%d", target.Address, target.Port)
+		if redactIP {
+			logAddr = "<hidden>"
+		}
 		emit := func(lr LayerResult) bool {
 			if ctx.Err() != nil {
 				return false
 			}
-			probeDebugLog("[full] loc=%s target=%s:%d layer=%s latency=%dms jitter=%dms ok=%v skipped=%v err=%s",
-				locLabel, target.Address, target.Port, lr.Layer, lr.LatencyMs, lr.JitterMs, lr.Success, lr.Skipped, lr.ErrorCode)
+			probeDebugLog("[full] loc=%s target=%s layer=%s latency=%dms jitter=%dms ok=%v skipped=%v err=%s",
+				locLabel, logAddr, lr.Layer, lr.LatencyMs, lr.JitterMs, lr.Success, lr.Skipped, lr.ErrorCode)
 			collected = append(collected, lr)
 			out <- lr
 			return true
 		}
 
 		// Layer 1: TCP Handshake (fast, 1-3 probes)
-		if ctx.Err() != nil {
-			return
-		}
-		tcpRes := RunTCPLayer(ctx, target.Address, target.Port, probes, timeout, hooks.TCPDial)
-		if !emit(tcpRes) {
-			return
+		if mask&LayerBitTCP != 0 {
+			if ctx.Err() != nil {
+				return
+			}
+			tcpRes := RunTCPLayer(ctx, target.Address, target.Port, probes, timeout, hooks.TCPDial)
+			if !emit(tcpRes) {
+				return
+			}
 		}
 
 		// Layer 2: TLS Handshake (SNI)
-		if ctx.Err() != nil {
-			return
-		}
-		tlsRes := RunTLSLayer(ctx, target.Address, target.Port, target.SNI, probes, timeout, hooks.TLSDial)
-		if !emit(tlsRes) {
-			return
+		if mask&LayerBitTLS != 0 {
+			if ctx.Err() != nil {
+				return
+			}
+			tlsRes := RunTLSLayer(ctx, target.Address, target.Port, target.SNI, probes, timeout, hooks.TLSDial)
+			if !emit(tlsRes) {
+				return
+			}
 		}
 
 		// Layer 3: Protocol Handshake (VALTIS-Aegis adaptive / AnyTLS / VLESS / compat)
-		if ctx.Err() != nil {
-			return
-		}
-		protoRes := runProtocolLayerWithHook(ctx, target, timeout, seed, hooks.ProtoRun, aegisFn)
-		if !emit(protoRes) {
-			return
+		if mask&LayerBitProtocol != 0 {
+			if ctx.Err() != nil {
+				return
+			}
+			protoRes := runProtocolLayerWithHook(ctx, target, timeout, seed, hooks.ProtoRun, aegisFn)
+			if !emit(protoRes) {
+				return
+			}
 		}
 
 		// Layer 4: ICMP (optional; on Windows without admin returns Skipped in 0ms)
-		if includeICMP {
+		if mask&LayerBitICMP != 0 {
 			if ctx.Err() != nil {
 				return
 			}
@@ -198,7 +261,7 @@ func (f *FullProber) ProbeStream(ctx context.Context, target TargetSpec, include
 		}
 
 		f.mu.Lock()
-		f.cache[target.LocationID] = fullCacheEntry{
+		f.cache[fullCacheKey(target.LocationID, mask)] = fullCacheEntry{
 			layers:    collected,
 			expiresAt: nowFn().Add(ttl),
 		}

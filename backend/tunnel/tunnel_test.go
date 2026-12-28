@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"reflect"
+	"runtime"
 	"testing"
 )
 
@@ -281,8 +282,12 @@ func TestConflictDetectionPortTUNProviderAndPerProfileMode(t *testing.T) {
 
 	// 7. Additional branch coverage: read-only OS probes, TProxy/Mixed-no-TUN KillSwitchSupport, error formatting
 	_ = DetectActiveExternalTUNAdapters()
-	if (TunnelConfig{Mode: ModeTProxy}).KillSwitchSupport() != KillSwitchPartial {
-		t.Fatal("expected partial kill switch for TProxy")
+	wantTProxyKS := KillSwitchNone
+	if runtime.GOOS == "linux" {
+		wantTProxyKS = KillSwitchPartial
+	}
+	if (TunnelConfig{Mode: ModeTProxy}).KillSwitchSupport() != wantTProxyKS {
+		t.Fatalf("expected %s kill switch for TProxy on %s", wantTProxyKS, runtime.GOOS)
 	}
 	if (TunnelConfig{Mode: ModeMixed, Mixed: MixedOptions{EnableSOCKS5: true}}).KillSwitchSupport() != KillSwitchNone {
 		t.Fatal("expected none kill switch for Mixed without TUN")
@@ -330,7 +335,7 @@ func TestConflictDetectionPortTUNProviderAndPerProfileMode(t *testing.T) {
 	_, _ = eng3.UpdateConfig(tcfg)
 	eff, _, _ = eng3.Prepare("", true)
 	_ = eng3.ApplyPostStart(eff, true)
-	if eng3.Status().SystemProxyApplied || eng3.Status().KillSwitchSupport != KillSwitchPartial {
+	if eng3.Status().SystemProxyApplied || eng3.Status().KillSwitchSupport != wantTProxyKS {
 		t.Fatalf("expected SystemProxy restored on switch to TProxy: %+v", eng3.Status())
 	}
 }

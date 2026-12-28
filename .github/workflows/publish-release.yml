@@ -23,51 +23,50 @@ jobs:
       - name: Download unified multi-OS artifact from verified run
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_RUN_ID: ${{ inputs.run_id }}
+          REPO: ${{ github.repository }}
         run: |
+          set -euo pipefail
+          [[ "$INPUT_RUN_ID" =~ ^[0-9]+$ ]] || { echo "Invalid run_id"; exit 1; }
           mkdir -p release-assets
-          gh run download "${{ inputs.run_id }}" \
-            --repo "${{ github.repository }}" \
+          gh run download "$INPUT_RUN_ID" \
+            --repo "$REPO" \
             -n valtis-release-all-os \
             -D release-assets
           ls -lh release-assets
 
+      - name: Checkout repository for CHANGELOG.md
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REPO: ${{ github.repository }}
         run: |
-          TAG="${{ inputs.tag }}"
+          set -euo pipefail
+          [[ "$INPUT_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]] || { echo "Invalid tag format"; exit 1; }
+          TAG="$INPUT_TAG"
           VER="${TAG#v}"
-          REPO="${{ github.repository }}"
           SHA_BLOCK="$(cat release-assets/SHA256SUMS.txt)"
-          cat > release_notes.md <<EOF
-          # VALTIS ${TAG} (Multi-OS Desktop + Headless CLI)
-
-          Native installers built on official GitHub Actions runners (**Windows**, **Linux**, **macOS**) with embedded sing-box 1.14.9, official Xray-core v26.11.9, VALTIS-Aegis 5-gear protocol, per-subscription TSPU 16 KB protection + key-admin lock governance, 8-mode honest ping + spike auto-recheck, and Happ-style multi-quota bars.
-
-          ## Downloads by OS
-          - **Windows:** \`VALTIS-${VER}-x64.msi\`, \`VALTIS-${VER}-arm64.msi\`, \`VALTIS-${VER}-x86.msi\` (32-bit) + portable \`.zip\`
-          - **macOS:** \`VALTIS-${VER}-macos-universal.dmg\` / \`.pkg\` (Apple Silicon + Intel), plus separate \`arm64\` and \`amd64\`
-          - **Linux (x64 & ARM64):** \`.deb\` (Ubuntu/Debian/Mint/Pop!_OS), \`.rpm\` (Fedora/RHEL/openSUSE), \`.AppImage\` (universal), \`.tar.gz\`
-          - **Headless CLI (32-bit Linux, ARMv7, FreeBSD, Servers):** \`VALTIS-${VER}-cli-headless-all.tar.gz\`
-
-          ## Highlights in ${TAG}
-          - **Per-Subscription TSPU 16 KB Protection & Owner Lock Governance:** real anti-16KB protection across both sing-box and Xray-core (REALITY-safe 1-3 split + XHTTP Padding), plus key-admin lock headers (\`lock-tspu-settings\`) with Back + multi-subscription switcher UI.
-          - **QUIC / Hysteria2 Fix:** fixed \`sing-quic\` dial crash by skipping uTLS injection on QUIC transports.
-          - **Subscription Pins, Sequence Order & Hashtags:** full user + owner controls (\`sub-pinned\`, \`sub-order\`, \`sub-tags\`) preserved across background refreshes.
-          - **Zero IP Leaks:** closed remaining IP/URI leaks when \`hide-server-ip: 1\` is enabled (pool, styled export, deleted archive).
-          - **UI & Ping Polish:** fixed server-row protocol/latency overlap, window title bar version, auto-positioned geometric \`(i)\` popovers, 5-minute ping freshness threshold, and Chrome uTLS subscription fetch against HTTP 503.
-
-          > **First-launch note:** Until SignPath Foundation Authenticode signing is enabled, Windows SmartScreen may show "Unknown publisher" (verify SHA-256 -> More info -> Run anyway). On macOS without an Apple Developer ID, open via Right-Click -> Open or \`xattr -dr com.apple.quarantine /Applications/VALTIS.app\`.
-
-          ## SHA256SUMS.txt
-          \`\`\`
-          ${SHA_BLOCK}
-          \`\`\`
-          EOF
+          python3 - <<'PY'
+          import os, pathlib, re
+          tag = os.environ["INPUT_TAG"]
+          ver = tag.lstrip("v")
+          sha = pathlib.Path("release-assets/SHA256SUMS.txt").read_text(encoding="utf-8").strip()
+          cl = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8") if pathlib.Path("CHANGELOG.md").exists() else ""
+          pat = re.compile(r"^## \[" + re.escape(tag) + r"\][^\n]*\n(.*?)(?=^## \[|\Z)", re.MULTILINE | re.DOTALL)
+          m = pat.search(cl)
+          body = m.group(1).strip() if m else f"Release {tag} multi-OS installers and CLI."
+          notes = f"# VALTIS {tag} (Windows, Linux, macOS & CLI)\n\n{body}\n\n## SHA256SUMS.txt\n```\n{sha}\n```\n"
+          pathlib.Path("release_notes.md").write_text(notes, encoding="utf-8")
+          PY
 
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --repo "$REPO" --clobber
-            gh release edit "$TAG" --repo "$REPO" --title "VALTIS ${TAG} (Windows, Linux, macOS)" --notes-file release_notes.md
+            gh release edit "$TAG" --repo "$REPO" --title "VALTIS ${TAG} (Windows, Linux, macOS & CLI)" --notes-file release_notes.md
           else
-            gh release create "$TAG" release-assets/* --repo "$REPO" --title "VALTIS ${TAG} (Windows, Linux, macOS)" --notes-file release_notes.md
+            gh release create "$TAG" release-assets/* --repo "$REPO" --title "VALTIS ${TAG} (Windows, Linux, macOS & CLI)" --notes-file release_notes.md
           fi

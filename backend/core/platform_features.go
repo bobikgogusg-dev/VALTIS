@@ -2,10 +2,12 @@ package core
 
 import (
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"testing"
 
 	"valtis-next/backend/packet"
 	"valtis-next/backend/ping"
@@ -41,11 +43,11 @@ func (s *CoreService) initPlatformFeatures(cacheDir string) {
 	if s.protoRegistry == nil {
 		s.protoRegistry = ActiveCustomRegistry()
 	}
-	if s.providerMgr == nil {
-		cachePath := ""
-		if cacheDir != "" {
-			cachePath = filepath.Join(cacheDir, "provider_config_cache.json")
-		}
+	cachePath := ""
+	if cacheDir != "" {
+		cachePath = filepath.Join(cacheDir, "provider_config_cache.json")
+	}
+	if s.providerMgr == nil || (cachePath != "" && s.providerMgr.CachePath() != cachePath) {
 		s.providerMgr = provider.NewManager(cachePath, s.settings.Seed)
 	}
 	s.applyActiveProviderLocked()
@@ -162,30 +164,87 @@ func (s *CoreService) UpdatePingConfig(cfg ping.Config) (ping.Config, error) {
 }
 
 // RunPingProbe executes an immediate ICMP/TCP/TLS/protocol/throughput probe and records it in the 5-min window.
+// Strictly masks hidden server IPs/URIs when the target profile belongs to an owner hide-server-ip=1 subscription.
 func (s *CoreService) RunPingProbe(probeType, target, sni string) (ping.Sample, error) {
 	s.ensureFeatures()
 	t := strings.TrimSpace(target)
+	lockedIP := false
+	var matchedAddr, matchedURI string
 	if t == "" {
-		s.mu.RLock()
-		for _, p := range s.profiles {
-			if p.ID == s.activeProfileID || (s.activeProfileID == "" && len(s.profiles) > 0) {
-				if strings.EqualFold(probeType, ping.TypeProtocol) && p.RawURI != "" {
-					t = p.RawURI
-				} else {
-					t = fmt.Sprintf("%s:%d", p.Address, p.Port)
-				}
-				break
+		if strings.EqualFold(probeType, ping.TypeThroughput) {
+			if cfg := s.pingEngine.Config(); strings.TrimSpace(cfg.ThroughputURL) != "" {
+				t = strings.TrimSpace(cfg.ThroughputURL)
+			} else if s.probeOrch != nil && strings.TrimSpace(s.probeOrch.Settings().ProviderEndpoint) != "" {
+				t = strings.TrimSpace(s.probeOrch.Settings().ProviderEndpoint)
+			} else {
+				t = "https://speed.cloudflare.com/__down?bytes=102400"
 			}
+		} else {
+			s.mu.RLock()
+			targetID := strings.TrimSpace(s.runningProfileID)
+			if targetID == "" {
+				targetID = strings.TrimSpace(s.activeProfileID)
+			}
+			for _, p := range s.profiles {
+				if p.ID == targetID || (targetID == "" && len(s.profiles) > 0) {
+					lockedIP = s.isSubIPLockedLocked(p.SubID)
+					matchedAddr = p.Address
+					matchedURI = p.RawURI
+					if strings.EqualFold(probeType, ping.TypeProtocol) && p.RawURI != "" {
+						t = p.RawURI
+					} else {
+						t = fmt.Sprintf("%s:%d", p.Address, p.Port)
+					}
+					break
+				}
+			}
+			s.mu.RUnlock()
 		}
-		s.mu.RUnlock()
 	}
-	return s.pingEngine.Probe(probeType, t, sni)
+	sample, err := s.pingEngine.Probe(probeType, t, sni)
+	if lockedIP {
+		sample.Target = "IP скрыт владельцем"
+		if matchedURI != "" {
+			sample.Error = strings.ReplaceAll(sample.Error, matchedURI, "[hidden]")
+		}
+		if matchedAddr != "" {
+			sample.Error = scrubLockedProfileName(sample.Error, matchedAddr)
+		}
+		if err != nil {
+			msg := err.Error()
+			if matchedURI != "" {
+				msg = strings.ReplaceAll(msg, matchedURI, "[hidden]")
+			}
+			if matchedAddr != "" {
+				msg = scrubLockedProfileName(msg, matchedAddr)
+			}
+			err = fmt.Errorf("%s", msg)
+		}
+	}
+	return sample, err
 }
 
-// GetPingStats returns 5-minute median / p95 / p99 sparkline metrics.
+// GetPingStats returns 5-minute median / p95 / p99 sparkline metrics with hidden-IP redaction.
 func (s *CoreService) GetPingStats() ping.Stats {
 	s.ensureFeatures()
-	return s.pingEngine.Stats()
+	st := s.pingEngine.Stats()
+	s.mu.RLock()
+	anyLocked := false
+	for _, sub := range s.subscriptions {
+		if sub.HideServerIP {
+			anyLocked = true
+			break
+		}
+	}
+	s.mu.RUnlock()
+	if anyLocked {
+		st.Target = "IP скрыт владельцем"
+		for i := range st.Samples {
+			st.Samples[i].Target = "IP скрыт владельцем"
+			st.Samples[i].Error = scrubLockedProfileName(st.Samples[i].Error, "")
+		}
+	}
+	return st
 }
 
 // PacketTuningSnapshot combines active tuning, provider constraints, danger warnings, and SNI summary.
@@ -196,14 +255,27 @@ type PacketTuningSnapshot struct {
 	SNISummary  string              `json:"sniSummary"`
 }
 
-// GetPacketTuning returns effective packet tuning with provider constraints and warnings.
+func clonePacketConstraints(src packet.Constraints) packet.Constraints {
+	cp := src
+	cp.Locked = make(map[string]bool, len(src.Locked))
+	for k, v := range src.Locked {
+		cp.Locked[k] = v
+	}
+	cp.LockReasons = make(map[string]string, len(src.LockReasons))
+	for k, v := range src.LockReasons {
+		cp.LockReasons[k] = v
+	}
+	return cp
+}
+
+// GetPacketTuning returns effective packet tuning with deep-copied provider constraints and warnings.
 func (s *CoreService) GetPacketTuning() PacketTuningSnapshot {
 	s.ensureFeatures()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return PacketTuningSnapshot{
 		Tuning:      s.packetTuning,
-		Constraints: s.packetConstraints,
+		Constraints: clonePacketConstraints(s.packetConstraints),
 		Warnings:    s.packetTuning.DangerWarnings(),
 		SNISummary:  s.packetTuning.SNISummary(),
 	}
@@ -248,10 +320,20 @@ func (s *CoreService) GetProviderState() provider.ActiveState {
 	return s.providerMgr.State()
 }
 
+// EnableTestProviderLoopbackTLS configures loopback HTTPS TLS client on CoreService's provider manager strictly in `go test`.
+func EnableTestProviderLoopbackTLS(s *CoreService, client *http.Client) {
+	if !testing.Testing() || s == nil || client == nil {
+		return
+	}
+	s.ensureFeatures()
+	s.providerMgr.EnableTestLoopbackTLS(client)
+}
+
 // LoadProviderConfigURL downloads, verifies Ed25519 signature, caches, and applies a Provider Remote Config live.
 func (s *CoreService) LoadProviderConfigURL(urlStr, pinnedPubKey string) (provider.ActiveState, error) {
 	s.ensureFeatures()
-	st, err := s.providerMgr.LoadFromURL(urlStr, pinnedPubKey)
+	proxyURL := s.activeLocalSubscriptionProxyURL()
+	st, err := s.providerMgr.LoadFromURLWithProxy(urlStr, pinnedPubKey, proxyURL)
 	if err != nil {
 		return st, err
 	}
@@ -284,11 +366,12 @@ func (s *CoreService) ApplyProviderConfigJSON(rawJSON, pinnedPubKey string) (pro
 	return s.providerMgr.State(), nil
 }
 
-// ResetProviderConfig clears Provider Mode and restores vanilla VALTIS_NEXT.
+// ResetProviderConfig clears Provider Mode, revokes provider-registered custom protocols, and restores vanilla VALTIS_NEXT.
 func (s *CoreService) ResetProviderConfig() provider.ActiveState {
 	s.ensureFeatures()
 	st := s.providerMgr.ResetToVanilla()
 	s.mu.Lock()
+	s.protoRegistry = registry.New()
 	revoked := s.applyActiveProviderLocked()
 	s.saveToDiskLocked()
 	s.mu.Unlock()

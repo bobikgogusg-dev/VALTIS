@@ -241,6 +241,10 @@ func (s *CoreService) SetProfileStyle(profileID string, style CardStyle) ([]Prof
 	found := false
 	for i := range s.profiles {
 		if s.profiles[i].ID == profileID {
+			if locked, reason := s.isSubCustomizationLockedLocked(s.profiles[i].SubID); locked {
+				s.mu.Unlock()
+				return nil, errors.New(reason)
+			}
 			s.profiles[i].Style = stPtr
 			found = true
 			break
@@ -263,8 +267,10 @@ func (s *CoreService) ExportProfileStyledURI(profileID string) (string, error) {
 	defer s.mu.RUnlock()
 	for _, p := range s.profiles {
 		if p.ID == profileID {
-			if p.SubID != "" && s.isSubIPLockedLocked(p.SubID) {
-				return "", errors.New("экспорт сырого ключа и IP запрещен владельцем подписки")
+			if p.SubID != "" {
+				if locked, reason := s.isSubExportLockedLocked(p.SubID); locked {
+					return "", errors.New(reason)
+				}
 			}
 			if p.RawURI == "" {
 				return "", errors.New("core: profile has no raw URI")

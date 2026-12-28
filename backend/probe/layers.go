@@ -39,6 +39,7 @@ type LayerResult struct {
 	ErrorMsg       string    `json:"errorMsg,omitempty"`
 	Probes         []int     `json:"probes,omitempty"`
 	Skipped        bool      `json:"skipped"`
+	FromCache      bool      `json:"fromCache,omitempty"`
 }
 
 // LayerRunnerHooks allows dependency injection in deterministic unit tests while production uses real OS/network calls.
@@ -252,6 +253,14 @@ func RunDataLayer(ctx context.Context, urlStr string, maxKB int, timeout time.Du
 		res.ErrorMsg = err.Error()
 		return res
 	}
+	if n <= 0 {
+		res.Success = false
+		res.BytesRead = 0
+		res.ErrorCode = "empty_response"
+		res.ErrorMsg = "endpoint returned 0 bytes (use a download test endpoint, not /204)"
+		res.Detail = "0 B (empty body)"
+		return res
+	}
 	if ms < 1 {
 		ms = 1
 	}
@@ -315,13 +324,79 @@ func realTLSDial(ctx context.Context, addr, sni string) (int, error) {
 }
 
 func realDataProbe(ctx context.Context, urlStr string, maxBytes int64) (int, int64, error) {
+	return RealDataProbeWithClient(ctx, urlStr, maxBytes, nil)
+}
+
+// RealDataProbeWithClient performs an SSRF-safe bounded HTTP download probe using the provided
+// http.Client (e.g. routed through active VPN proxy) or a hardened default client with DNS IP-pinning.
+func RealDataProbeWithClient(ctx context.Context, urlStr string, maxBytes int64, client *http.Client) (int, int64, error) {
+	allowLB := IsLoopbackProbeURLAllowedForTest()
+	if _, err := ValidateProbeURL(urlStr, false, allowLB); err != nil {
+		return 0, 0, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, urlStr, nil)
 	if err != nil {
 		return 0, 0, err
 	}
-	client := &http.Client{}
+	safeRedirect := func(r *http.Request, via []*http.Request) error {
+		if len(via) >= 3 {
+			return errors.New("too many redirects")
+		}
+		if _, verr := ValidateProbeURL(r.URL.String(), false, allowLB); verr != nil {
+			return verr
+		}
+		return nil
+	}
+	var useClient *http.Client
+	if client == nil {
+		dialer := &net.Dialer{Timeout: 5 * time.Second}
+		tr := &http.Transport{
+			DisableKeepAlives: true,
+			DialContext: func(c context.Context, network, addr string) (net.Conn, error) {
+				host, port, herr := net.SplitHostPort(addr)
+				if herr != nil {
+					return nil, herr
+				}
+				if ip := net.ParseIP(host); ip != nil {
+					if IsPrivateOrRestrictedIP(ip) && !(allowLB && ip.IsLoopback()) {
+						return nil, errors.New("ssrf_target_blocked")
+					}
+					return dialer.DialContext(c, network, addr)
+				}
+				ips, lerr := net.DefaultResolver.LookupIP(c, "ip", host)
+				if lerr != nil || len(ips) == 0 {
+					return nil, fmt.Errorf("dns_fail: %w", lerr)
+				}
+				for _, ip := range ips {
+					if IsPrivateOrRestrictedIP(ip) && !(allowLB && ip.IsLoopback()) {
+						return nil, errors.New("ssrf_dns_rebinding_blocked")
+					}
+				}
+				return dialer.DialContext(c, network, net.JoinHostPort(ips[0].String(), port))
+			},
+		}
+		defer tr.CloseIdleConnections()
+		useClient = &http.Client{
+			Transport:     tr,
+			CheckRedirect: safeRedirect,
+		}
+	} else {
+		// Shallow-copy caller's client so we ALWAYS enforce SSRF redirect validation without mutating shared state.
+		cp := *client
+		prevRedirect := cp.CheckRedirect
+		cp.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+			if err := safeRedirect(r, via); err != nil {
+				return err
+			}
+			if prevRedirect != nil {
+				return prevRedirect(r, via)
+			}
+			return nil
+		}
+		useClient = &cp
+	}
 	start := time.Now()
-	resp, err := client.Do(req)
+	resp, err := useClient.Do(req)
 	if err != nil {
 		return 0, 0, err
 	}

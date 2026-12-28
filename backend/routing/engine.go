@@ -105,9 +105,17 @@ type Engine struct {
 
 // NewEngine creates a Smart Routing Engine defaulting to safe Smart mode (RU direct, blocked proxy, ads blocked).
 func NewEngine(userRulesPath string) *Engine {
+	return NewEngineWithGeo(userRulesPath, nil)
+}
+
+// NewEngineWithGeo creates a Smart Routing Engine reusing an existing synced GeoDatabase when provided.
+func NewEngineWithGeo(userRulesPath string, geo *GeoDatabase) *Engine {
+	if geo == nil {
+		geo = NewGeoDatabase()
+	}
 	e := &Engine{
 		activeProfile:    ProfileSmart,
-		geo:              NewGeoDatabase(),
+		geo:              geo,
 		userRulesPath:    userRulesPath,
 		providerProfiles: make(map[ProfileID]RoutingProfile),
 		lru:              newDecisionLRU(DefaultLRUCapacity),
@@ -203,7 +211,8 @@ func (e *Engine) UserRules() []Rule {
 	return append([]Rule(nil), e.userRules...)
 }
 
-// SetUserRules validates, saves to user-rules.json, and hot-rebuilds the active rule set.
+// SetUserRules validates, saves to user-rules.json atomically, and hot-rebuilds the active rule set.
+// Rolls back in-memory rules if disk persistence fails.
 func (e *Engine) SetUserRules(rules []Rule) error {
 	tmp := RuleSet{Default: ActionProxy, Rules: append([]Rule(nil), rules...)}
 	if err := tmp.Normalize(); err != nil {
@@ -211,25 +220,41 @@ func (e *Engine) SetUserRules(rules []Rule) error {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.userRules = append([]Rule(nil), rules...)
 	if e.userRulesPath != "" {
 		dir := filepath.Dir(e.userRulesPath)
-		_ = os.MkdirAll(dir, 0o700)
-		if data, err := json.MarshalIndent(e.userRules, "", "  "); err == nil {
-			if f, ferr := os.CreateTemp(dir, ".rules-tmp-*"); ferr == nil {
-				tmpPath := f.Name()
-				if _, werr := f.Write(data); werr == nil && f.Sync() == nil && f.Close() == nil {
-					_ = os.Chmod(tmpPath, 0o600)
-					if os.Rename(tmpPath, e.userRulesPath) != nil {
-						_ = os.Remove(tmpPath)
-					}
-				} else {
-					_ = f.Close()
-					_ = os.Remove(tmpPath)
-				}
-			}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+		data, err := json.MarshalIndent(rules, "", "  ")
+		if err != nil {
+			return err
+		}
+		f, err := os.CreateTemp(dir, ".rules-tmp-*")
+		if err != nil {
+			return err
+		}
+		tmpPath := f.Name()
+		if _, werr := f.Write(data); werr != nil {
+			_ = f.Close()
+			_ = os.Remove(tmpPath)
+			return werr
+		}
+		if serr := f.Sync(); serr != nil {
+			_ = f.Close()
+			_ = os.Remove(tmpPath)
+			return serr
+		}
+		if cerr := f.Close(); cerr != nil {
+			_ = os.Remove(tmpPath)
+			return cerr
+		}
+		_ = os.Chmod(tmpPath, 0o600)
+		if rerr := os.Rename(tmpPath, e.userRulesPath); rerr != nil {
+			_ = os.Remove(tmpPath)
+			return rerr
 		}
 	}
+	e.userRules = append([]Rule(nil), rules...)
 	e.rebuildActiveRuleSetLocked()
 	return nil
 }
@@ -321,9 +346,17 @@ func (e *Engine) ExportSingBoxRules(proxyTag string) ([]map[string]any, string) 
 		}
 		switch r.Type {
 		case RuleProcess:
-			out = append(out, target(map[string]any{"process_name": []string{r.Value}}))
+			if strings.ContainsAny(r.Value, `/\`) {
+				out = append(out, target(map[string]any{"process_path": []string{r.Value}}))
+			} else {
+				out = append(out, target(map[string]any{"process_name": []string{r.Value}}))
+			}
 		case RuleFixedIP:
-			out = append(out, target(map[string]any{"ip_cidr": []string{r.Value + "/32"}}))
+			mask := "/32"
+			if strings.Contains(r.Value, ":") {
+				mask = "/128"
+			}
+			out = append(out, target(map[string]any{"ip_cidr": []string{r.Value + mask}}))
 		case RuleCIDR:
 			out = append(out, target(map[string]any{"ip_cidr": []string{r.Value}}))
 		case RuleFixedDomain:
@@ -332,7 +365,7 @@ func (e *Engine) ExportSingBoxRules(proxyTag string) ([]map[string]any, string) 
 			out = append(out, target(map[string]any{"domain_suffix": []string{r.Value}}))
 		case RulePort:
 			var p int
-			if _, err := fmt.Sscanf(r.Value, "%d", &p); err == nil && p > 0 {
+			if _, err := fmt.Sscanf(r.Value, "%d", &p); err == nil && p >= 1 && p <= 65535 {
 				out = append(out, target(map[string]any{"port": []int{p}}))
 			}
 		case RuleGeosite:
@@ -349,6 +382,8 @@ func (e *Engine) ExportSingBoxRules(proxyTag string) ([]map[string]any, string) 
 	finalOb := proxyTag
 	if rs.Default == ActionDirect {
 		finalOb = "direct"
+	} else if rs.Default == ActionReject {
+		out = append(out, map[string]any{"action": "reject"})
 	}
 	return out, finalOb
 }
@@ -384,8 +419,9 @@ func (e *Engine) rebuildActiveRuleSetLocked() {
 	for _, p := range BuiltinProfiles(e.userRules) {
 		if p.ID == e.activeProfile {
 			e.activeRuleSet = p.RuleSet
-			// Always append user custom overrides at high priority even on Smart / RU Direct
-			if e.activeProfile != ProfileCustom && e.activeProfile != ProfileDirect && len(e.userRules) > 0 {
+			// ProfileGlobal guarantees 100% full-tunnel routing (never inject user direct overrides into Global!).
+			// Append user custom overrides only on Smart / RU Direct.
+			if e.activeProfile != ProfileGlobal && e.activeProfile != ProfileCustom && e.activeProfile != ProfileDirect && len(e.userRules) > 0 {
 				for i, ur := range e.userRules {
 					if ur.Priority == 0 {
 						ur.Priority = 40

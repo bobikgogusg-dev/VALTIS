@@ -14,6 +14,7 @@ import {
   SetHideServerIPs,
   SetLocationOrder,
   SetLocationOverride,
+  SetPrivacyMode,
 } from '../../wailsjs/valtis-next/backend/core/coreservice'
 import type {
   ExternalVPNWarning,
@@ -24,6 +25,7 @@ import type {
   Subscription,
 } from '../../wailsjs/valtis-next/backend/core/models'
 import { KillSwitchSupportLevel, type TunnelStatus } from '../../wailsjs/valtis-next/backend/tunnel/models'
+import { AnnouncementModal } from '../components/AnnouncementModal'
 import { CardStyleModal } from '../components/CardStyleModal'
 import { ConnectButton } from '../components/ConnectButton'
 import { IconPickerModal } from '../components/IconPickerModal'
@@ -39,6 +41,7 @@ import { useConnectionStore } from '../stores/useConnectionStore'
 import { useServersStore } from '../stores/useServersStore'
 import { useSettingsStore } from '../stores/useSettingsStore'
 import { pushToast } from '../stores/useToastStore'
+import { evaluateProfileForMaxAnonymity, getSubOwnerLabel } from '../utils/privacyFilter'
 import { formatProtocolLabel, isAegisProfile } from '../utils/protocolLabel'
 import { playSoundEffect } from '../utils/sounds'
 
@@ -53,8 +56,10 @@ interface MainPageProps {
 export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
   // Granular selectors: 1.5s byte/speed metric ticks NEVER trigger MainPage/ServerList re-renders!
   const status = useConnectionStore((s) => s.status)
+  const connectedProfileId = useConnectionStore((s) => s.connectedProfileId)
   const metricLatencyMs = useConnectionStore((s) => s.metrics?.latencyMs ?? 0)
   const metricLastError = useConnectionStore((s) => s.metrics?.lastError ?? '')
+  const metricKillSwitchLocked = useConnectionStore((s) => Boolean(s.metrics?.killSwitchLocked))
   const busy = useConnectionStore((s) => s.busy)
   const error = useConnectionStore((s) => s.error)
   const connect = useConnectionStore((s) => s.connect)
@@ -84,6 +89,7 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
     protocolFilter,
     probeResults,
     refreshingIds,
+    runningProfileIds,
     streamingLayers,
     fullProbeState,
     speedTestingIds,
@@ -105,6 +111,8 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
     setSubscriptionTags,
     startQuickPingAll,
     startQuickPingForSubscription,
+    startQuickPingForProfile,
+    runAvailabilityOnce,
     setQuickPingModeAndRun,
     setPingLoadMode,
     forceRefreshAll,
@@ -128,6 +136,7 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
   const syncSettings = useSettingsStore((s) => s.sync)
   const [iconTarget, setIconTarget] = useState<Profile | null>(null)
   const [subIconTarget, setSubIconTarget] = useState<Subscription | null>(null)
+  const [announceModalSubId, setAnnounceModalSubId] = useState<string>('')
   const [styleTarget, setStyleTarget] = useState<Profile | null>(null)
   const [metaTarget, setMetaTarget] = useState<Profile | null>(null)
   const [customSnap, setCustomSnap] = useState<LocationCustomizationSnapshot | null>(null)
@@ -153,6 +162,11 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
       setCheckingSvc(false)
     }
   }
+
+  const profilesFingerprint = useMemo(
+    () => `${profiles.length}:${profiles.map((p) => p.id).join(',')}:${subscriptions.map((s) => `${s.id}@${s.updatedAt}`).join(',')}`,
+    [profiles, subscriptions],
+  )
 
   useEffect(() => {
     void (async () => {
@@ -189,7 +203,7 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
         // Ignore outside Wails runtime
       }
     })()
-  }, [profiles.length, activeProfileId, status?.state, lang])
+  }, [profilesFingerprint, activeProfileId, status?.state, lang])
 
   // Re-check external VPN adapters/processes and tunnel status when user returns to VALTIS window
   useEffect(() => {
@@ -201,14 +215,24 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
     return () => window.removeEventListener('focus', onFocus)
   }, [])
 
-  const isLTEName = (name: string) =>
-    /(?:^|[^a-zа-яё0-9])(lte|лте|4g|5g|моб|mobile)(?:[^a-zа-яё0-9]|$)|белые списки|белый список|whitelist|cellular/i.test(
-      name || '',
+  const isLTEProfile = (p: Profile) => {
+    const ovTags = customSnap?.overrides?.[p.id]?.tags
+    if (Array.isArray(ovTags) && ovTags.some((tg) => /^(lte|лте|mobile|cellular|белые\s*списки)$/i.test((tg || '').trim()))) {
+      return true
+    }
+    if (p.style?.badge && /^(lte|лте|4g\+?|5g\+?)$/i.test(p.style.badge.trim())) {
+      return true
+    }
+    return /(?:^|[^a-zа-яё0-9])(lte\d*|лте\d*|4g\+?|\d*5g\+?|моб(?:ил[а-яё]*)?|mobile|mts|мтс|билайн|beeline|мегафон|megafon|теле2|tele2|yota|йота|t2)(?:[^a-zа-яё0-9]|$)|бел(?:ые|ых|ым|ый)\s+спис(?:ки|ков|кам|ок)|whitelist|cellular/i.test(
+      p.name || '',
     )
+  }
   const activeProfile = useMemo(() => {
     const exact = profiles.find((p) => p.id === activeProfileId)
     if (exact) return exact
-    return profiles.find((p) => !isLTEName(p.name)) || null
+    const firstSubId = profiles[0]?.subId || ''
+    const inSameSub = firstSubId ? profiles.find((p) => p.subId === firstSubId && !isLTEProfile(p)) : undefined
+    return inSameSub || profiles.find((p) => !isLTEProfile(p)) || null
   }, [profiles, activeProfileId])
   const activeSubLockedIP = useMemo(() => {
     if (!activeProfile?.subId) return false
@@ -227,15 +251,58 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
   const connState = status?.state || 'IDLE'
   const isConnected = connState === 'CONNECTED'
   const isConnecting = connState === 'CONNECTING' || connState === 'RECONNECTING' || busy
+  const privacyMode = (settings?.privacyMode || 'standard').toLowerCase()
+  const isMaxAnon = privacyMode === 'maximum'
+  const locationClickAction = (settings?.locationClickAction || 'always_connect').toLowerCase()
   // Keep connection errors on the left panel; subscription/import errors render cleanly inside ServerList (zero duplicate red boxes)
   const activeError = error || metricLastError || ''
 
+  // Auto-open AnnouncementModal when ANY subscription has an unread MANDATORY announcement from the key owner!
+  const mandatoryUnreadSub = useMemo(() => {
+    return subscriptions.find((s) => {
+      if (!s.updates || s.updates.length === 0) return false
+      const hasUnread = Boolean(s.updatesHash && s.updatesHash !== s.updatesReadHash)
+      if (!hasUnread) return false
+      return s.updates.some((u) => Boolean(u.mandatory || u.priority === 'mandatory'))
+    })
+  }, [subscriptions])
+
+  const activeAnnounceSub = useMemo(() => {
+    if (announceModalSubId) {
+      const explicit = subscriptions.find((s) => s.id === announceModalSubId)
+      if (explicit && explicit.updates && explicit.updates.length > 0) return explicit
+    }
+    return mandatoryUnreadSub || null
+  }, [announceModalSubId, subscriptions, mandatoryUnreadSub])
+
+  const handleDisableMaxAnonymity = async () => {
+    try {
+      const res = await SetPrivacyMode('standard')
+      await syncSettings()
+      pushToast({ kind: 'info', title: 'Стандартный режим включен', message: res.summary })
+    } catch (e: unknown) {
+      pushToast({ kind: 'error', message: e instanceof Error ? e.message : 'Не удалось переключить режим приватности' })
+    }
+  }
+
   const handleToggle = async () => {
-    if (isConnected) {
+    if (isConnected || isConnecting || metricKillSwitchLocked) {
       await disconnect()
       return
     }
     if (activeProfile) {
+      if (isMaxAnon) {
+        const chk = evaluateProfileForMaxAnonymity(activeProfile)
+        if (!chk.allowed) {
+          pushToast({
+            kind: 'warn',
+            title: 'Заблокировано Макс. анонимностью',
+            message: chk.reason,
+            action: { label: 'Настройки', onClick: () => onOpenAdvanced('security') },
+          })
+          return
+        }
+      }
       playSoundEffect('connect')
       await connect(activeProfile.id)
     } else {
@@ -244,10 +311,62 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
   }
 
   const handleConnectSpecific = async (id: string) => {
+    const target = profiles.find((p) => p.id === id)
+    if (target && isMaxAnon) {
+      const chk = evaluateProfileForMaxAnonymity(target)
+      if (!chk.allowed) {
+        pushToast({
+          kind: 'warn',
+          title: 'Заблокировано Макс. анонимностью',
+          message: chk.reason,
+          action: { label: 'Снять в Настройках', onClick: () => onOpenAdvanced('security') },
+        })
+        return
+      }
+    }
+    const wasAlreadyConnected = isConnected
+    const isSameRunning = wasAlreadyConnected && activeProfileId === id
+    if (isSameRunning) {
+      return
+    }
     setAutoMode(false)
     await selectProfile(id)
-    playSoundEffect('connect')
+    playSoundEffect(wasAlreadyConnected ? 'switch' : 'connect')
+    if (wasAlreadyConnected && target) {
+      pushToast({
+        kind: 'info',
+        title: 'Переключение локации',
+        message: `Подключаем: ${stripFlagEmojis(target.name)}`,
+        durationMs: 2600,
+      })
+    }
     await connect(id)
+  }
+
+  const handleRowClick = (id: string) => {
+    const target = profiles.find((p) => p.id === id)
+    if (target && isMaxAnon) {
+      const chk = evaluateProfileForMaxAnonymity(target)
+      if (!chk.allowed) {
+        pushToast({
+          kind: 'warn',
+          title: 'Локация недоступна в Макс. анонимности',
+          message: `${chk.reason} Чтобы вернуть все локации, переключите режим в Настройках -> Безопасность.`,
+          action: { label: 'Открыть Безопасность', onClick: () => onOpenAdvanced('security') },
+        })
+        return
+      }
+    }
+    if (locationClickAction === 'always_connect') {
+      void handleConnectSpecific(id)
+      return
+    }
+    if (locationClickAction === 'switch_when_connected' && isConnected) {
+      void handleConnectSpecific(id)
+      return
+    }
+    setAutoMode(false)
+    void selectProfile(id)
   }
 
   const handleQuickRename = async (profile: Profile, nextName: string) => {
@@ -260,12 +379,39 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
       })
       setCustomSnap(updated)
       pushToast({ kind: 'info', message: nextName.trim() ? `Переименовано: ${nextName.trim()}` : 'Имя сброшено к исходному' })
-    } catch {
-      pushToast({ kind: 'error', message: 'Не удалось переименовать локацию' })
+    } catch (e: unknown) {
+      pushToast({ kind: 'error', message: e instanceof Error ? e.message : 'Не удалось переименовать локацию' })
     }
   }
 
   const activeName = activeProfile ? stripFlagEmojis(activeProfile.name) : ''
+  const connectedProfile = useMemo(() => {
+    if ((isConnected || isConnecting) && connectedProfileId) {
+      return profiles.find((p) => p.id === connectedProfileId) || activeProfile
+    }
+    return activeProfile
+  }, [isConnected, isConnecting, connectedProfileId, profiles, activeProfile])
+  const connectedSubLockedIP = useMemo(() => {
+    if (!connectedProfile?.subId) return false
+    const sub = subscriptions.find((s) => s.id === connectedProfile.subId)
+    return Boolean(sub?.hideServerIp)
+  }, [connectedProfile?.subId, subscriptions])
+  const maskConnectedIP = connectedSubLockedIP || userHideServerIPs
+  const sanitizeDisplayName = (raw: string, maskIp: boolean): string => {
+    const clean = stripFlagEmojis(raw || '')
+    if (!maskIp) return clean
+    return clean.replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b/g, '•••.•••.•••.•••')
+  }
+  const mapServerName = connectedProfile ? sanitizeDisplayName(connectedProfile.name, maskConnectedIP) : ''
+  const mapProbe = connectedProfile ? probeResults[connectedProfile.id] : undefined
+  const mapLatency =
+    mapProbe && mapProbe.latencyMs >= 0
+      ? mapProbe.subMs && mapProbe.latencyMs === 0
+        ? '<1ms'
+        : `${mapProbe.latencyMs}ms`
+      : metricLatencyMs > 0
+        ? `${metricLatencyMs}ms`
+        : ''
   const activeLatency =
     activeProbe && activeProbe.latencyMs >= 0
       ? activeProbe.subMs && activeProbe.latencyMs === 0
@@ -274,6 +420,27 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
       : metricLatencyMs > 0
         ? `${metricLatencyMs}ms`
         : ''
+
+  // Codex #8: Single shared eligible-profile set for map hub aggregation AND map country click selection
+  const mapEligibleProfiles = useMemo(() => {
+    const subMap = new Map(subscriptions.map((s) => [s.id, s]))
+    return profiles.filter((p) => {
+      if (isMaxAnon && !evaluateProfileForMaxAnonymity(p).allowed) return false
+      if (p.subId) {
+        const sub = subMap.get(p.subId)
+        const allowed = sub?.ownerPolicy?.allowedProtocols
+        if (allowed && allowed.length > 0) {
+          const proto = (p.protocol || '').toLowerCase()
+          const matches = allowed.some((a) => {
+            const norm = a.trim().toLowerCase()
+            return norm === proto || (norm === 'ss' && proto === 'shadowsocks') || (norm === 'hy2' && proto === 'hysteria2')
+          })
+          if (!matches) return false
+        }
+      }
+      return true
+    })
+  }, [profiles, subscriptions, isMaxAnon])
 
   const tunnelModeUpper = (tunnelStatus?.activeMode || status?.mode || 'mixed')
     .replace('system_proxy', 'SYSPROXY')
@@ -296,9 +463,12 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
       : 'bg-[#64748B]'
 
   return (
-    <div className="flex-1 grid grid-cols-1 grid-rows-[auto_minmax(0,1fr)] md:grid-rows-1 md:grid-cols-[276px_minmax(0,1fr)] lg:grid-cols-[312px_minmax(0,1fr)] xl:grid-cols-[348px_minmax(0,1fr)] min-h-0 overflow-hidden bg-[#090B0E] vt-page-enter">
+    <div className="flex-1 grid grid-cols-1 grid-rows-[auto_minmax(0,1fr)] md:grid-rows-1 md:grid-cols-[276px_minmax(0,1fr)] lg:grid-cols-[312px_minmax(0,1fr)] xl:grid-cols-[348px_minmax(0,1fr)] min-h-0 overflow-hidden bg-transparent vt-page-enter">
       {/* Left 3D/2D Connection Control Stage (reflows cleanly above ServerList on <768px split-screen) */}
-      <aside className="border-b md:border-b-0 md:border-r border-white/[0.08] flex flex-col justify-between min-h-0 max-h-[42vh] md:max-h-none overflow-y-auto bg-[#0B0E13] p-3 lg:p-4 gap-2.5 lg:gap-3">
+      <aside
+        data-blur="true"
+        className="border-b md:border-b-0 md:border-r border-white/[0.08] flex flex-col justify-between min-h-0 max-h-[42vh] md:max-h-none overflow-y-auto vt-shell vt-glass p-3 lg:p-4 gap-2.5 lg:gap-3"
+      >
         {/* 1. Compact Bordered Collapsible 3D / 2D Self-Hosted Route Map (lazy-loaded ONLY when enabled & visible) */}
         {appearanceLoaded && appearance.showRouteMap !== false && isMdViewport && (
           <div>
@@ -310,10 +480,42 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
               }
             >
               <LazyRouteMapStage
-                countryCode={activeProfile?.country}
-                serverName={activeName}
-                latencyText={activeLatency}
+                countryCode={connectedProfile?.country}
+                serverName={mapServerName}
+                latencyText={mapLatency}
                 state={connState}
+                profiles={mapEligibleProfiles}
+                probeResults={probeResults}
+                onSelectCountry={(iso2) => {
+                  const target = (iso2 || '').toUpperCase()
+                  if (!target) return
+                  const candidates = mapEligibleProfiles.filter(
+                    (p) => (p.country || '').toUpperCase() === target,
+                  )
+                  if (candidates.length === 0) {
+                    pushToast({
+                      kind: 'warn',
+                      message: isMaxAnon
+                        ? `Локации в стране ${target} недоступны в режиме Максимальной анонимности.`
+                        : `В ваших ключах нет доступных локаций для страны ${target}.`,
+                    })
+                    return
+                  }
+                  const workingLatency = (id: string): number => {
+                    const pr = probeResults[id]
+                    if (!pr) return 999999
+                    if (pr.quickStatus === 'timeout' || pr.quickStatus === 'error') return 999999
+                    if (typeof pr.latencyMs !== 'number' || !Number.isFinite(pr.latencyMs) || pr.latencyMs < 0) {
+                      return 999999
+                    }
+                    if (pr.latencyMs === 0 && pr.quickStatus !== 'ok' && pr.locationAlive !== true) {
+                      return 999999
+                    }
+                    return pr.latencyMs
+                  }
+                  candidates.sort((a, b) => workingLatency(a.id) - workingLatency(b.id))
+                  handleRowClick(candidates[0].id)
+                }}
               />
             </Suspense>
           </div>
@@ -372,6 +574,25 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
               <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" strokeWidth={1.6} />
               <span className="leading-snug">{extWarn.message}</span>
             </button>
+          )}
+
+          {metricKillSwitchLocked && !isConnected && (
+            <div className="mt-2.5 w-full text-left text-[11px] px-3 py-2.5 rounded-lg bg-[#F59E0B]/15 border border-[#F59E0B]/50 text-[#FDE68A] space-y-2">
+              <div className="font-medium flex items-center gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" strokeWidth={1.7} />
+                <span>Kill Switch удерживает блокировку сети после обрыва</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <TactileButton variant="primary" size="xs" onClick={() => void disconnect()}>
+                  Снять блокировку
+                </TactileButton>
+                {activeProfile && (
+                  <TactileButton variant="secondary" size="xs" onClick={() => void connect(activeProfile.id)}>
+                    Переподключить
+                  </TactileButton>
+                )}
+              </div>
+            </div>
           )}
 
           {/* Actionable Error State (V4.6) */}
@@ -488,7 +709,10 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
           try {
             await SetHideServerIPs(nextHidden)
             await syncSettings()
-          } catch {}
+            await useServersStore.getState().sync()
+          } catch (e: unknown) {
+            pushToast({ kind: 'error', message: e instanceof Error ? e.message : 'Не удалось изменить скрытие IP' })
+          }
         }}
         profiles={profiles}
         subscriptions={subscriptions}
@@ -502,6 +726,7 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
         protocolFilter={protocolFilter}
         probeResults={probeResults}
         refreshingIds={refreshingIds}
+        runningProfileIds={runningProfileIds}
         fullProbeState={fullProbeState}
         probeProgress={probeProgress}
         autoDisableDead={probeSettings?.autoDisableDead ?? false}
@@ -517,23 +742,48 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
         hwidText={device?.hwid}
         error={serverError}
         notice={notice}
-        onSelect={(id) => {
-          setAutoMode(false)
-          void selectProfile(id)
-        }}
+        onSelect={handleRowClick}
         onConnectProfile={(id) => void handleConnectSpecific(id)}
         onQuickRename={handleQuickRename}
         onSelectAuto={() => {
+          if (isMaxAnon) {
+            pushToast({
+              kind: 'warn',
+              title: 'Автовыбор заблокирован',
+              message: 'В режиме Максимальной анонимности все авто-режимы отключены. Выберите зарубежную локацию вручную или верните Стандартный режим.',
+              action: { label: 'Настройки', onClick: () => onOpenAdvanced('security') },
+            })
+            return
+          }
           void (async () => {
             try {
               const bestId = await SelectAutoBestServer()
               if (bestId) {
                 setAutoMode(true)
                 await useServersStore.getState().sync()
+                if (isConnected) {
+                  playSoundEffect('switch')
+                  await useConnectionStore.getState().sync()
+                }
               }
-            } catch {}
+            } catch (e: unknown) {
+              pushToast({ kind: 'error', message: e instanceof Error ? e.message : 'Не удалось выбрать лучшую локацию' })
+            }
           })()
         }}
+        privacyMode={privacyMode === 'maximum' ? 'maximum' : 'standard'}
+        locationClickAction={
+          locationClickAction === 'select_only' || locationClickAction === 'switch_when_connected'
+            ? locationClickAction
+            : 'always_connect'
+        }
+        pingErrorStyle={(appearance.pingErrorStyle as 'question' | 'na') || 'question'}
+        announcementBadgeStyle={(appearance.announcementBadgeStyle as 'exclamation' | 'count' | 'dot') || 'exclamation'}
+        showProtocolColumn={appearance.showProtocolColumn !== false}
+        showFlags={appearance.showFlags !== false}
+        onDisableMaxAnonymity={handleDisableMaxAnonymity}
+        onOpenSettingsTab={(tab, subId) => onOpenAdvanced(tab, subId)}
+        onOpenAnnouncements={(sub) => setAnnounceModalSubId(sub.id)}
         onDelete={(id) => void deleteProfile(id)}
         onToggleSubPin={toggleSubPin}
         onToggleSubCollapse={toggleSubCollapse}
@@ -567,23 +817,32 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
             await SetLocationOrder(ids)
             await useServersStore.getState().sync()
             setCustomSnap(await GetLocationCustomizations())
-          } catch {}
+          } catch (e: unknown) {
+            pushToast({ kind: 'error', message: e instanceof Error ? e.message : 'Не удалось сохранить порядок локаций' })
+          }
         }}
         onRestoreDeleted={async (ids) => {
           try {
             await RestoreDeletedLocations(ids)
             await useServersStore.getState().sync()
             setCustomSnap(await GetLocationCustomizations())
-          } catch {}
+          } catch (e: unknown) {
+            pushToast({ kind: 'error', message: e instanceof Error ? e.message : 'Не удалось восстановить локации из архива' })
+          }
         }}
         onOpenProbeDetails={handleOpenProbeDetails}
         onImport={importRaw}
         onRefresh={refreshSubscription}
-        activePingMode={probeSettings?.quickPingMode || 'smart_universal'}
+        activePingMode={probeSettings?.quickPingMode || 'clash_unified'}
         activePingLoadMode={probeSettings?.pingLoadMode || 'default'}
+        pingDisplayStyle={appearance.pingDisplayStyle || 'exact_source'}
+        customPingUrl={probeSettings?.customPingUrl || ''}
         onPingAll={() => startQuickPingAll(true)}
+        onRunAvailabilityOnce={() => runAvailabilityOnce()}
         onPingWithMode={(mode) => setQuickPingModeAndRun(mode)}
         onPingLoadModeChange={(lm) => setPingLoadMode(lm)}
+        onPingDisplayStyleChange={(st) => void useAppearanceStore.getState().update({ pingDisplayStyle: st })}
+        onPingSingleProfile={(id) => startQuickPingForProfile(id, true)}
         onForceRefreshPing={forceRefreshAll}
         onCancelPing={cancelQuickPing}
       />
@@ -598,7 +857,7 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
         }
         autoCountry={subIconTarget ? 'GL' : iconTarget?.country || 'GL'}
         currentIcon={subIconTarget ? subIconTarget.customIcon || '' : iconTarget?.customIcon || ''}
-        lang="ru"
+        lang={lang === 'en' ? 'en' : 'ru'}
         onSelect={async (icon) => {
           if (subIconTarget) {
             await setSubscriptionIcon(subIconTarget.id, icon)
@@ -636,6 +895,11 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
       <ProbeDetailsModal
         open={Boolean(probeTarget)}
         profile={probeTarget}
+        hideIp={Boolean(
+          probeTarget &&
+            (userHideServerIPs ||
+              (probeTarget.subId && subscriptions.find((s) => s.id === probeTarget.subId)?.hideServerIp)),
+        )}
         result={probeTarget ? probeResults[probeTarget.id] : undefined}
         streamedLayers={probeTarget ? streamingLayers[probeTarget.id] : undefined}
         fullProgress={probeTarget ? fullProbeState[probeTarget.id] : undefined}
@@ -650,6 +914,22 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
           await runSpeedTest(id)
         }}
         onClose={() => setProbeTarget(null)}
+      />
+
+      <AnnouncementModal
+        open={Boolean(activeAnnounceSub)}
+        subId={activeAnnounceSub?.id || ''}
+        subTitle={activeAnnounceSub?.name || 'Подписка'}
+        ownerName={activeAnnounceSub ? getSubOwnerLabel(activeAnnounceSub) : ''}
+        planLabel={activeAnnounceSub?.ownerPolicy?.planLabel || ''}
+        cards={activeAnnounceSub?.updates || []}
+        mandatory={Boolean(activeAnnounceSub?.updates?.some((u) => u.mandatory || u.priority === 'mandatory'))}
+        hasUnread={Boolean(activeAnnounceSub?.updatesHash && activeAnnounceSub.updatesHash !== activeAnnounceSub.updatesReadHash)}
+        onAcknowledge={async (subId, hideAfter) => {
+          await setSubUpdatesState(subId, hideAfter, true)
+          setAnnounceModalSubId('')
+        }}
+        onClose={() => setAnnounceModalSubId('')}
       />
     </div>
   )

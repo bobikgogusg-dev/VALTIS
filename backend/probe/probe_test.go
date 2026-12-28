@@ -39,8 +39,8 @@ func TestScoringAllTransitions(t *testing.T) {
 	if h, reason := Score(false, 40, 100, 0); h != HealthRed || reason != "protocol_fail" {
 		t.Fatalf("expected RED protocol_fail when protocol fails despite 40ms ping, got %s (%s)", h, reason)
 	}
-	if h, _ := Score(true, 350, 100, 0); h != HealthRed {
-		t.Fatalf("expected RED for >300ms latency, got %s", h)
+	if h, _ := Score(true, 350, 100, 0); h != HealthYellow {
+		t.Fatalf("expected YELLOW (still working) for >300ms latency when protocol succeeds, got %s", h)
 	}
 	if h, _ := Score(true, 40, 60, 0); h != HealthRed {
 		t.Fatalf("expected RED for <70%% success rate, got %s", h)
@@ -473,7 +473,7 @@ func TestRealLocalLayersGhostAnchorTLSDataUDPAndHelpers(t *testing.T) {
 	}
 	defer udpConn.Close()
 	go func() {
-		var buf [128]byte
+		var buf [2048]byte
 		for {
 			n, addr, err := udpConn.ReadFrom(buf[:])
 			if err != nil {
@@ -509,6 +509,8 @@ func TestRealLocalLayersGhostAnchorTLSDataUDPAndHelpers(t *testing.T) {
 	if !rSS.Success {
 		t.Fatalf("real Shadowsocks TCP probe failed: %+v", rSS)
 	}
+	SetAllowLoopbackProbeURLForTest(true)
+	defer SetAllowLoopbackProbeURLForTest(false)
 	rDataOK := RunDataLayer(ctx, okSrv.URL, 100, 2*time.Second, nil)
 	if !rDataOK.Success || rDataOK.BytesRead != 100*1024 || rDataOK.ThroughputMbps <= 0 {
 		t.Fatalf("real Data probe failed: %+v", rDataOK)

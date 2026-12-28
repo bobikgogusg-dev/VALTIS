@@ -149,12 +149,12 @@ func TestSmartUserAgentSubscriptionRouting(t *testing.T) {
 		}
 	}
 
-	// Invalid token returns 404
-	req404 := httptest.NewRequest(http.MethodGet, "/sub/wrong-token", nil)
-	req404.Header.Set("User-Agent", "Happ/2.5")
-	rr404 := httptest.NewRecorder()
-	handler.ServeHTTP(rr404, req404)
-	if rr404.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 for unknown token, got %d", rr404.Code)
+	// Invalid token MUST return identical decoy HTML (200 OK) so active probes cannot enumerate valid tokens
+	reqBad := httptest.NewRequest(http.MethodGet, "/sub/wrong-token", nil)
+	reqBad.Header.Set("User-Agent", "Happ/2.5")
+	rrBad := httptest.NewRecorder()
+	handler.ServeHTTP(rrBad, reqBad)
+	if rrBad.Code != http.StatusOK || strings.Contains(rrBad.Body.String(), "vless://") || !strings.Contains(rrBad.Body.String(), "CDN Asset Edge") {
+		t.Fatalf("expected uniform decoy HTML (200) for unknown token, got code=%d body=%q", rrBad.Code, rrBad.Body.String())
 	}
 }

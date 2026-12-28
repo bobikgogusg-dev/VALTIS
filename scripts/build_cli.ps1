@@ -19,7 +19,7 @@ New-Item -ItemType Directory -Force -Path $fullOut | Out-Null
 $commit = (git rev-parse --short HEAD 2>$null)
 if (-not $commit) { $commit = "dev" }
 $bdate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-$tags = "with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,badlinkname"
+$tags = "with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,with_external_windivert,with_external_usbip_drivers,badlinkname"
 $ldflags = "-checklinkname=0 -X main.version=$Version -X main.commit=$commit -X main.buildDate=$bdate"
 
 $targets = @(

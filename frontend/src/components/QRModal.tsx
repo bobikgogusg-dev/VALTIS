@@ -31,6 +31,16 @@ export const QRModal: React.FC<QRModalProps> = ({ open, initialMode, profile, on
   const fileRef = useRef<HTMLInputElement | null>(null)
   const sync = useServersStore((s) => s.sync)
 
+  const loadProfileQR = (target: Profile) => {
+    setBusy(true)
+    setErr('')
+    setQrDataUrl('')
+    void GenerateProfileQR(target.id || target.rawUri)
+      .then((img) => setQrDataUrl(img || ''))
+      .catch((e: unknown) => setErr(e instanceof Error ? e.message : String(e)))
+      .finally(() => setBusy(false))
+  }
+
   useEffect(() => {
     if (!open) return
     setTab(initialMode)
@@ -39,11 +49,7 @@ export const QRModal: React.FC<QRModalProps> = ({ open, initialMode, profile, on
     setQrDataUrl('')
     setEncResult('')
     if (initialMode === 'show' && profile) {
-      setBusy(true)
-      void GenerateProfileQR(profile.id || profile.rawUri)
-        .then((img) => setQrDataUrl(img || ''))
-        .catch((e: unknown) => setErr(String(e)))
-        .finally(() => setBusy(false))
+      loadProfileQR(profile)
     }
   }, [open, initialMode, profile])
 
@@ -164,6 +170,7 @@ export const QRModal: React.FC<QRModalProps> = ({ open, initialMode, profile, on
               onClick={() => {
                 setTab('show')
                 setErr('')
+                loadProfileQR(profile)
               }}
               className={`px-3 py-1.5 text-xs font-medium rounded-t-md border-b-2 transition-colors ${
                 tab === 'show' ? 'border-[#00FFFF] text-[#00FFFF]' : 'border-transparent text-[#8A8A8A] hover:text-[#EDEDED]'
@@ -214,7 +221,7 @@ export const QRModal: React.FC<QRModalProps> = ({ open, initialMode, profile, on
               <input
                 ref={fileRef}
                 type="file"
-                accept="image/png,image/jpeg,image/webp"
+                accept="image/png,image/jpeg"
                 className="hidden"
                 onChange={handleFileChange}
               />
@@ -233,14 +240,16 @@ export const QRModal: React.FC<QRModalProps> = ({ open, initialMode, profile, on
                   {busy ? 'Генерация QR...' : 'Нет данных для QR'}
                 </div>
               )}
-              <TactileButton
-                variant="secondary"
-                size="sm"
-                onClick={() => void copyWithToast(profile.rawUri || '', 'ключ профиля')}
-                icon={<Copy className="w-3.5 h-3.5" />}
-              >
-                <span>Копировать ключ</span>
-              </TactileButton>
+              {profile.rawUri && (
+                <TactileButton
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => void copyWithToast(profile.rawUri, 'ключ профиля')}
+                  icon={<Copy className="w-3.5 h-3.5" />}
+                >
+                  <span>Копировать ключ</span>
+                </TactileButton>
+              )}
             </div>
           )}
 

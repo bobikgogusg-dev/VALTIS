@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
 export interface ContextMenuItem {
@@ -25,9 +25,10 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({ open, x, y, items, onC
   const [pos, setPos] = useState({ left: x, top: y })
   const [focusIdx, setFocusIdx] = useState(-1)
 
-  const actionableIndices = items
-    .map((it, idx) => (!it.separator && !it.disabled ? idx : -1))
-    .filter((i) => i >= 0)
+  const actionableIndices = useMemo(
+    () => items.map((it, idx) => (!it.separator && !it.disabled ? idx : -1)).filter((i) => i >= 0),
+    [items],
+  )
 
   useEffect(() => {
     if (!open) return
@@ -93,14 +94,17 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({ open, x, y, items, onC
         }
       }
     }
-    const handleScroll = () => onClose()
+    const handleScroll = (e: Event) => {
+      if (menuRef.current && e.target instanceof Node && menuRef.current.contains(e.target)) return
+      onClose()
+    }
     window.addEventListener('mousedown', handlePointerDown, true)
     window.addEventListener('keydown', handleKeyDown)
-    window.addEventListener('scroll', handleScroll, true)
+    window.addEventListener('wheel', handleScroll, { passive: true })
     return () => {
       window.removeEventListener('mousedown', handlePointerDown, true)
       window.removeEventListener('keydown', handleKeyDown)
-      window.removeEventListener('scroll', handleScroll, true)
+      window.removeEventListener('wheel', handleScroll)
     }
   }, [open, onClose, items, focusIdx, actionableIndices])
 

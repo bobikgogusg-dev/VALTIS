@@ -12,25 +12,29 @@ func TestNotificationRateLimitAndDefaults(t *testing.T) {
 	svc := NewCoreService(NewSingBoxEngine(state.NewStateService()))
 
 	def := svc.GetNotificationSettings()
-	if !def.ToastInApp || !def.WindowsNative || def.SoundEffects || !def.TrayNotifications {
+	if !def.ToastInApp || !def.WindowsNative || !def.SoundEffects || def.SoundPreset != "glass" || !def.TrayNotifications {
 		t.Fatalf("unexpected defaults: %+v", def)
 	}
 
-	// Updating with ToastInApp=false must keep ToastInApp=true (in-app toast always on).
+	// Updating with ToastInApp=false and SoundEffects=false must strictly respect user choice.
 	updated := svc.UpdateNotificationSettings(NotificationSettings{
 		ToastInApp:         false,
 		WindowsNative:      true,
-		SoundEffects:       true,
+		SoundEffects:       false,
 		TrayNotifications:  true,
 		NotifyConnect:      true,
 		NotifyDisconnect:   true,
 		NotifyErrors:       true,
 		NotifySubscription: true,
 		NotifyDegradation:  true,
+		SoundPreset:        "soft",
 	})
-	if !updated.ToastInApp || !updated.SoundEffects {
-		t.Fatalf("expected ToastInApp forced true and SoundEffects true, got %+v", updated)
+	if updated.ToastInApp || updated.SoundEffects || updated.SoundPreset != "soft" {
+		t.Fatalf("expected ToastInApp=false, SoundEffects=false, SoundPreset=soft respected, got %+v", updated)
 	}
+	// Re-enable ToastInApp for the subsequent emission assertions below
+	updated.ToastInApp = true
+	svc.UpdateNotificationSettings(updated)
 
 	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
 	svc.mu.Lock()

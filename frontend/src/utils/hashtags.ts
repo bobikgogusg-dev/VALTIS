@@ -31,69 +31,89 @@ interface SmartTagRule {
 const NUMBERED_LTE_RE = /(?:^|[^a-zа-я0-9])(?:lte|лте|4g|5g)[0-9+]*(?:gb|гб)?(?:$|[^a-zа-я0-9])/i
 const EXPLICIT_HASHTAG_RE = /(?:^|\s)#([\p{L}\p{N}_-]{2,24})/gu
 
-function isConfirmedHardDeadProbe(pr?: ProbeResult): boolean {
-  if (!pr) return false
-  if (pr.quickStatus === QuickStatus.QuickStatusOK || pr.quickStatus === QuickStatus.QuickStatusDegraded || pr.quickStatus === QuickStatus.QuickStatusUnknown) {
-    return false
-  }
-  if (pr.tcpFallbackOk) return false
-  if (pr.autoDisabled) return true
-  const reason = (pr.healthReason || '').toLowerCase()
+export type ProbeOutcomeClass = 'working' | 'light_ok' | 'timeout' | 'dead' | 'config_error' | 'untested'
+
+export function isNonTransportProbeReason(reasonRaw?: string): boolean {
+  const r = (reasonRaw || '').toLowerCase().trim()
+  if (!r) return false
+  if (r.startsWith('http_') || r.startsWith('ssrf_') || r.startsWith('dual_')) return true
   return (
-    reason.includes('refused') ||
-    reason.includes('tls_handshake_fail') ||
-    reason.includes('config_invalid') ||
-    reason.includes('unsupported_transport') ||
-    reason.includes('xray_missing')
+    r.includes('custom_url_missing') ||
+    r.includes('blocked_by_ip_policy') ||
+    r.includes('blocked_by_policy') ||
+    r.includes('urltest_unsupported') ||
+    r.includes('profile_not_found') ||
+    r.includes('html_captive_portal') ||
+    r.includes('body_too_large')
   )
 }
 
-function isMeasureTimeoutProbe(pr?: ProbeResult): boolean {
-  if (!pr) return false
-  if (pr.quickStatus === QuickStatus.QuickStatusOK || pr.quickStatus === QuickStatus.QuickStatusUnknown) {
-    return false
+/**
+ * Unified classification shared by subscription counters, smart hashtags (#Работают / #Таймаут / #Не работают),
+ * and filters so numbers and badges never contradict each other.
+ */
+export function classifyProbeOutcome(p: Profile, pr?: ProbeResult): ProbeOutcomeClass {
+  if (!pr) {
+    if (p.latencyMs > 0) return 'working'
+    if (p.latencyMs < 0) return 'timeout'
+    return 'untested'
   }
-  if (pr.latencyMs >= 0 && (pr.protocolTested ? pr.protocolWorking : pr.quickStatus === QuickStatus.QuickStatusDegraded)) {
-    return false
+  if (pr.quickStatus === QuickStatus.QuickStatusUnknown) {
+    return 'untested'
   }
-  if (isConfirmedHardDeadProbe(pr)) return false
-  return Boolean(
-    pr.quickStatus === QuickStatus.QuickStatusTimeout ||
-      pr.quickStatus === QuickStatus.QuickStatusError ||
-      pr.tcpFallbackOk ||
-      (pr.protocolTested && !pr.protocolWorking),
-  )
+  const isPositive =
+    !pr.autoDisabled &&
+    pr.latencyMs >= 0 &&
+    (pr.protocolTested
+      ? pr.protocolWorking
+      : pr.quickStatus === QuickStatus.QuickStatusOK || pr.quickStatus === QuickStatus.QuickStatusDegraded)
+
+  if (isPositive) {
+    // Bare TCP port check or direct Handshake does NOT confirm full VPN exit routing.
+    if (pr.quickMode === 'tcp_only' || pr.quickMode === 'protocol_handshake') {
+      return 'light_ok'
+    }
+    return 'working'
+  }
+
+  const reason = (pr.healthReason || '').toLowerCase()
+  if (isNonTransportProbeReason(reason)) {
+    return 'config_error'
+  }
+
+  const isHardDead =
+    !pr.tcpFallbackOk &&
+    (Boolean(pr.autoDisabled) ||
+      reason.includes('refused') ||
+      reason.includes('tls_handshake_fail') ||
+      reason.includes('config_invalid') ||
+      reason.includes('unsupported_transport') ||
+      reason.includes('xray_missing'))
+
+  if (isHardDead) {
+    return 'dead'
+  }
+  return 'timeout'
 }
 
 const SMART_TAG_RULES: SmartTagRule[] = [
   {
     tag: 'Работают',
     tone: 'emerald',
-    tooltip: 'Локации с успешной проверкой доступности/пинга',
-    match: (_n, p, pr) => {
-      if (pr) {
-        return Boolean(
-          !pr.autoDisabled &&
-            pr.latencyMs >= 0 &&
-            (pr.protocolTested
-              ? pr.protocolWorking
-              : pr.quickStatus === QuickStatus.QuickStatusOK || pr.quickStatus === QuickStatus.QuickStatusDegraded),
-        )
-      }
-      return p.latencyMs > 0
-    },
+    tooltip: 'Локации с подтвержденным проходом через VPN-туннель',
+    match: (_n, p, pr) => classifyProbeOutcome(p, pr) === 'working',
   },
   {
     tag: 'Таймаут',
     tone: 'amber',
     tooltip: 'Таймаут замера пинга (не удалось замерить за отведенное время, но локация может работать)',
-    match: (_n, _p, pr) => isMeasureTimeoutProbe(pr),
+    match: (_n, p, pr) => classifyProbeOutcome(p, pr) === 'timeout',
   },
   {
     tag: 'Не работают',
     tone: 'rose',
     tooltip: '100% нерабочие локации (отказ сервера, битый конфиг, ошибка TLS/REALITY или 3 отказа подряд)',
-    match: (_n, _p, pr) => isConfirmedHardDeadProbe(pr),
+    match: (_n, p, pr) => classifyProbeOutcome(p, pr) === 'dead',
   },
   {
     tag: 'Авто',
@@ -255,8 +275,11 @@ export function buildHashtagChips(
     if (emitted.has(rule.tag)) continue
     const cnt = counts.get(rule.tag) || 0
     if (cnt === 0) continue
-    // Hide "Работают" chip if none have been pinged yet or if it equals every single node when all are already visible
-    if (rule.tag === 'Работают' && cnt === profiles.length && profiles.length > 0) continue
+    // Hide "Работают" chip if it equals every single node when all are already visible, and mark emitted so step 3 never re-adds it!
+    if (rule.tag === 'Работают' && cnt === profiles.length && profiles.length > 0) {
+      emitted.add(rule.tag)
+      continue
+    }
     chips.push({
       tag: rule.tag,
       count: cnt,

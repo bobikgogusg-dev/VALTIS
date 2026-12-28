@@ -78,8 +78,6 @@ func (c *Config) Normalize() {
 		c.Seed = 42
 	}
 	if c.SchemaVer < 2 {
-		c.AutoPingOnOpen = true
-		c.AutoPingAfterRefresh = true
 		c.SchemaVer = 2
 	}
 }
@@ -133,6 +131,10 @@ func (m *Manager) UpdateWithCmd(next Config, execCmd string) (Config, error) {
 	if m.cfg.Locked {
 		return m.cfg, errors.New("automation: locked by provider policy")
 	}
+	// Preserve caller's explicit AutoPingOnOpen/AutoPingAfterRefresh booleans even when caller sends SchemaVer==0 (09m3).
+	if next.SchemaVer == 0 {
+		next.SchemaVer = 2
+	}
 	next.Normalize()
 	if execCmd != "" {
 		m.execCmd = execCmd
@@ -142,18 +144,32 @@ func (m *Manager) UpdateWithCmd(next Config, execCmd string) (Config, error) {
 			return m.cfg, err
 		}
 	} else {
-		_ = m.registrar.Disable("ValtisNext")
+		if err := m.registrar.Disable("ValtisNext"); err != nil {
+			return m.cfg, err
+		}
 	}
 	next.Locked = m.cfg.Locked
 	m.cfg = next
 	return m.cfg, nil
 }
 
-// ApplyProviderPolicy sets provider automation rules and optional lock (Invariant #11/#14).
+// ApplyProviderPolicy sets provider automation rules, synchronizes OS startup, and applies optional lock (Invariant #11/#14).
 func (m *Manager) ApplyProviderPolicy(cfg Config, locked bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if cfg.SchemaVer == 0 {
+		cfg.SchemaVer = 2
+	}
 	cfg.Normalize()
+	if m.registrar != nil {
+		if cfg.LaunchOnOSStart || cfg.AutoConnect == AutoConnectOnOSStart {
+			if m.execCmd != "" {
+				_ = m.registrar.Enable("ValtisNext", m.execCmd)
+			}
+		} else {
+			_ = m.registrar.Disable("ValtisNext")
+		}
+	}
 	cfg.Locked = locked
 	m.cfg = cfg
 }

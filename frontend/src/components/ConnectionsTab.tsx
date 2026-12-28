@@ -56,7 +56,7 @@ export const ConnectionsTab: React.FC = () => {
     const q = query.trim().toLowerCase()
     return list.filter((c) => {
       const ob = (c.outbound || '').toLowerCase()
-      if (outboundFilter === 'proxy' && ob !== 'proxy' && !ob.startsWith('hop')) return false
+      if (outboundFilter === 'proxy' && (ob === 'direct' || ob === 'block' || ob === 'reject' || ob === 'dns-out')) return false
       if (outboundFilter === 'direct' && ob !== 'direct') return false
       if (outboundFilter === 'block' && ob !== 'block' && ob !== 'reject') return false
       if (!q) return true
@@ -70,20 +70,35 @@ export const ConnectionsTab: React.FC = () => {
   }, [snap?.connections, query, outboundFilter])
 
   const handleCloseOne = async (id: string) => {
-    await CloseActiveConnection(id)
-    void poll()
+    try {
+      await CloseActiveConnection(id)
+      void poll()
+    } catch (e: unknown) {
+      pushToast({ kind: 'error', message: e instanceof Error ? e.message : 'Не удалось закрыть соединение' })
+    }
   }
 
   const handleCloseAll = async () => {
-    await CloseAllActiveConnections()
-    pushToast({ kind: 'info', message: 'Все активные соединения закрыты' })
-    void poll()
+    try {
+      await CloseAllActiveConnections()
+      pushToast({ kind: 'info', message: 'Все активные соединения закрыты' })
+      void poll()
+    } catch (e: unknown) {
+      pushToast({ kind: 'error', message: e instanceof Error ? e.message : 'Не удалось закрыть соединения' })
+    }
   }
 
   const handleQuickRule = async (c: ActiveConnection, action: 'direct' | 'proxy' | 'block') => {
-    const isProc = Boolean(c.process && !c.host.includes('.'))
-    const ruleType = isProc ? 'process' : 'domain'
-    const target = isProc ? c.process : c.host
+    const rawHost = (c.host || c.destIp || '').trim()
+    const isIPv4 = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(rawHost)
+    const isIPv6 = rawHost.includes(':') && !rawHost.includes(' ')
+    const isProc = Boolean(c.process && !rawHost)
+    const ruleType = isProc ? 'process' : isIPv4 || isIPv6 ? 'ip_cidr' : 'domain'
+    const target = isProc ? c.process : isIPv4 ? `${rawHost}/32` : isIPv6 && !rawHost.includes('/') ? `${rawHost}/128` : rawHost
+    if (!target) {
+      pushToast({ kind: 'warn', message: 'Не удалось определить адрес для правила' })
+      return
+    }
     try {
       await QuickAddRoutingRule(ruleType, target, action)
       pushToast({ kind: 'success', message: `Правило добавлено: ${target} -> ${action.toUpperCase()}` })

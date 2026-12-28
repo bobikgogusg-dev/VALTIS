@@ -21,13 +21,34 @@ func IsLoopbackProbeURLAllowedForTest() bool {
 	return allowLoopbackProbeURLForTest.Load()
 }
 
+// IsFakeIP returns true for transparent VPN FakeDNS addresses:
+//   - IPv4 198.18.0.0/15 (RFC 2544, Happ/Clash/sing-box FakeDNS IPv4)
+//   - IPv6 fc00::/18 (sing-box / VALTIS own FakeDNS IPv6)
+func IsFakeIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		return ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19)
+	}
+	if ip16 := ip.To16(); len(ip16) == net.IPv6len {
+		// fc00::/18 => byte[0] == 0xfc, top 2 bits of byte[1] == 0 (byte[1] < 0x40)
+		return ip16[0] == 0xfc && ip16[1] < 0x40
+	}
+	return false
+}
+
 // IsPrivateOrRestrictedIP returns true for loopback, RFC1918 private, link-local (169.254/fe80),
-// multicast, unspecified, or CGNAT (100.64.0.0/10) addresses to prevent blind SSRF via VPN exits.
+// multicast, unspecified, CGNAT (100.64.0.0/10), or FakeIP/benchmark (198.18.0.0/15) addresses
+// to prevent blind SSRF and FakeIP leaks via VPN exits.
 func IsPrivateOrRestrictedIP(ip net.IP) bool {
 	if ip == nil {
 		return true
 	}
 	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return true
+	}
+	if IsFakeIP(ip) {
 		return true
 	}
 	if ip4 := ip.To4(); ip4 != nil {
@@ -55,7 +76,12 @@ func ValidateProbeURL(raw string, requireHTTPS bool, allowLoopback bool) (string
 		return "", errors.New("некорректный URL для проверки пинга")
 	}
 	scheme := strings.ToLower(u.Scheme)
-	if requireHTTPS && !allowLoopback {
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+	isLoopbackHost := host == "localhost"
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		isLoopbackHost = true
+	}
+	if requireHTTPS && !(allowLoopback && isLoopbackHost) {
 		if scheme != "https" {
 			return "", errors.New("пользовательский URL должен использовать https://")
 		}
@@ -68,7 +94,6 @@ func ValidateProbeURL(raw string, requireHTTPS bool, allowLoopback bool) (string
 	if strings.Contains(s, "#") || u.Fragment != "" {
 		return "", errors.New("фрагменты (#...) в URL запрещены")
 	}
-	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
 	if host == "" {
 		return "", errors.New("пустой хост в URL")
 	}
@@ -138,7 +163,7 @@ type Settings struct {
 	RateLimitSec     int           `json:"rateLimitSec"`     // max 1 probe per location per 30s
 	CacheTTLSec      int           `json:"cacheTtlSec"`      // default 60s cache
 	ProviderEndpoint string        `json:"providerEndpoint"` // optional provider override probe URL
-	QuickPingMode    QuickPingMode `json:"quickPingMode"`    // smart_universal (default) | clash_unified | happ_proxy | cloudflare_204 | ...
+	QuickPingMode    QuickPingMode `json:"quickPingMode"`    // clash_unified (default #2) | smart_universal | happ_proxy | cloudflare_204 | ...
 	PingOrder        PingOrder     `json:"pingOrder"`        // top_down (default) | bottom_up | fastest_first | interleaved
 	PingLoadMode     PingLoadMode  `json:"pingLoadMode"`     // default (balanced) | blocks (lag-free chunks) | medium | all_at_once
 	CustomPingURL    string        `json:"customPingUrl"`    // optional user Cloudflare Worker / custom 204 URL
@@ -166,7 +191,7 @@ func DefaultSettings() Settings {
 		ProbesPerLayer:        DefaultProbes,
 		RateLimitSec:          DefaultRateLimitS,
 		CacheTTLSec:           DefaultCacheTTLS,
-		QuickPingMode:         QuickModeSmartUniversal,
+		QuickPingMode:         QuickModeClashUnified,
 		PingOrder:             PingOrderFastPriority,
 		PingLoadMode:          PingLoadDefault,
 		SpikeAction:           SpikeActionRecheck,
@@ -268,15 +293,16 @@ func (s Settings) HasLayer(bit uint32) bool {
 	return (s.LayersMask & bit) != 0
 }
 
-// ApplyProviderOverride applies a provider-configured probe endpoint per Invariant #11.
+// ApplyProviderOverride applies a provider-configured probe endpoint per Invariant #11,
+// strictly validating it through Normalize/ValidateProbeURL to block SSRF.
 func (s Settings) ApplyProviderOverride(providerEndpoint string, allowICMP bool) Settings {
 	out := s
-	out.Normalize()
 	if ep := strings.TrimSpace(providerEndpoint); ep != "" {
 		out.ProviderEndpoint = ep
 	}
 	if !allowICMP {
 		out.LayersMask &^= LayerBitICMP
 	}
+	out.Normalize()
 	return out
 }

@@ -33,10 +33,9 @@ services:
       - SINGBOX_CONFIG_PATH=${SINGBOX_CONFIG_PATH}
     ports:
       - "${EU_LOCAL_PORT:-8443}:8443/tcp"
-      - "${EU_LOCAL_PORT:-8443}:8443/udp"
-      - "${EU_HY2_PORT:-8444}:8444/udp"
+      - "${EU_ANYTLS_PORT:-8444}:8444/tcp"
     volumes:
-      - "${SINGBOX_CONFIG_PATH:-./eu-exit/sing-box.json}:/etc/valtis/sing-box.json:ro"
+      - "${SINGBOX_CONFIG_PATH:-./eu-exit/sing-box.rendered.json}:/etc/valtis/sing-box.json:ro"
       - "${SSH_KEY_PATH:-./keys/ru_entry_ed25519}:/etc/valtis/ru_entry_ed25519:ro"
     networks:
       - valtis_cascade

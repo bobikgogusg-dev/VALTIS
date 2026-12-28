@@ -17,6 +17,7 @@ import {
   RotateCcw,
   Save,
   Shield,
+  ShieldAlert,
   ShieldCheck,
   Unlock,
   XCircle,
@@ -24,22 +25,30 @@ import {
 import {
   GetKillSwitchServiceStatus,
   GetLeakPolicy,
+  GetProfileAnonymityMap,
   GetProviderState,
   GetShieldSummary,
   GetTSPUGovernance,
+  IsMaxAnonymityActive,
   ResetSubscriptionTSPU,
   RunLeakCheck,
+  SetPrivacyMode,
   UpdateLeakPolicy,
   UpdateSubscriptionTSPU,
 } from '../../wailsjs/valtis-next/backend/core/coreservice'
 import type {
   KillSwitchServiceStatus,
+  MaxPrivacySummary,
   ShieldSummary,
   SubscriptionTSPUConfig,
   TSPUGovernanceView,
 } from '../../wailsjs/valtis-next/backend/core/models'
 import type { Policy as LeakPolicy, Report as LeakReport } from '../../wailsjs/valtis-next/backend/leaks/models'
 import type { ActiveState as ProviderActiveState } from '../../wailsjs/valtis-next/backend/provider/models'
+import { useAppearanceStore } from '../stores/useAppearanceStore'
+import { useServersStore } from '../stores/useServersStore'
+import { useSettingsStore } from '../stores/useSettingsStore'
+import { pushToast } from '../stores/useToastStore'
 import { SegmentControl, TactileButton, ToggleSwitch } from './ui/Controls'
 import { InfoButton } from './ui/InfoButton'
 import { copyWithToast } from '../utils/clipboard'
@@ -48,6 +57,7 @@ interface SecurityTabProps {
   killSwitchEnabled: boolean
   onToggleKillSwitch: (next: boolean) => void
   initialSubId?: string
+  onScopeChange?: (subId: string) => void
   onBack?: () => void
 }
 
@@ -55,12 +65,15 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
   killSwitchEnabled,
   onToggleKillSwitch,
   initialSubId = '',
+  onScopeChange,
   onBack,
 }) => {
   const [ksStatus, setKsStatus] = useState<KillSwitchServiceStatus | null>(null)
   const [leakPol, setLeakPol] = useState<LeakPolicy | null>(null)
   const [leaks, setLeaks] = useState<LeakReport | null>(null)
   const [shield, setShield] = useState<ShieldSummary | null>(null)
+  const [privacySum, setPrivacySum] = useState<MaxPrivacySummary | null>(null)
+  const [busyPrivacy, setBusyPrivacy] = useState(false)
   const [gov, setGov] = useState<TSPUGovernanceView | null>(null)
   const [selectedSubId, setSelectedSubId] = useState<string>('')
   const [switchedToAnotherLocked, setSwitchedToAnotherLocked] = useState(false)
@@ -86,17 +99,35 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
 
   const load = useCallback(async () => {
     try {
-      const [ks, lp, ps, sh, gv] = await Promise.all([
+      const [ks, lp, ps, sh, gv, maxActive, anonMap] = await Promise.all([
         GetKillSwitchServiceStatus().catch(() => null),
         GetLeakPolicy().catch(() => null),
         GetProviderState().catch(() => null),
         GetShieldSummary().catch(() => null),
         GetTSPUGovernance(initialSubId || '').catch(() => null),
+        IsMaxAnonymityActive().catch(() => false),
+        GetProfileAnonymityMap().catch((): Record<string, { allowed?: boolean } | undefined> => ({})),
       ])
       if (ks) setKsStatus(ks)
       if (lp) setLeakPol(lp)
       if (ps) setProviderState(ps)
       if (sh) setShield(sh)
+      const entries = Object.values(anonMap || {}).filter(Boolean) as Array<{ allowed?: boolean }>
+      const blockedCount = entries.filter((x) => !x.allowed).length
+      setPrivacySum({
+        enabled: Boolean(maxActive),
+        tunnelMode: '',
+        killSwitch: false,
+        routingProfile: maxActive ? 'global' : '',
+        dnsMode: maxActive ? 'doh' : '',
+        sendHwid: true,
+        blockWebRtcStun: Boolean(maxActive),
+        blockIpv6: Boolean(maxActive),
+        splitMode: maxActive ? 'off' : '',
+        blockedLocations: blockedCount,
+        totalLocations: entries.length,
+        summary: '',
+      })
       if (gv) {
         setGov(gv)
         setSelectedSubId(gv.selectedSubId || '__global__')
@@ -113,6 +144,41 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
     setErr('')
     setNotice('')
     await loadGovernance(nextSubId, fromLockGate)
+    onScopeChange?.(nextSubId === '__global__' ? '' : nextSubId)
+  }
+
+  const handleSwitchPrivacyMode = async (mode: 'standard' | 'maximum') => {
+    setBusyPrivacy(true)
+    setErr('')
+    setNotice('')
+    try {
+      const res = await SetPrivacyMode(mode)
+      setPrivacySum(res)
+      await Promise.all([
+        useSettingsStore.getState().sync(),
+        useServersStore.getState().sync(),
+        useAppearanceStore.getState().sync(),
+      ])
+      if (mode === 'maximum') {
+        const blocked = res.blockedLocations || 0
+        const total = res.totalLocations || 0
+        setNotice(
+          `Режим Максимальной анонимности включен. Серыми и недоступными стали ${blocked} из ${total} локаций (RU-выходы, RU-мосты, белые списки/LTE, прямые прокси, авто-режимы).`,
+        )
+        pushToast({
+          kind: 'success',
+          title: 'Максимальная анонимность включена',
+          message: `Отключены небезопасные локации (${blocked} из ${total}) и все авто-режимы.`,
+        })
+      } else {
+        setNotice('Возвращен Стандартный режим: все локации, авто-режимы и Split Tunneling снова доступны.')
+        pushToast({ kind: 'info', message: 'Возвращен Стандартный режим приватности' })
+      }
+    } catch (e: unknown) {
+      setErr(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusyPrivacy(false)
+    }
   }
 
   const handleRunLeakCheck = async () => {
@@ -269,6 +335,97 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
           <span>{notice}</span>
         </div>
       )}
+
+      {/* Privacy Mode Switcher: Standard vs Maximum Anonymity */}
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <h3 className="text-[11px] font-semibold text-[#94A3B8] uppercase tracking-wider">
+              Режим приватности и защиты реального IP
+            </h3>
+            <InfoButton
+              tone="accent"
+              heading="Режим Максимальной анонимности"
+              body={
+                'Создан для сценариев, когда никто не должен видеть ваш реальный IP и регион/город.\n\n' +
+                'При включении VALTIS автоматически:\n' +
+                '• Переводит маршрутизацию в Global (0% трафика мимо туннеля)\n' +
+                '• Включает шифрованный DoH DNS, блок IPv6 / WebRTC / STUN / mDNS и скрытие IP серверов\n' +
+                '• Отключает Split Tunneling и ВСЕ авто-режимы (Автовыбор, Авто #1/#2/#3, LTE-Авто)\n' +
+                '• Делает серыми и недоступными локации, которые не скрывают ваш IP (выходы в РФ, RU-мосты, белые списки/LTE, прямые HTTP/SOCKS прокси).\n\n' +
+                'Вернуться в Стандартный режим можно в 1 клик здесь или из баннера над списком серверов.'
+              }
+              side="bottom"
+            />
+          </div>
+          {privacySum?.enabled && (
+            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 font-mono text-[10px] text-emerald-300">
+              <ShieldAlert className="w-3 h-3" strokeWidth={1.8} />
+              <span>
+                Скрыто небезопасных локаций: {privacySum.blockedLocations || 0} из {privacySum.totalLocations || 0}
+              </span>
+            </span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <button
+            type="button"
+            disabled={busyPrivacy}
+            onClick={() => void handleSwitchPrivacyMode('standard')}
+            className={`text-left p-3.5 rounded-xl border transition-all disabled:opacity-50 ${
+              !privacySum?.enabled
+                ? 'bg-[#121923] border-[#00FFFF]/55 shadow-[0_0_16px_rgba(0,255,255,0.08)]'
+                : 'bg-[#0C1016] border-white/[0.08] hover:border-white/20'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#F8FAFC]">Стандартный режим</span>
+              {!privacySum?.enabled && (
+                <span className="px-1.5 py-0.5 rounded bg-[#00FFFF]/15 border border-[#00FFFF]/35 text-[9px] font-mono text-[#00FFFF]">
+                  Активен
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-[#94A3B8] mt-1 leading-relaxed">
+              Доступны все локации ключа, Автовыбор, авто-балансировщики, Split Tunneling и Smart/RU-Direct маршруты.
+            </p>
+          </button>
+
+          <button
+            type="button"
+            disabled={busyPrivacy}
+            onClick={() => void handleSwitchPrivacyMode('maximum')}
+            className={`text-left p-3.5 rounded-xl border transition-all disabled:opacity-50 ${
+              privacySum?.enabled
+                ? 'bg-gradient-to-br from-[#081F1A] to-[#0E161E] border-emerald-400/60 shadow-[0_0_18px_rgba(16,185,129,0.14)]'
+                : 'bg-[#0C1016] border-white/[0.08] hover:border-emerald-400/35'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F8FAFC]">
+                <ShieldCheck className="w-3.5 h-3.5 text-[#34D399]" strokeWidth={1.8} />
+                <span>Максимальная анонимность</span>
+              </span>
+              {privacySum?.enabled && (
+                <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/40 text-[9px] font-mono text-emerald-300">
+                  Активен
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-[#94A3B8] mt-1 leading-relaxed">
+              100% трафика через зарубежный шифрованный VPN + DoH + блок IPv6/WebRTC. Локации без скрытия IP (РФ, RU-мосты, белые списки/LTE, прямые прокси) и все авто-режимы станут серыми и недоступными.
+            </p>
+          </button>
+        </div>
+
+        <div className="px-3 py-2 rounded-lg bg-[#0D1117] border border-amber-500/25 text-[11px] text-[#CBD5E1] flex items-start gap-2">
+          <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" strokeWidth={1.7} />
+          <span>
+            <strong className="text-amber-200">Честное предупреждение:</strong> в режиме Максимальной анонимности все локации, которые не гарантируют скрытие реального IP/региона, а также все авто-режимы блокируются и отображаются серыми. Чтобы снова пользоваться ими, нажмите «Стандартный режим» выше или в баннере над списком серверов.
+          </span>
+        </div>
+      </div>
 
       {/* TSPU 16 KB / RKN Anti-DPI Section with Per-Subscription Owner Lock Governance */}
       <div className="space-y-3">
@@ -579,7 +736,12 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
                   <span className="text-[10px] font-mono text-[#94A3B8] block">Режим пакетов Xray</span>
                   <select
                     value={activeCfg.packetsMode || 'auto'}
-                    onChange={(e) => setDraftTSPU({ ...activeCfg, packetsMode: e.target.value })}
+                    disabled={busyShield}
+                    onChange={(e) => {
+                      const next = { ...activeCfg, packetsMode: e.target.value }
+                      setDraftTSPU(next)
+                      void saveTSPUConfig(next)
+                    }}
                     className="vt-input w-full px-2 py-1.5 text-xs font-mono bg-[#0B0E13]"
                   >
                     <option value="auto">Авто (1-3 REALITY / tlshello TLS)</option>
@@ -592,7 +754,12 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
                   <span className="text-[10px] font-mono text-[#94A3B8] block">uTLS отпечаток</span>
                   <select
                     value={activeCfg.utlsFingerprint || 'chrome'}
-                    onChange={(e) => setDraftTSPU({ ...activeCfg, utlsFingerprint: e.target.value })}
+                    disabled={busyShield}
+                    onChange={(e) => {
+                      const next = { ...activeCfg, utlsFingerprint: e.target.value }
+                      setDraftTSPU(next)
+                      void saveTSPUConfig(next)
+                    }}
                     className="vt-input w-full px-2 py-1.5 text-xs font-mono bg-[#0B0E13]"
                   >
                     <option value="chrome">Chrome</option>
@@ -684,9 +851,14 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
                   checked={leakPol.enforceDnsFailClosed}
                   ariaLabel="DNS Fail-Closed"
                   onChange={(checked) => {
+                    const prev = leakPol
                     const next = { ...leakPol, enforceDnsFailClosed: checked }
                     setLeakPol(next)
-                    void UpdateLeakPolicy(next)
+                    setErr('')
+                    void UpdateLeakPolicy(next).catch((e: unknown) => {
+                      setLeakPol(prev)
+                      setErr(e instanceof Error ? e.message : String(e))
+                    })
                   }}
                 />
               </div>
@@ -700,9 +872,14 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
                   checked={leakPol.blockUntunneledIpv6}
                   ariaLabel="Блокировка IPv6"
                   onChange={(checked) => {
+                    const prev = leakPol
                     const next = { ...leakPol, blockUntunneledIpv6: checked }
                     setLeakPol(next)
-                    void UpdateLeakPolicy(next)
+                    setErr('')
+                    void UpdateLeakPolicy(next).catch((e: unknown) => {
+                      setLeakPol(prev)
+                      setErr(e instanceof Error ? e.message : String(e))
+                    })
                   }}
                 />
               </div>

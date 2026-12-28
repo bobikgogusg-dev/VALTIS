@@ -151,25 +151,80 @@ func (s *CoreService) TriggerBackgroundSubRefreshNow() (BackgroundRefreshStatus,
 	bg := s.ensureBGState()
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	err := s.runOneBackgroundSubRefreshPass(ctx, bg, true)
+	err := s.runOneBackgroundSubRefreshPass(ctx, bg, true, false)
 	return s.GetBackgroundRefreshStatus(), err
+}
+
+// TriggerAutoRefreshOnOpen refreshes subscriptions on app launch while strictly obeying per-subscription
+// owner locks (LockAutoRefresh) and per-subscription AutoUpdateEnabled=false overrides.
+func (s *CoreService) TriggerAutoRefreshOnOpen() (BackgroundRefreshStatus, error) {
+	s.ensureAutomation()
+	bg := s.ensureBGState()
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	err := s.runOneBackgroundSubRefreshPass(ctx, bg, false, true)
+	return s.GetBackgroundRefreshStatus(), err
+}
+
+func (s *CoreService) nextEffectiveSubRefreshDelay(lastFailed bool) (time.Duration, bool) {
+	cfg := s.autoMgr.Config()
+	subs := s.GetSubscriptions()
+	if len(subs) == 0 {
+		return s.autoMgr.NextSubRefreshDelay(lastFailed), cfg.SubAutoUpdate
+	}
+	now := time.Now()
+	anyEnabled := false
+	minWait := time.Duration(0)
+	for _, sub := range subs {
+		enabled, subInterval := s.isSubAutoRefreshDue(sub, cfg.SubAutoUpdate, cfg.SubIntervalHours)
+		if !enabled {
+			continue
+		}
+		anyEnabled = true
+		if subInterval < time.Hour {
+			subInterval = time.Hour
+		}
+		var rem time.Duration
+		if sub.UpdatedAt <= 0 {
+			rem = 0
+		} else {
+			elapsed := now.Sub(time.Unix(sub.UpdatedAt, 0))
+			if elapsed >= subInterval {
+				rem = 0
+			} else {
+				rem = subInterval - elapsed
+			}
+		}
+		if minWait == 0 || rem < minWait {
+			minWait = rem
+		}
+	}
+	if !anyEnabled {
+		return s.autoMgr.NextSubRefreshDelay(lastFailed), false
+	}
+	if lastFailed {
+		return s.autoMgr.NextSubRefreshDelay(true), true
+	}
+	if minWait == 0 {
+		s.mu.RLock()
+		seed := s.settings.Seed
+		s.mu.RUnlock()
+		jitterSec := 90 + int(seed%120)
+		if jitterSec < 60 {
+			jitterSec = 90
+		}
+		return time.Duration(jitterSec) * time.Second, true
+	}
+	return minWait, true
 }
 
 func (s *CoreService) runBackgroundSubRefreshLoop(ctx context.Context, bg *bgSubRefreshState) {
 	lastFailed := false
 	for {
 		s.ensureAutomation()
-		cfg := s.autoMgr.Config()
-		delay := s.autoMgr.NextSubRefreshDelay(lastFailed)
-		if !lastFailed && cfg.SubAutoUpdate && s.hasStaleSubscription(time.Duration(cfg.SubIntervalHours)*time.Hour) {
-			s.mu.RLock()
-			seed := s.settings.Seed
-			s.mu.RUnlock()
-			jitterSec := 90 + int(seed%120)
-			if jitterSec < 60 {
-				jitterSec = 90
-			}
-			delay = time.Duration(jitterSec) * time.Second
+		delay, anyEnabled := s.nextEffectiveSubRefreshDelay(lastFailed)
+		if !anyEnabled {
+			delay = 6 * time.Hour
 		}
 
 		bg.mu.Lock()
@@ -188,11 +243,12 @@ func (s *CoreService) runBackgroundSubRefreshLoop(ctx context.Context, bg *bgSub
 		case <-timer.C:
 		}
 
-		if !s.autoMgr.Config().SubAutoUpdate {
+		_, stillEnabled := s.nextEffectiveSubRefreshDelay(false)
+		if !stillEnabled {
 			lastFailed = false
 			continue
 		}
-		if err := s.runOneBackgroundSubRefreshPass(ctx, bg, false); err != nil {
+		if err := s.runOneBackgroundSubRefreshPass(ctx, bg, false, false); err != nil {
 			if ctx.Err() != nil {
 				return
 			}
@@ -226,7 +282,7 @@ func (s *CoreService) hasStaleSubscription(maxAge time.Duration) bool {
 	return false
 }
 
-func (s *CoreService) runOneBackgroundSubRefreshPass(ctx context.Context, bg *bgSubRefreshState, manual bool) error {
+func (s *CoreService) runOneBackgroundSubRefreshPass(ctx context.Context, bg *bgSubRefreshState, manual bool, onOpen bool) error {
 	bg.mu.Lock()
 	if bg.passActive {
 		bg.mu.Unlock()
@@ -247,11 +303,12 @@ func (s *CoreService) runOneBackgroundSubRefreshPass(ctx context.Context, bg *bg
 	cfg := s.autoMgr.Config()
 	vpnConnected := s.engine != nil && s.engine.Status().State == state.StateConnected
 	if s.engine != nil {
-		s.engine.AppendLog("INFO", fmt.Sprintf("[SUB-BG] Фоновое обновление %d подписок (vpnConnected=%v, manual=%v)", len(subs), vpnConnected, manual))
+		s.engine.AppendLog("INFO", fmt.Sprintf("[SUB-BG] Фоновое обновление %d подписок (vpnConnected=%v, manual=%v, onOpen=%v)", len(subs), vpnConnected, manual, onOpen))
 	}
 
 	var firstErr error
 	succeeded := 0
+	runningPolicyChanged := false
 	for _, sub := range subs {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -261,19 +318,27 @@ func (s *CoreService) runOneBackgroundSubRefreshPass(ctx context.Context, bg *bg
 			if !enabled {
 				continue
 			}
-			// MEDIUM #16 fix: enforce each subscription's OWN age interval so a 1h key never forces a 168h key to refresh early!
-			if sub.UpdatedAt > 0 && subInterval > 0 && time.Since(time.Unix(sub.UpdatedAt, 0)) < subInterval {
+			// On app-open refresh we still respect LockAutoRefresh / AutoUpdateEnabled=false above,
+			// while bypassing the periodic interval wait.
+			if !onOpen && sub.UpdatedAt > 0 && subInterval > 0 && time.Since(time.Unix(sub.UpdatedAt, 0)) < subInterval {
 				continue
 			}
 		}
+		// Snapshot monotonic refresh revision BEFORE fetching so concurrent manual updates or deletions
+		// within the same Unix second are detected atomically at commit time!
+		s.mu.RLock()
+		beforeSeq := s.getSubRefreshSeqLocked(sub.ID)
+		s.mu.RUnlock()
+
 		opts := s.buildFetchOptions()
 		freshSub, freshProfs, err := FetchSubscriptionContext(ctx, sub.URL, opts)
 		if err != nil {
+			safeErr := errors.New(sanitizeNetworkError(err, sub.URL))
 			if firstErr == nil {
-				firstErr = err
+				firstErr = safeErr
 			}
 			if s.engine != nil {
-				s.engine.AppendLog("WARN", fmt.Sprintf("[SUB-BG] Не удалось обновить %q (сохранен кэш): %v", sub.Name, err))
+				s.engine.AppendLog("WARN", fmt.Sprintf("[SUB-BG] Не удалось обновить %q (сохранен кэш): %v", sub.Name, safeErr))
 			}
 			continue
 		}
@@ -283,8 +348,29 @@ func (s *CoreService) runOneBackgroundSubRefreshPass(ctx context.Context, bg *bg
 			}
 			continue
 		}
-		s.replaceSubscriptionProfiles(*freshSub, freshProfs)
+		// Atomically commit ONLY if the subscription still exists and has the same refresh revision!
+		applied, prevSubSnapshot, runSubID := s.replaceSubscriptionProfilesIfFresh(sub.ID, beforeSeq, *freshSub, freshProfs)
+		if !applied {
+			continue
+		}
+		// Invalidate stale probe cache for this subscription so replaced/locked nodes never expose old IPs!
+		s.mu.RLock()
+		var subProfIDs []string
+		for _, pr := range s.profiles {
+			if pr.SubID == sub.ID {
+				subProfIDs = append(subProfIDs, pr.ID)
+			}
+		}
+		s.mu.RUnlock()
+		s.invalidateProbeCacheForProfiles(subProfIDs)
+
+		if vpnConnected && runSubID == sub.ID && ownerPolicyChanged(prevSubSnapshot, *freshSub) {
+			runningPolicyChanged = true
+		}
 		succeeded++
+	}
+	if runningPolicyChanged {
+		s.hotReloadIfConnected()
 	}
 
 	bg.mu.Lock()
@@ -313,6 +399,24 @@ func (s *CoreService) runOneBackgroundSubRefreshPass(ctx context.Context, bg *bg
 	return firstErr
 }
 
+func ownerPolicyChanged(prev, next Subscription) bool {
+	if prev.HideServerIP != next.HideServerIP || prev.LockTSPU != next.LockTSPU || prev.RoutingProfile != next.RoutingProfile {
+		return true
+	}
+	if (prev.OwnerPolicy == nil) != (next.OwnerPolicy == nil) {
+		return true
+	}
+	if prev.OwnerPolicy != nil && next.OwnerPolicy != nil {
+		a, b := *prev.OwnerPolicy, *next.OwnerPolicy
+		if a.LockRouting != b.LockRouting || a.RoutingProfile != b.RoutingProfile ||
+			a.LockDNS != b.LockDNS || a.DNSMode != b.DNSMode || a.CustomDNS != b.CustomDNS ||
+			a.LockTunnel != b.LockTunnel || a.TunnelMode != b.TunnelMode {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *CoreService) activeLocalSubscriptionProxyURL() string {
 	if s.engine == nil || s.engine.Status().State != state.StateConnected {
 		return ""
@@ -324,17 +428,25 @@ func (s *CoreService) activeLocalSubscriptionProxyURL() string {
 
 	if tEng != nil {
 		st := tEng.Status()
+		bindHost := strings.TrimSpace(st.Config.BindAddr)
+		if bindHost == "" || bindHost == "0.0.0.0" || bindHost == "::" {
+			bindHost = "127.0.0.1"
+		}
 		authPrefix := ""
 		if u := strings.TrimSpace(st.Config.Username); u != "" {
 			authPrefix = url.UserPassword(u, st.Config.Password).String() + "@"
 		}
+		// Prefer dedicated unauthenticated loopback sysproxy inbound if active (works regardless of BindAddr/AllowLAN auth)
+		if sp := st.ActivePorts["http_sys"]; sp > 0 {
+			return fmt.Sprintf("http://127.0.0.1:%d", sp)
+		}
 		// Prefer an active local HTTP/SOCKS5 inbound whenever listening (including Mixed mode and split routing)
 		// so subscription refreshes ALWAYS exit through the VPN tunnel even if split routing defaults to direct!
 		if hp := st.ActivePorts["http"]; hp > 0 {
-			return fmt.Sprintf("http://%s127.0.0.1:%d", authPrefix, hp)
+			return fmt.Sprintf("http://%s%s:%d", authPrefix, bindHost, hp)
 		}
 		if sp := st.ActivePorts["socks5"]; sp > 0 {
-			return fmt.Sprintf("socks5://%s127.0.0.1:%d", authPrefix, sp)
+			return fmt.Sprintf("socks5://%s%s:%d", authPrefix, bindHost, sp)
 		}
 		if runMode == "tun" || st.ActiveMode == "tun" {
 			return ""

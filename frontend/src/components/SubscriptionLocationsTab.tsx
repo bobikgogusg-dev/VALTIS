@@ -7,6 +7,8 @@ import {
 } from '../../wailsjs/valtis-next/backend/core/coreservice'
 import type { KeyAndLocationSummary } from '../../wailsjs/valtis-next/backend/core/models'
 import { useServersStore } from '../stores/useServersStore'
+import { useSettingsStore } from '../stores/useSettingsStore'
+import { stripFlagEmojis } from './ServerIcon'
 
 function formatBytesGB(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 Б'
@@ -24,6 +26,7 @@ export const SubscriptionLocationsTab: React.FC = () => {
   const [busyRestoreId, setBusyRestoreId] = useState('')
   const [notice, setNotice] = useState('')
   const syncServers = useServersStore((s) => s.sync)
+  const hideServerIPs = useSettingsStore((s) => s.settings?.hideServerIps !== false)
 
   const load = useCallback(async () => {
     try {
@@ -135,7 +138,7 @@ export const SubscriptionLocationsTab: React.FC = () => {
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="font-semibold text-white truncate">{k.name}</div>
+                    <div className="font-semibold text-white truncate">{stripFlagEmojis(k.name)}</div>
                     <div className="font-mono text-[10px] text-slate-400 truncate">{k.host}</div>
                   </div>
                   <span
@@ -192,9 +195,9 @@ export const SubscriptionLocationsTab: React.FC = () => {
             {(
               [
                 { id: 'all', label: `Все (${summary?.totalLocations ?? 0})` },
-                { id: 'alive', label: `Живы (${summary?.aliveLocations ?? 0})` },
-                { id: 'dead', label: `Мертвы (${summary?.deadLocations ?? 0})` },
-                { id: 'unknown', label: `Неизвестно (${summary?.unknownLocations ?? 0})` },
+                { id: 'alive', label: `Работают (${summary?.aliveLocations ?? 0})` },
+                { id: 'dead', label: `Недоступны (${summary?.deadLocations ?? 0})` },
+                { id: 'unknown', label: `Не проверены (${summary?.unknownLocations ?? 0})` },
               ] as const
             ).map((f) => (
               <button
@@ -235,7 +238,7 @@ export const SubscriptionLocationsTab: React.FC = () => {
                             : 'bg-slate-500'
                       }`}
                     />
-                    <span className="font-medium text-white truncate">{loc.name}</span>
+                    <span className="font-medium text-white truncate">{stripFlagEmojis(loc.name)}</span>
                     {loc.group && (
                       <span className="px-1.5 py-0.5 rounded bg-white/10 text-[10px] text-slate-300">
                         {loc.group}
@@ -252,7 +255,9 @@ export const SubscriptionLocationsTab: React.FC = () => {
                   </div>
                   <div className="flex items-center gap-2 mt-0.5 font-mono text-[10px] text-slate-400">
                     <span className="text-valtis-cyan/90 uppercase">{loc.protocol}</span>
-                    <span>{loc.address}</span>
+                    <span>
+                      {hideServerIPs && loc.address && !loc.address.includes('скрыт') ? 'IP скрыт' : loc.address || 'IP скрыт'}
+                    </span>
                     {loc.lastWorkedText && (
                       <span className="text-valtis-mint/80">· {loc.lastWorkedText}</span>
                     )}
@@ -301,9 +306,9 @@ export const SubscriptionLocationsTab: React.FC = () => {
                 className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-black/50 border border-amber-400/20"
               >
                 <div className="min-w-0">
-                  <div className="font-medium text-white truncate">{d.name}</div>
+                  <div className="font-medium text-white truncate">{stripFlagEmojis(d.name)}</div>
                   <div className="font-mono text-[10px] text-slate-400">
-                    {d.protocol} · {d.address}
+                    {d.protocol} · {hideServerIPs && d.address && !d.address.includes('скрыт') ? 'IP скрыт' : d.address || 'IP скрыт'}
                   </div>
                 </div>
                 <button

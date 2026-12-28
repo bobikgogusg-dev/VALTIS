@@ -1,10 +1,11 @@
-// VALTIS Custom Cloudflare Worker Ping & Availability Endpoint (v1.2.0)
-// Deploy free at https://workers.cloudflare.com (100,000 requests/day free tier).
+// VALTIS Custom Cloudflare Worker Ping & Availability Endpoint (v1.3.0)
+// Deploy free at https://workers.cloudflare.com (Cloudflare Workers free tier limits apply).
 //
 // Supported routes:
-//   GET /204    -> HTTP 204 No Content (fastest honest URLTest, zero response body)
-//   GET /trace  -> Plain-text key=value trace (colo, country, ip, ts) compatible with VALTIS
-//   GET /health -> Minimal JSON status
+//   GET/HEAD / , /204 , /generate_204 -> HTTP 204 No Content (fastest honest URLTest, zero body)
+//   GET/HEAD /trace                   -> Plain-text key=value trace (colo, loc, ip, ts, actual http/tls)
+//   GET/HEAD /health                  -> Minimal JSON status
+//   Any other path                    -> HTTP 404 Not Found (catches typos cleanly)
 //
 // Security notes:
 // - Strictly sets Cache-Control: no-store so no CDN or ISP transparent proxy can cache the probe.
@@ -14,28 +15,42 @@ export default {
   async fetch(request) {
     const url = new URL(request.url);
     const cf = request.cf || {};
-    const colo = typeof cf.colo === "string" && cf.colo ? cf.colo : "UNKNOWN";
+    const colo = typeof cf.colo === "string" && /^[A-Z]{3}$/.test(cf.colo) ? cf.colo : "UNKNOWN";
     const country = typeof cf.country === "string" && cf.country ? cf.country : "XX";
+    const isHead = request.method === "HEAD";
     const baseHeaders = {
       "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
       "Pragma": "no-cache",
       "X-Valtis-Colo": colo,
     };
 
-    if (request.method !== "GET" && request.method !== "HEAD") {
-      return new Response("Method Not Allowed", { status: 405, headers: baseHeaders });
+    if (request.method !== "GET" && !isHead) {
+      return new Response(null, { status: 405, headers: baseHeaders });
     }
 
-    if (url.pathname === "/trace") {
+    const path = url.pathname;
+    if (path === "/" || path === "/204" || path === "/generate_204") {
+      return new Response(null, {
+        status: 204,
+        headers: baseHeaders,
+      });
+    }
+
+    if (path === "/trace") {
       const ip = request.headers.get("CF-Connecting-IP") || "";
-      const body = [
+      const lines = [
         `colo=${colo}`,
         `loc=${country}`,
         `ip=${ip}`,
         `ts=${Math.floor(Date.now() / 1000)}`,
-        "http=http/2",
-        "tls=TLSv1.3",
-      ].join("\n") + "\n";
+      ];
+      if (typeof cf.httpProtocol === "string" && cf.httpProtocol) {
+        lines.push(`http=${cf.httpProtocol}`);
+      }
+      if (typeof cf.tlsVersion === "string" && cf.tlsVersion) {
+        lines.push(`tls=${cf.tlsVersion}`);
+      }
+      const body = isHead ? null : lines.join("\n") + "\n";
       return new Response(body, {
         status: 200,
         headers: {
@@ -45,8 +60,9 @@ export default {
       });
     }
 
-    if (url.pathname === "/health") {
-      return new Response(JSON.stringify({ ok: true, colo, country }), {
+    if (path === "/health") {
+      const body = isHead ? null : JSON.stringify({ ok: true, colo, country });
+      return new Response(body, {
         status: 200,
         headers: {
           ...baseHeaders,
@@ -55,10 +71,12 @@ export default {
       });
     }
 
-    // Default route ("/", "/204", "/generate_204"): zero-byte HTTP 204 No Content.
-    return new Response(null, {
-      status: 204,
-      headers: baseHeaders,
+    return new Response(isHead ? null : "Not Found", {
+      status: 404,
+      headers: {
+        ...baseHeaders,
+        "Content-Type": "text/plain; charset=utf-8",
+      },
     });
   },
 };

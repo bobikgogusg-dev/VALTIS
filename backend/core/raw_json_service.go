@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"valtis-next/backend/packet"
 	"valtis-next/backend/state"
 )
 
@@ -60,11 +61,35 @@ func (s *CoreService) PreviewProfileFullSingBoxJSON(profileID string) (string, e
 	}
 	settings := s.settings
 	rs := s.ruleSet
-	tuning := s.packetTuning
+	var tuning packet.TuningConfig
+	if chosen != nil {
+		tuning = s.effectivePacketTuningForProfileLocked(*chosen)
+	} else {
+		tuning = s.packetTuning
+	}
 	splitSt := s.splitState
+	// Check if Multi-Hop entry hop belongs to a hide-server-ip=1 subscription (prevent hidden-IP leak via preview!)
+	entryHidden := false
+	if chosen != nil {
+		eid := strings.TrimSpace(chosen.ChainEntryID)
+		if eid == "" {
+			eid = strings.TrimSpace(settings.DefaultChainEntryID)
+		}
+		if eid != "" && eid != chosen.ID {
+			for _, pr := range s.profiles {
+				if pr.ID == eid && s.isSubIPLockedLocked(pr.SubID) {
+					entryHidden = true
+					break
+				}
+			}
+		}
+	}
 	s.mu.RUnlock()
 	if chosen == nil {
 		return "", fmt.Errorf("profile %q not found", id)
+	}
+	if entryHidden {
+		return "", errors.New("просмотр полного конфига заблокирован: входной узел Multi-Hop принадлежит подписке со скрытым IP")
 	}
 	if RequiresXrayCore(*chosen) {
 		b, err := BuildXrayConfigJSON(*chosen, 20808)
@@ -73,13 +98,24 @@ func (s *CoreService) PreviewProfileFullSingBoxJSON(profileID string) (string, e
 		}
 		return string(b), nil
 	}
-	s.ensureDNSManager()
-	dnsCopy := s.dnsMgr.Config()
-	effEng, effProf, chainOb, _, chainErr := s.resolveProfileRoutingAndChain(*chosen)
+	dnsCopy, dnsErr := s.effectiveDNSForProfile(*chosen)
+	if dnsErr != nil {
+		s.ensureDNSManager()
+		dnsCopy = s.dnsMgr.Config()
+	}
+	effEng, effProf, chainOb, chainTuning, _, subRoutingLocked, chainErr := s.resolveProfileRoutingAndChain(*chosen)
 	if chainErr != nil {
 		return "", chainErr
 	}
 	toggles := s.effectiveServiceToggles()
+	effSplitMode := splitSt.Mode
+	effSplitProcs := splitSt.Processes
+	effTogglesPtr := &toggles
+	if subRoutingLocked {
+		effSplitMode = "off"
+		effSplitProcs = nil
+		effTogglesPtr = nil
+	}
 	blockWebRTC := settings.BlockWebRTCSTUN == nil || *settings.BlockWebRTCSTUN
 	blockIPv6 := true
 	if s.leakGuard != nil {
@@ -90,26 +126,28 @@ func (s *CoreService) PreviewProfileFullSingBoxJSON(profileID string) (string, e
 		allowLAN = s.tunnelEng.Config().AllowLAN
 	}
 	raw, err := BuildSingBoxJSON(RuntimeConfig{
-		Profile:              *chosen,
-		Mode:                 settings.Mode,
-		MixedPort:            settings.MixedPort,
-		RuleSet:              rs,
-		RoutingEngine:        effEng,
-		ProtocolMode:         settings.ProtocolMode,
-		DNSMode:              settings.DNSMode,
-		CustomDNS:            settings.CustomDNS,
-		DNSConfig:            &dnsCopy,
-		SplitMode:            splitSt.Mode,
-		SplitProcs:           splitSt.Processes,
-		PacketTuning:         &tuning,
-		ChainEntryOutbound:   chainOb,
-		SRSCacheDir:          s.srsCacheDir(),
-		ServiceToggles:       &toggles,
+		Profile:                *chosen,
+		Mode:                   settings.Mode,
+		MixedPort:              settings.MixedPort,
+		RuleSet:                rs,
+		RoutingEngine:          effEng,
+		ProtocolMode:           settings.ProtocolMode,
+		DNSMode:                string(dnsCopy.Mode),
+		CustomDNS:              dnsCopy.ResolvedEndpoint(),
+		DNSConfig:              &dnsCopy,
+		SplitMode:              effSplitMode,
+		SplitProcs:             effSplitProcs,
+		PacketTuning:           &tuning,
+		ChainEntryOutbound:     chainOb,
+		ChainEntryPacketTuning: chainTuning,
+		SRSCacheDir:            s.srsCacheDir(),
+		ServiceToggles:         effTogglesPtr,
 		CustomRuleSets:       s.GetCustomRuleSets(),
 		ActiveRoutingProfile: effProf,
 		BlockWebRTCSTUN:      blockWebRTC,
 		BlockIPv6:            blockIPv6,
 		AllowLAN:             allowLAN,
+		PreviewOnly:          true,
 	})
 	if err != nil {
 		return "", err
@@ -144,6 +182,9 @@ func (s *CoreService) SaveProfileOutboundJSON(profileID, rawJSON string) (Profil
 		if !ok {
 			return Profile{}, errors.New("Xray JSON не содержит валидных прокси-выходов")
 		}
+		if !s.IsProtocolAllowedByProvider(parsedFull.Protocol) {
+			return Profile{}, fmt.Errorf("протокол %q запрещен политикой провайдера", parsedFull.Protocol)
+		}
 		if _, err := buildHardenedFullXrayConfig(trimmed, 20899, "v-check", "v-pass", nil); err != nil {
 			return Profile{}, fmt.Errorf("Xray отклонил конфиг: %w", err)
 		}
@@ -170,8 +211,14 @@ func (s *CoreService) SaveProfileOutboundJSON(profileID, rawJSON string) (Profil
 			s.mu.Unlock()
 			return Profile{}, fmt.Errorf("profile %q not found", id)
 		}
+		wasRunning := s.runningProfileID == id && s.engine != nil && s.engine.Status().State == state.StateConnected
 		s.saveToDiskLocked()
 		s.mu.Unlock()
+		if wasRunning {
+			if rerr := s.reloadActiveProfile(); rerr != nil {
+				return updated, rerr
+			}
+		}
 		return updated, nil
 	}
 
@@ -179,6 +226,10 @@ func (s *CoreService) SaveProfileOutboundJSON(profileID, rawJSON string) (Profil
 	if strings.TrimSpace(typ) == "" {
 		return Profile{}, errors.New("в JSON отсутствует обязательное поле \"type\"")
 	}
+	if !s.IsProtocolAllowedByProvider(typ) {
+		return Profile{}, fmt.Errorf("протокол %q запрещен политикой провайдера", typ)
+	}
+	sanitizeSingBoxOutboundMap(ob)
 
 	// Validate strictly via sing-box 1.14 ParseSingBoxOptions before mutating state
 	probeProfile := Profile{

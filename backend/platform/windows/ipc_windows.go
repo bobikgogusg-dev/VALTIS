@@ -150,9 +150,9 @@ func verifyPipeServer(conn net.Conn) error {
 		return nil
 	}
 	var serverPID uint32
-	r1, _, _ := procGetPipeServerPID.Call(uintptr(h), uintptr(unsafe.Pointer(&serverPID)))
+	r1, _, callErr := procGetPipeServerPID.Call(uintptr(h), uintptr(unsafe.Pointer(&serverPID)))
 	if r1 == 0 || serverPID == 0 {
-		return nil
+		return fmt.Errorf("cannot verify pipe server PID (fail-closed): %v", callErr)
 	}
 	if int(serverPID) == os.Getpid() {
 		return nil

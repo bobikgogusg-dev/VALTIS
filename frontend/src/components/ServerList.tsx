@@ -42,6 +42,7 @@ import {
   Search,
   Send,
   Shield,
+  ShieldAlert,
   SlidersHorizontal,
   Sparkles,
   Square,
@@ -50,8 +51,13 @@ import {
   X,
   Zap,
 } from 'lucide-react'
-import { OpenExternalURL } from '../../wailsjs/valtis-next/backend/core/coreservice'
+import {
+  OpenExternalURL,
+  TestCustomPingURL,
+  ValidateCustomPingURL,
+} from '../../wailsjs/valtis-next/backend/core/coreservice'
 import type {
+  CustomPingTestResult,
   LocationCustomizationSnapshot,
   ProbeProgress,
   Profile,
@@ -65,12 +71,15 @@ import type { ProbeResult } from '../../wailsjs/valtis-next/backend/probe/models
 import { QuickStatus } from '../../wailsjs/valtis-next/backend/probe/models'
 import type { FullProbeProgress } from '../stores/useServersStore'
 import { useAppearanceStore } from '../stores/useAppearanceStore'
+import { useServersStore } from '../stores/useServersStore'
+import { pushToast } from '../stores/useToastStore'
 import { copyWithToast } from '../utils/clipboard'
-import { buildHashtagChips, tagToneClasses } from '../utils/hashtags'
+import { buildHashtagChips, classifyProbeOutcome, tagToneClasses } from '../utils/hashtags'
+import { evaluateProfileForMaxAnonymity, getSubOwnerLabel, getSubscriptionRestrictions } from '../utils/privacyFilter'
 import { detectAegisGear, formatProtocolLabel, isAegisProfile } from '../utils/protocolLabel'
 import { cardFontClass, LocationDivider } from './CardStyleModal'
 import { ConfirmModal } from './ConfirmModal'
-import { PingTest } from './PingTest'
+import { PING_DISPLAY_STYLE_OPTIONS, PingTest } from './PingTest'
 import { QRModal } from './QRModal'
 import { RawJSONModal } from './RawJSONModal'
 import { COUNTRIES, ServerIcon, stripFlagEmojis } from './ServerIcon'
@@ -103,6 +112,7 @@ interface ServerListProps {
   protocolFilter: string
   probeResults: Record<string, ProbeResult>
   refreshingIds?: Record<string, boolean>
+  runningProfileIds?: Record<string, boolean>
   fullProbeState?: Record<string, FullProbeProgress>
   probeProgress?: ProbeProgress | null
   autoDisableDead?: boolean
@@ -147,11 +157,25 @@ interface ServerListProps {
   onRefresh: () => Promise<void>
   activePingMode?: string
   activePingLoadMode?: string
+  pingDisplayStyle?: string
+  customPingUrl?: string
   onPingAll: () => Promise<void>
+  onRunAvailabilityOnce?: () => Promise<void>
   onPingWithMode?: (mode: string) => Promise<void>
   onPingLoadModeChange?: (loadMode: string) => Promise<void>
+  onPingDisplayStyleChange?: (style: string) => void
+  onPingSingleProfile?: (profileId: string) => Promise<void>
   onForceRefreshPing: () => Promise<void>
   onCancelPing: () => Promise<void>
+  privacyMode?: 'standard' | 'maximum'
+  locationClickAction?: 'always_connect' | 'switch_when_connected' | 'select_only'
+  pingErrorStyle?: 'question' | 'na'
+  announcementBadgeStyle?: 'exclamation' | 'count' | 'dot'
+  showProtocolColumn?: boolean
+  showFlags?: boolean
+  onDisableMaxAnonymity?: () => Promise<void>
+  onOpenSettingsTab?: (tab: string, subId?: string) => void
+  onOpenAnnouncements?: (sub: Subscription) => void
 }
 
 const DEFAULT_PROTOCOL_FILTERS: ProtocolFilterChip[] = [
@@ -263,6 +287,7 @@ export const ServerList: React.FC<ServerListProps> = ({
   protocolFilter,
   probeResults,
   refreshingIds,
+  runningProfileIds,
   fullProbeState,
   probeProgress,
   autoDisableDead = false,
@@ -306,14 +331,98 @@ export const ServerList: React.FC<ServerListProps> = ({
   onImport,
   onRefresh,
   showTrafficBar = true,
-  activePingMode = 'smart_universal',
+  activePingMode = 'clash_unified',
   activePingLoadMode = 'default',
+  pingDisplayStyle = 'exact_source',
+  customPingUrl = '',
   onPingAll,
+  onRunAvailabilityOnce,
   onPingWithMode,
   onPingLoadModeChange,
+  onPingDisplayStyleChange,
+  onPingSingleProfile,
   onForceRefreshPing,
   onCancelPing,
+  privacyMode = 'standard',
+  locationClickAction = 'always_connect',
+  pingErrorStyle = 'question',
+  announcementBadgeStyle = 'exclamation',
+  showProtocolColumn = true,
+  showFlags = true,
+  onDisableMaxAnonymity,
+  onOpenSettingsTab,
+  onOpenAnnouncements,
 }) => {
+  const [customUrlDraft, setCustomUrlDraft] = useState(customPingUrl || '')
+  const [customUrlTesting, setCustomUrlTesting] = useState(false)
+  const [customUrlResult, setCustomUrlResult] = useState<CustomPingTestResult | null>(null)
+  const [customUrlErr, setCustomUrlErr] = useState('')
+  const customUrlTestSeqRef = useRef(0)
+  useEffect(() => {
+    setCustomUrlDraft(customPingUrl || '')
+    setCustomUrlResult(null)
+    setCustomUrlErr('')
+  }, [customPingUrl])
+
+  const safeURLForToast = (raw: string): string => {
+    try {
+      const u = new URL(raw)
+      return u.host + (u.pathname && u.pathname !== '/' ? u.pathname : '')
+    } catch {
+      return raw.split('?')[0]
+    }
+  }
+
+  const handleTestInlineCustomURL = async () => {
+    const seq = ++customUrlTestSeqRef.current
+    const draftSnapshot = customUrlDraft
+    setCustomUrlErr('')
+    setCustomUrlResult(null)
+    setCustomUrlTesting(true)
+    try {
+      const res = await TestCustomPingURL(draftSnapshot, activeProfileId)
+      if (customUrlTestSeqRef.current !== seq) return
+      setCustomUrlResult(res)
+      if (!res.ok) {
+        setCustomUrlErr(res.errorMessage || res.errorCode || 'URL не ответил')
+      }
+    } catch (e: unknown) {
+      if (customUrlTestSeqRef.current !== seq) return
+      setCustomUrlErr(e instanceof Error ? e.message : String(e))
+    } finally {
+      if (customUrlTestSeqRef.current === seq) {
+        setCustomUrlTesting(false)
+      }
+    }
+  }
+
+  const handleSaveInlineCustomURL = async () => {
+    setCustomUrlErr('')
+    try {
+      const val = await ValidateCustomPingURL(customUrlDraft)
+      if (!val.valid) {
+        setCustomUrlErr(val.error || 'Некорректный HTTPS URL')
+        return
+      }
+      const updated = await useServersStore.getState().patchProbeSettings({
+        quickPingMode: 'custom_cloudflare' as never,
+        customPingUrl: val.normalizedUrl,
+      })
+      if (!updated) return
+      setCustomUrlDraft(updated.customPingUrl || '')
+      pushToast({
+        kind: 'info',
+        message: updated.customPingUrl
+          ? `Свой URL сохранен (${safeURLForToast(updated.customPingUrl)})`
+          : 'Свой URL очищен',
+      })
+      if (updated.customPingUrl) {
+        await useServersStore.getState().startQuickPingWithMode('custom_cloudflare', true)
+      }
+    } catch (e: unknown) {
+      setCustomUrlErr(e instanceof Error ? e.message : String(e))
+    }
+  }
   const [showAdd, setShowAdd] = useState(false)
   const [showRestore, setShowRestore] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
@@ -339,7 +448,9 @@ export const ServerList: React.FC<ServerListProps> = ({
   const [clipErr, setClipErr] = useState('')
   const [nowMs, setNowMs] = useState(() => Date.now())
   const [expandedDescIds, setExpandedDescIds] = useState<Record<string, boolean>>({})
-  const [subShowIPOverrides, setSubShowIPOverrides] = useState<Record<string, boolean>>({})
+  const [archiveSearch, setArchiveSearch] = useState('')
+  const subShowIPOverrides = useServersStore((s) => s.subShowIPOverrides)
+  const setSubShowIPOverride = useServersStore((s) => s.setSubShowIPOverride)
 
   // Inline rename state (triggered from right-click ContextMenu -> Переименовать)
   const [renamingId, setRenamingId] = useState<string | null>(null)
@@ -462,8 +573,7 @@ export const ServerList: React.FC<ServerListProps> = ({
       const reason = (pr.healthReason || '').toLowerCase()
       const isHardDead = Boolean(
         !pr.tcpFallbackOk &&
-          (pr.autoDisabled ||
-            reason.includes('refused') ||
+          (reason.includes('refused') ||
             reason.includes('tls_handshake_fail') ||
             reason.includes('config_invalid') ||
             reason.includes('unsupported_transport') ||
@@ -521,6 +631,12 @@ export const ServerList: React.FC<ServerListProps> = ({
   const handleDropOn = async (targetId: string) => {
     setDragOverId(null)
     if (!dragId || dragId === targetId || !onReorder) return
+    const dragProf = profiles.find((p) => p.id === dragId)
+    const targetProf = profiles.find((p) => p.id === targetId)
+    if (!dragProf || !targetProf || (dragProf.subId || '') !== (targetProf.subId || '')) {
+      setDragId(null)
+      return
+    }
     const ids = profiles.map((p) => p.id)
     const fromIdx = ids.indexOf(dragId)
     const toIdx = ids.indexOf(targetId)
@@ -612,36 +728,12 @@ export const ServerList: React.FC<ServerListProps> = ({
       if (p.id === activeProfileId) activeBySub[key] = true
 
       const pr = probeResults[p.id]
-      if (pr) {
-        if (pr.quickStatus === QuickStatus.QuickStatusUnknown) {
-          continue
-        }
-        const isVerifiedOK = Boolean(
-          pr.latencyMs >= 0 &&
-            (pr.protocolTested
-              ? pr.protocolWorking
-              : pr.quickStatus === QuickStatus.QuickStatusOK || pr.quickStatus === QuickStatus.QuickStatusDegraded),
-        )
-        const rawReason = (pr.healthReason || '').toLowerCase()
-        const isHardDead = Boolean(
-          pr.autoDisabled ||
-            (!pr.tcpFallbackOk &&
-              (rawReason.includes('refused') ||
-                rawReason.includes('tls_handshake_fail') ||
-                rawReason.includes('config_invalid') ||
-                rawReason.includes('unsupported_transport') ||
-                rawReason.includes('xray_missing'))),
-        )
-        if (isVerifiedOK) {
-          workingBySub[key] = (workingBySub[key] || 0) + 1
-        } else if (isHardDead) {
-          deadBySub[key] = (deadBySub[key] || 0) + 1
-        } else {
-          inconclusiveBySub[key] = (inconclusiveBySub[key] || 0) + 1
-        }
-      } else if (p.latencyMs > 0) {
+      const outcome = classifyProbeOutcome(p, pr)
+      if (outcome === 'working') {
         workingBySub[key] = (workingBySub[key] || 0) + 1
-      } else if (p.latencyMs < 0) {
+      } else if (outcome === 'dead') {
+        deadBySub[key] = (deadBySub[key] || 0) + 1
+      } else if (outcome === 'timeout' || outcome === 'config_error') {
         inconclusiveBySub[key] = (inconclusiveBySub[key] || 0) + 1
       }
     }
@@ -842,21 +934,82 @@ export const ServerList: React.FC<ServerListProps> = ({
     }
   }
 
+  const isMaxAnon = privacyMode === 'maximum'
+
+  const maxAnonChecks = useMemo(() => {
+    const out: Record<string, ReturnType<typeof evaluateProfileForMaxAnonymity>> = {}
+    for (const p of profiles) {
+      out[p.id] = evaluateProfileForMaxAnonymity(p)
+    }
+    return out
+  }, [profiles])
+
+  const blockedAnonCount = useMemo(() => {
+    if (!isMaxAnon) return 0
+    let count = 0
+    for (const p of profiles) {
+      if (maxAnonChecks[p.id] && !maxAnonChecks[p.id].allowed) count++
+    }
+    return count
+  }, [isMaxAnon, profiles, maxAnonChecks])
+
+  const getProfileSub = (p: Profile): Subscription | undefined => {
+    if (!p.subId) return undefined
+    return subscriptions.find((s) => s.id === p.subId)
+  }
+
   const isProfileIPLockedByOwner = (p: Profile): boolean => {
-    if (!p.subId) return false
-    const sub = subscriptions.find((s) => s.id === p.subId)
+    const sub = getProfileSub(p)
     return Boolean(sub?.hideServerIp)
+  }
+
+  const isProfileExportLockedByOwner = (p: Profile): boolean => {
+    const sub = getProfileSub(p)
+    return Boolean(sub?.hideServerIp || sub?.ownerPolicy?.lockExport)
+  }
+
+  const isProfileCustomizationLockedByOwner = (p: Profile): boolean => {
+    const sub = getProfileSub(p)
+    return Boolean(sub?.ownerPolicy?.lockCustomization)
+  }
+
+  const getProfileProtocolBlockReason = (p: Profile): string => {
+    const sub = getProfileSub(p)
+    const allowed = sub?.ownerPolicy?.allowedProtocols
+    if (!allowed || allowed.length === 0) return ''
+    const proto = (p.protocol || '').toLowerCase()
+    if (allowed.some((x) => x.toLowerCase() === proto)) return ''
+    const owner = getSubOwnerLabel(sub)
+    return (
+      sub?.ownerPolicy?.allowedProtocolsReason ||
+      `Владелец ключа «${owner}» разрешил только протоколы: ${allowed.map((x) => x.toUpperCase()).join(', ')}`
+    )
   }
 
   // Build ContextMenu items for a Server Row (V4.3)
   const openServerContextMenu = (x: number, y: number, p: Profile, displayName: string) => {
-    const ownerLockedIP = isProfileIPLockedByOwner(p)
+    const sub = getProfileSub(p)
+    const ownerLabel = getSubOwnerLabel(sub)
+    const ownerLockedExport = isProfileExportLockedByOwner(p)
+    const ownerLockedCustom = isProfileCustomizationLockedByOwner(p)
+    const anonCheck = isMaxAnon ? maxAnonChecks[p.id] : undefined
+    const protoBlock = getProfileProtocolBlockReason(p)
+    const connectBlocked = Boolean((anonCheck && !anonCheck.allowed) || protoBlock)
     const items: ContextMenuItem[] = [
       {
         id: 'connect',
-        label: 'Подключиться',
-        icon: <Play className="w-3.5 h-3.5 text-[#22C55E]" strokeWidth={1.6} />,
-        shortcut: 'Enter',
+        label: connectBlocked
+          ? anonCheck && !anonCheck.allowed
+            ? 'Недоступно (Макс. анонимность)'
+            : `Запрещено владельцем «${ownerLabel}»`
+          : 'Подключиться',
+        icon: connectBlocked ? (
+          <Lock className="w-3.5 h-3.5 text-[#F59E0B]" strokeWidth={1.6} />
+        ) : (
+          <Play className="w-3.5 h-3.5 text-[#22C55E]" strokeWidth={1.6} />
+        ),
+        shortcut: connectBlocked ? undefined : 'Enter',
+        disabled: connectBlocked,
         onSelect: () => {
           if (onConnectProfile) onConnectProfile(p.id)
           else onSelect(p.id)
@@ -871,24 +1024,24 @@ export const ServerList: React.FC<ServerListProps> = ({
       { id: 'sep-1', separator: true },
       {
         id: 'copy-uri',
-        label: ownerLockedIP ? 'Копировать конфиг (скрыто владельцем)' : 'Копировать конфиг',
-        icon: ownerLockedIP ? <Lock className="w-3.5 h-3.5 text-[#F59E0B]" strokeWidth={1.6} /> : <Copy className="w-3.5 h-3.5 text-[#94A3B8]" strokeWidth={1.6} />,
-        shortcut: ownerLockedIP ? undefined : 'Ctrl+C',
-        disabled: ownerLockedIP || !p.rawUri,
+        label: ownerLockedExport ? `Копировать конфиг (запрет «${ownerLabel}»)` : 'Копировать конфиг',
+        icon: ownerLockedExport ? <Lock className="w-3.5 h-3.5 text-[#F59E0B]" strokeWidth={1.6} /> : <Copy className="w-3.5 h-3.5 text-[#94A3B8]" strokeWidth={1.6} />,
+        shortcut: ownerLockedExport ? undefined : 'Ctrl+C',
+        disabled: ownerLockedExport || !p.rawUri,
         onSelect: () => void copyWithToast(p.rawUri || `${p.protocol}://${p.address}:${p.port}`, 'конфиг'),
       },
       {
         id: 'show-qr',
-        label: ownerLockedIP ? 'QR-код (скрыто владельцем)' : 'Показать QR-код',
-        icon: ownerLockedIP ? <Lock className="w-3.5 h-3.5 text-[#F59E0B]" strokeWidth={1.6} /> : <QrCode className="w-3.5 h-3.5 text-[#00FFFF]" strokeWidth={1.6} />,
-        disabled: ownerLockedIP || !p.rawUri,
+        label: ownerLockedExport ? `QR-код (запрет «${ownerLabel}»)` : 'Показать QR-код',
+        icon: ownerLockedExport ? <Lock className="w-3.5 h-3.5 text-[#F59E0B]" strokeWidth={1.6} /> : <QrCode className="w-3.5 h-3.5 text-[#00FFFF]" strokeWidth={1.6} />,
+        disabled: ownerLockedExport || !p.rawUri,
         onSelect: () => setQrState({ open: true, mode: 'show', profile: p }),
       },
       {
         id: 'edit-raw-json',
-        label: ownerLockedIP ? 'JSON (скрыто владельцем)' : 'Редактировать JSON',
-        icon: ownerLockedIP ? <Lock className="w-3.5 h-3.5 text-[#F59E0B]" strokeWidth={1.6} /> : <Code2 className="w-3.5 h-3.5 text-[#00FFAA]" strokeWidth={1.6} />,
-        disabled: ownerLockedIP,
+        label: ownerLockedExport ? `JSON (запрет «${ownerLabel}»)` : 'Редактировать JSON',
+        icon: ownerLockedExport ? <Lock className="w-3.5 h-3.5 text-[#F59E0B]" strokeWidth={1.6} /> : <Code2 className="w-3.5 h-3.5 text-[#00FFAA]" strokeWidth={1.6} />,
+        disabled: ownerLockedExport,
         onSelect: () => setRawJsonTarget(p),
       },
       {
@@ -900,14 +1053,16 @@ export const ServerList: React.FC<ServerListProps> = ({
       { id: 'sep-2', separator: true },
       {
         id: 'icon',
-        label: 'Установить иконку',
-        icon: <ImagePlus className="w-3.5 h-3.5 text-[#94A3B8]" strokeWidth={1.6} />,
+        label: ownerLockedCustom ? `Иконка (запрет «${ownerLabel}»)` : 'Установить иконку',
+        icon: ownerLockedCustom ? <Lock className="w-3.5 h-3.5 text-[#F59E0B]" strokeWidth={1.6} /> : <ImagePlus className="w-3.5 h-3.5 text-[#94A3B8]" strokeWidth={1.6} />,
+        disabled: ownerLockedCustom,
         onSelect: () => onOpenIconPicker(p),
       },
       {
         id: 'rename',
-        label: 'Переименовать',
-        icon: <Edit3 className="w-3.5 h-3.5 text-[#94A3B8]" strokeWidth={1.6} />,
+        label: ownerLockedCustom ? `Переименовать (запрет «${ownerLabel}»)` : 'Переименовать',
+        icon: ownerLockedCustom ? <Lock className="w-3.5 h-3.5 text-[#F59E0B]" strokeWidth={1.6} /> : <Edit3 className="w-3.5 h-3.5 text-[#94A3B8]" strokeWidth={1.6} />,
+        disabled: ownerLockedCustom,
         onSelect: () => {
           setRenamingId(p.id)
           setRenameDraft(displayName)
@@ -917,16 +1072,18 @@ export const ServerList: React.FC<ServerListProps> = ({
         ? [
             {
               id: 'tag',
-              label: 'Добавить тег / группу',
-              icon: <Tag className="w-3.5 h-3.5 text-[#94A3B8]" strokeWidth={1.6} />,
+              label: ownerLockedCustom ? `Тег / группа (запрет «${ownerLabel}»)` : 'Добавить тег / группу',
+              icon: ownerLockedCustom ? <Lock className="w-3.5 h-3.5 text-[#F59E0B]" strokeWidth={1.6} /> : <Tag className="w-3.5 h-3.5 text-[#94A3B8]" strokeWidth={1.6} />,
+              disabled: ownerLockedCustom,
               onSelect: () => onOpenMetaEditor(p),
             },
           ]
         : []),
       {
         id: 'style',
-        label: 'Шрифт и разделитель',
-        icon: <Palette className="w-3.5 h-3.5 text-[#94A3B8]" strokeWidth={1.6} />,
+        label: ownerLockedCustom ? `Оформление (запрет «${ownerLabel}»)` : 'Шрифт и разделитель',
+        icon: ownerLockedCustom ? <Lock className="w-3.5 h-3.5 text-[#F59E0B]" strokeWidth={1.6} /> : <Palette className="w-3.5 h-3.5 text-[#94A3B8]" strokeWidth={1.6} />,
+        disabled: ownerLockedCustom,
         onSelect: () => onOpenStylePicker(p),
       },
       { id: 'sep-3', separator: true },
@@ -1060,8 +1217,11 @@ export const ServerList: React.FC<ServerListProps> = ({
 
   // Keyboard list navigation (V4.4: ArrowUp/ArrowDown, Enter to connect, Ctrl+C to copy URI)
   const handleListKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    const tag = ((e.target as HTMLElement | null)?.tagName || '').toLowerCase()
-    if (tag === 'input' || tag === 'textarea') return
+    if (e.defaultPrevented) return
+    const targetEl = e.target as HTMLElement | null
+    const tag = (targetEl?.tagName || '').toLowerCase()
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || tag === 'button' || tag === 'a') return
+    if (targetEl?.closest('button, a, select, input, textarea')) return
     if (flatVisibleProfiles.length === 0) return
 
     const curIdx = flatVisibleProfiles.findIndex((p) => p.id === activeProfileId)
@@ -1090,10 +1250,19 @@ export const ServerList: React.FC<ServerListProps> = ({
       if (!selText) {
         e.preventDefault()
         const cur = flatVisibleProfiles[curIdx]
-        if (isProfileIPLockedByOwner(cur)) {
+        if (isProfileIPLockedByOwner(cur) || isProfileExportLockedByOwner(cur)) {
+          const ownerLabel = getSubOwnerLabel(getProfileSub(cur))
+          pushToast({
+            kind: 'warn',
+            message: `Владелец ключа «${ownerLabel}» запретил копирование и экспорт конфига.`,
+          })
           return
         }
-        void copyWithToast(cur.rawUri || `${cur.protocol}://${cur.address}:${cur.port}`, stripFlagEmojis(cur.name))
+        if (!cur.rawUri) {
+          pushToast({ kind: 'info', message: 'Это JSON-профиль: используйте «Редактировать JSON» в меню (ПКМ).' })
+          return
+        }
+        void copyWithToast(cur.rawUri, stripFlagEmojis(cur.name))
       }
     }
   }
@@ -1106,31 +1275,31 @@ export const ServerList: React.FC<ServerListProps> = ({
   }
 
   return (
-    <section className="flex flex-col min-h-0 overflow-hidden bg-[#090B0E]">
+    <section className="flex flex-col min-h-0 overflow-hidden vt-server-stage">
       {/* Happ/Incy-style Live + Cumulative Traffic Counter Strip (above locations) */}
       {showTrafficBar && <TrafficCounterBar connected={connected} />}
 
-      {/* Top Toolbar with Tactile Keycap Buttons + Tooltips */}
-      <div className="shrink-0 px-4 py-2.5 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-2 bg-[#0D1016]">
+      {/* Top Toolbar Row 1: Primary Actions (clean single-line buttons, zero mid-word wrapping) */}
+      <div className="shrink-0 px-4 py-2 border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-2 vt-shell">
         <div className="flex items-center gap-2 min-w-0">
-          <h2 className="text-[13px] font-semibold text-[#F8FAFC]">Серверы</h2>
-          <span className="px-1.5 py-0.5 rounded bg-[#151A22] border border-white/[0.08] text-[11px] font-mono text-[#94A3B8] tabular-nums">
+          <h2 className="text-[13px] font-semibold text-[#F8FAFC] whitespace-nowrap">Серверы</h2>
+          <span className="px-1.5 py-0.5 rounded bg-[#151A22] border border-white/[0.08] text-[11px] font-mono text-[#94A3B8] tabular-nums shrink-0">
             {filtered.length}
           </span>
           {onToggleHideServerIps && (
-            <div className="inline-flex items-center gap-1">
+            <div className="inline-flex items-center gap-1 shrink-0">
               <Tooltip content={hideServerIps ? 'Показать IP локаций (для разрешенных ключей)' : 'Скрыть IP локаций'} side="bottom">
                 <button
                   type="button"
                   aria-label={hideServerIps ? 'Показать IP локаций' : 'Скрыть IP локаций'}
                   onClick={() => void onToggleHideServerIps(!hideServerIps)}
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-mono transition-colors ${
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-mono whitespace-nowrap transition-colors ${
                     hideServerIps
                       ? 'bg-[#141A24] border-[#00FFFF]/30 text-[#00FFFF]'
                       : 'bg-[#151A22] border-white/10 text-[#94A3B8] hover:text-[#F8FAFC]'
                   }`}
                 >
-                  {hideServerIps ? <EyeOff className="w-3 h-3" strokeWidth={1.7} /> : <Eye className="w-3 h-3" strokeWidth={1.7} />}
+                  {hideServerIps ? <EyeOff className="w-3 h-3 shrink-0" strokeWidth={1.7} /> : <Eye className="w-3 h-3 shrink-0" strokeWidth={1.7} />}
                   <span className="hidden sm:inline">{hideServerIps ? 'IP скрыты' : 'IP видны'}</span>
                 </button>
               </Tooltip>
@@ -1152,15 +1321,16 @@ export const ServerList: React.FC<ServerListProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <Tooltip content="Вставить подписку или ключ VPN из буфера обмена" side="bottom">
             <TactileButton
               variant="accent"
               size="sm"
               loading={busyImport}
+              className="whitespace-nowrap shrink-0"
               aria-label="Вставить подписку или ключ из буфера обмена"
               onClick={() => void handlePasteClipboard()}
-              icon={<ClipboardPaste className="w-3.5 h-3.5" strokeWidth={1.6} />}
+              icon={<ClipboardPaste className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />}
             >
               <span>{busyImport ? 'Загрузка...' : 'Из буфера'}</span>
             </TactileButton>
@@ -1172,7 +1342,7 @@ export const ServerList: React.FC<ServerListProps> = ({
               size="sm"
               aria-label="QR-код: сканирование и экспорт"
               onClick={() => setQrState({ open: true, mode: 'scan', profile: null })}
-              className="px-2"
+              className="px-2 shrink-0"
               icon={<QrCode className="w-3.5 h-3.5 text-[#00FFFF]" strokeWidth={1.6} />}
             />
           </Tooltip>
@@ -1182,9 +1352,10 @@ export const ServerList: React.FC<ServerListProps> = ({
               <TactileButton
                 variant="danger"
                 size="sm"
+                className="whitespace-nowrap shrink-0"
                 aria-label="Отменить проверку пинга"
                 onClick={() => void onCancelPing()}
-                icon={<Square className="w-3 h-3 fill-current" strokeWidth={1.6} />}
+                icon={<Square className="w-3 h-3 fill-current shrink-0" strokeWidth={1.6} />}
               >
                 <span>Отмена</span>
               </TactileButton>
@@ -1199,37 +1370,39 @@ export const ServerList: React.FC<ServerListProps> = ({
                 }
                 side="bottom"
               >
-                <span>
+                <span className="shrink-0">
                   <TactileButton
                     variant="secondary"
                     size="sm"
                     disabled={profiles.length === 0}
+                    className="whitespace-nowrap shrink-0"
                     aria-label="Тест пинга всех локаций"
                     onClick={() => void onPingAll()}
-                    icon={<Gauge className="w-3.5 h-3.5 text-[#F59E0B]" strokeWidth={1.8} />}
+                    icon={<Gauge className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" strokeWidth={1.8} />}
                   >
                     <span>Тест пинга</span>
                   </TactileButton>
                 </span>
               </Tooltip>
 
-              {onPingWithMode && (
+              {(onRunAvailabilityOnce || onPingWithMode) && (
                 <Tooltip
                   content={
                     profiles.length === 0
                       ? 'Недоступно: список серверов пуст'
-                      : 'Быстрая проверка доступности (работает / не работает, 1 запрос через туннель, 2.0с)'
+                      : 'Быстрая проверка доступности (работает / не работает, 3.5с с резервом, не затирает пинг)'
                   }
                   side="bottom"
                 >
-                  <span>
+                  <span className="shrink-0">
                     <TactileButton
                       variant="secondary"
                       size="sm"
                       disabled={profiles.length === 0}
+                      className="whitespace-nowrap shrink-0"
                       aria-label="Проверить доступность локаций"
-                      onClick={() => void onPingWithMode('availability_only')}
-                      icon={<Check className="w-3.5 h-3.5 text-[#22C55E]" strokeWidth={1.8} />}
+                      onClick={() => void (onRunAvailabilityOnce ? onRunAvailabilityOnce() : onPingWithMode?.('availability_only'))}
+                      icon={<Check className="w-3.5 h-3.5 text-[#22C55E] shrink-0" strokeWidth={1.8} />}
                     >
                       <span className="hidden lg:inline">Доступность</span>
                     </TactileButton>
@@ -1237,80 +1410,22 @@ export const ServerList: React.FC<ServerListProps> = ({
                 </Tooltip>
               )}
 
-              {onPingWithMode && (
-                <div className="hidden md:inline-flex items-center gap-1">
-                  <select
-                    aria-label="Быстрый выбор режима теста пинга"
-                    disabled={profiles.length === 0}
-                    value={activePingMode}
-                    onChange={(e) => void onPingWithMode(e.target.value)}
-                    className="h-7 px-2 rounded-lg bg-[#141922] border border-white/[0.08] text-[10px] font-mono text-[#CBD5E1] focus:outline-none focus:border-[#00FFFF] max-w-[175px]"
-                  >
-                    <option value="smart_universal">Топ #1 · VALTIS Smart</option>
-                    <option value="clash_unified">Топ #2 · Clash / Mihomo Unified</option>
-                    <option value="happ_proxy">Топ #3 · Happ Via Proxy</option>
-                    <option value="cloudflare_204">Топ #4 · Karing / CF 204</option>
-                    <option value="gstatic_204">Топ #5 · v2rayN / Google 204</option>
-                    <option value="cloudflare_trace">Hiddify · CF Trace + IP</option>
-                    <option value="dual_real">Incy / Throne · Dual 204</option>
-                    <option value="custom_cloudflare">Свой URL / Worker</option>
-                    <option value="availability_only">Доступность (2.0с)</option>
-                    <option value="protocol_handshake">Handshake (TLS / Aegis)</option>
-                    <option value="tcp_only">Happ / v2rayN · TCP (порт)</option>
-                  </select>
-                  {onPingLoadModeChange && (
-                    <Tooltip
-                      content="Режим нагрузки при пинге: По умолчанию (баланс), Блоками (щадящий без лагов), Средний (ровный), Все сразу (максимум скорости)"
-                      side="bottom"
-                    >
-                      <select
-                        aria-label="Режим нагрузки теста пинга"
-                        value={activePingLoadMode}
-                        onChange={(e) => void onPingLoadModeChange(e.target.value)}
-                        className="h-7 px-2 rounded-lg bg-[#141922] border border-white/[0.08] text-[10px] font-mono text-[#94A3B8] hover:text-[#EDEDED] focus:outline-none focus:border-[#00FFFF] max-w-[130px]"
-                      >
-                        <option value="default">По умолчанию</option>
-                        <option value="blocks">Блоками (без лагов)</option>
-                        <option value="medium">Средний</option>
-                        <option value="all_at_once">Все сразу (быстро)</option>
-                      </select>
-                    </Tooltip>
-                  )}
-                  <InfoButton
-                    heading="Методы теста пинга (VALTIS, Clash, Happ, Karing, v2rayN, Hiddify, Incy)"
-                    body={
-                      '1. VALTIS Smart (Топ #1): URL владельца -> Cloudflare 204 -> резерв Google 204.\n' +
-                      '2. Clash / Mihomo Unified (Топ #2): 2-й keep-alive HTTP 204 запрос после прогрева (чистый RTT без шума 1-го рукопожатия).\n' +
-                      '3. Happ Via Proxy (Топ #3): реальный HTTP 204 через активный прокси-туннель как в Happ.\n' +
-                      '4. Karing / CF 204 (Топ #4): строгий URLTest через Cloudflare 204 (sing-box/Karing).\n' +
-                      '5. v2rayN Google 204 (Топ #5): классический Real Delay до gstatic.com/generate_204.\n' +
-                      '• Hiddify CF Trace: строгий HTTPS + датацентр (colo) и выходной IP.\n' +
-                      '• Incy / Throne / NekoBox Dual: параллельная проверка CF + Google (среднее).\n' +
-                      '• Доступность: 1 быстрый запрос (2.0с), только «Доступна / Недоступна».\n' +
-                      '• Handshake: прямое TLS/Aegis рукопожатие до VPS без внешнего сайта.\n' +
-                      '• Happ / v2rayN TCP: только открытый TCP-порт (быстро, но может врать).'
-                    }
-                    side="bottom"
-                  />
-                </div>
-              )}
-
               <Tooltip
                 content={
                   profiles.length === 0
                     ? 'Недоступно: список серверов пуст'
-                    : 'Сбросить кэш пинга и заново проверить все локации'
+                    : 'Сбросить сетевой кэш пинга и заново проверить все локации (история сохраняется)'
                 }
                 side="bottom"
               >
-                <span>
+                <span className="shrink-0">
                   <TactileButton
                     variant="secondary"
                     size="sm"
                     disabled={profiles.length === 0}
                     aria-label="Force refresh пинга"
                     onClick={() => void onForceRefreshPing()}
-                    className="px-2"
+                    className="px-2 shrink-0"
                     icon={<RotateCcw className="w-3.5 h-3.5 text-[#94A3B8]" strokeWidth={1.6} />}
                   />
                 </span>
@@ -1325,7 +1440,7 @@ export const ServerList: React.FC<ServerListProps> = ({
               disabled={busyImport}
               aria-label="Обновить подписки"
               onClick={() => void onRefresh()}
-              className="px-2"
+              className="px-2 shrink-0"
               icon={
                 <RefreshCw
                   className={`w-3.5 h-3.5 ${busyImport ? 'animate-spin text-valtis-cyan' : 'text-[#94A3B8]'}`}
@@ -1339,15 +1454,105 @@ export const ServerList: React.FC<ServerListProps> = ({
             <TactileButton
               variant={showAdd ? 'primary' : 'secondary'}
               size="sm"
+              className="whitespace-nowrap shrink-0"
               aria-label="Добавить ключ или подписку"
               onClick={() => setShowAdd((v) => !v)}
-              icon={<Plus className="w-3.5 h-3.5" strokeWidth={1.75} />}
+              icon={<Plus className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />}
             >
               <span>Ключ</span>
             </TactileButton>
           </Tooltip>
         </div>
       </div>
+
+      {/* Top Toolbar Row 2: Dedicated Compact Ping Mode / Display Style / Load Strip (crisp on 1920, 1280, and 680px!) */}
+      {(onPingWithMode || onPingDisplayStyleChange || onPingLoadModeChange) && (
+        <div className="shrink-0 px-4 py-1.5 border-b border-white/[0.08] bg-[#0B0E14] flex flex-wrap items-center gap-x-3 gap-y-1.5">
+          {onPingWithMode && (
+            <div className="inline-flex items-center gap-1.5 min-w-0">
+              <span className="text-[10px] font-mono text-[#64748B] shrink-0">Режим:</span>
+              <select
+                aria-label="Быстрый выбор режима теста пинга"
+                disabled={busyPing}
+                value={activePingMode}
+                onChange={(e) => void onPingWithMode(e.target.value)}
+                className="h-7 px-2 rounded-lg bg-[#141922] border border-white/[0.08] text-[11px] font-mono text-[#CBD5E1] focus:outline-none focus:border-[#00FFFF] max-w-[235px]"
+              >
+                <option value="clash_unified">Топ #2 · Clash Unified (по умолч.)</option>
+                <option value="smart_universal">Топ #1 · VALTIS Smart 2.0</option>
+                <option value="happ_proxy">Топ #3 · Happ Via Proxy (cold)</option>
+                <option value="cloudflare_204">Топ #4 · Karing / CF 204</option>
+                <option value="gstatic_204">Топ #5 · v2rayN / Google 204</option>
+                <option value="cloudflare_trace">Hiddify · CF Trace + IP</option>
+                <option value="dual_real">Incy / Throne · Dual 204</option>
+                <option value="custom_cloudflare">Свой URL / Worker</option>
+                <option value="availability_only">Доступность (3.5с)</option>
+                <option value="protocol_handshake">Handshake (TLS / QUIC)</option>
+                <option value="tcp_only">Happ / v2rayN · TCP (порт)</option>
+              </select>
+              <InfoButton
+                heading="Методы теста пинга (Clash #2, VALTIS Smart 2.0, Happ, Karing, Custom URL)"
+                body={
+                  '• Топ #2 Clash Unified (по умолчанию): 2-й keep-alive запрос с проверкой повторного использования сокета (честная рабочая HTTP-задержка без шума 1-го пакета) + резерв Google 204.\n' +
+                  '• Топ #1 VALTIS Smart 2.0: переработанный 2-фазный прогретый замер (Warm Keep-Alive) + цепочка Владелец/Свой -> CF 204 -> Google 204.\n' +
+                  '• Топ #3 Happ Via Proxy: полный холодный запрос (connect + HTTP 204) с резервом на Google.\n' +
+                  '• Топ #4 Karing / CF 204: строгий URLTest до Cloudflare 204.\n' +
+                  '• Топ #5 v2rayN Google 204: строгий Real Delay до gstatic 204.\n' +
+                  '• Свой URL / Worker: строгая проверка вашего HTTPS URL без тихой подмены на Cloudflare, с кнопкой «Проверить URL» и точным HTTP-кодом.\n' +
+                  '• Доступность (3.5с): быстрая проверка «работает / не отвечает» с резервом, не затирает рабочий пинг.\n' +
+                  '• Handshake / TCP порт: прямой тест до VPS без проверки выхода в интернет.'
+                }
+                side="bottom"
+              />
+            </div>
+          )}
+
+          {onPingDisplayStyleChange && (
+            <div className="inline-flex items-center gap-1.5 min-w-0">
+              <span className="text-[10px] font-mono text-[#64748B] shrink-0">Вид:</span>
+              <Tooltip
+                content="Вид отображения отклика пинга в списке (меняется мгновенно без перепроверки)"
+                side="bottom"
+              >
+                <select
+                  aria-label="Вид отображения отклика пинга"
+                  value={pingDisplayStyle}
+                  onChange={(e) => onPingDisplayStyleChange(e.target.value)}
+                  className="h-7 px-2 rounded-lg bg-[#141922] border border-white/[0.08] text-[11px] font-mono text-[#CBD5E1] hover:text-[#EDEDED] focus:outline-none focus:border-[#00FFFF] max-w-[155px]"
+                >
+                  {PING_DISPLAY_STYLE_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.shortLabel}
+                    </option>
+                  ))}
+                </select>
+              </Tooltip>
+            </div>
+          )}
+
+          {onPingLoadModeChange && (
+            <div className="inline-flex items-center gap-1.5 min-w-0">
+              <span className="text-[10px] font-mono text-[#64748B] shrink-0">Нагрузка:</span>
+              <Tooltip
+                content="Режим нагрузки при пинге: По умолчанию (баланс), Блоками (щадящий без лагов), Средний (ровный), Все сразу (максимум скорости)"
+                side="bottom"
+              >
+                <select
+                  aria-label="Режим нагрузки теста пинга"
+                  value={activePingLoadMode}
+                  onChange={(e) => void onPingLoadModeChange(e.target.value)}
+                  className="h-7 px-2 rounded-lg bg-[#141922] border border-white/[0.08] text-[11px] font-mono text-[#94A3B8] hover:text-[#EDEDED] focus:outline-none focus:border-[#00FFFF] max-w-[150px]"
+                >
+                  <option value="default">По умолчанию</option>
+                  <option value="blocks">Блоками (без лагов)</option>
+                  <option value="medium">Средний</option>
+                  <option value="all_at_once">Все сразу (быстро)</option>
+                </select>
+              </Tooltip>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Search + Compact Protocol & Tag Filter Bar */}
       <div className="shrink-0 px-4 py-2 border-b border-white/[0.08] bg-[#0B0E13] space-y-2">
@@ -1699,39 +1904,109 @@ export const ServerList: React.FC<ServerListProps> = ({
       {/* Restore Archived Locations Panel */}
       {showRestore && deletedList.length > 0 && onRestoreDeleted && (
         <div className="shrink-0 px-4 py-2.5 border-b border-[#262626] bg-[#141414] space-y-2 text-xs">
-          <div className="flex items-center justify-between">
-            <span className="text-[#F59E0B] font-medium">Удаленные локации (хранятся 7 дней)</span>
-            <button
-              type="button"
-              onClick={async () => {
-                await onRestoreDeleted(deletedList.map((d) => d.id))
-                setShowRestore(false)
-              }}
-              className="px-2 py-0.5 rounded bg-[#1E1E1E] border border-[#262626] text-[#22C55E] font-mono text-[11px]"
-            >
-              Восстановить все
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[#F59E0B] font-medium">Удаленные локации (хранятся 7 дней · {deletedList.length})</span>
+            <div className="flex items-center gap-1.5">
+              <input
+                value={archiveSearch}
+                onChange={(e) => setArchiveSearch(e.target.value)}
+                placeholder="Поиск в архиве..."
+                aria-label="Поиск в архиве удаленных локаций"
+                className="px-2 py-0.5 rounded bg-[#0A0A0A] border border-[#262626] text-[11px] text-[#EDEDED] placeholder-[#5A5A5A] w-36 focus:outline-none focus:border-[#00FFFF]"
+              />
+              <button
+                type="button"
+                onClick={async () => {
+                  await onRestoreDeleted(deletedList.map((d) => d.id))
+                  setShowRestore(false)
+                  setArchiveSearch('')
+                }}
+                className="px-2 py-0.5 rounded bg-[#1E1E1E] border border-[#262626] text-[#22C55E] font-mono text-[11px]"
+              >
+                Восстановить все
+              </button>
+            </div>
           </div>
-          <div className="max-h-28 overflow-y-auto divide-y divide-[#262626] font-mono text-[11px]">
-            {deletedList.map((d) => (
-              <div key={d.id} className="py-1 flex items-center justify-between gap-2">
-                <span className="text-[#8A8A8A] truncate">
-                  {stripFlagEmojis(d.name)} ({d.address})
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void onRestoreDeleted([d.id])}
-                  className="px-2 py-0.5 rounded bg-[#1E1E1E] hover:border-[#00FFFF]/40 border border-[#262626] text-[#00FFFF] text-[10px] shrink-0"
-                >
-                  Вернуть
-                </button>
-              </div>
-            ))}
+          <div className="max-h-32 overflow-y-auto divide-y divide-[#262626] font-mono text-[11px]">
+            {deletedList
+              .filter((d) => {
+                const q = archiveSearch.trim().toLowerCase()
+                if (!q) return true
+                return (
+                  stripFlagEmojis(d.name).toLowerCase().includes(q) ||
+                  (!hideServerIps && (d.address || '').toLowerCase().includes(q))
+                )
+              })
+              .map((d) => (
+                <div key={d.id} className="py-1 flex items-center justify-between gap-2">
+                  <span className="text-[#8A8A8A] truncate">
+                    {stripFlagEmojis(d.name)} ({hideServerIps || !d.address || d.address.includes('скрыт') ? 'IP скрыт' : d.address})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void onRestoreDeleted([d.id])}
+                    className="px-2 py-0.5 rounded bg-[#1E1E1E] hover:border-[#00FFFF]/40 border border-[#262626] text-[#00FFFF] text-[10px] shrink-0"
+                  >
+                    Вернуть
+                  </button>
+                </div>
+              ))}
           </div>
         </div>
       )}
 
-      {/* Active External TUN Warning Strip (P2 Fix 5) */}
+      {/* Inline Custom URL / Worker quick bar whenever user selects custom_cloudflare */}
+      {activePingMode === 'custom_cloudflare' && (
+        <div className="shrink-0 px-4 py-2 border-b border-[#00FFFF]/25 bg-[#0B161E] space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-mono text-[#67E8F9] shrink-0">Свой URL (HTTPS):</span>
+            <input
+              value={customUrlDraft}
+              onChange={(e) => {
+                customUrlTestSeqRef.current++
+                setCustomUrlTesting(false)
+                setCustomUrlDraft(e.target.value)
+                setCustomUrlErr('')
+                setCustomUrlResult(null)
+              }}
+              placeholder="https://your-ping.workers.dev/204"
+              aria-label="Свой HTTPS URL для теста пинга"
+              className="flex-1 min-w-[210px] px-2.5 py-1 rounded-md bg-[#0A0D12] border border-white/15 font-mono text-[11px] text-[#F8FAFC] placeholder-[#5A6779] focus:outline-none focus:border-[#00FFFF]"
+            />
+            <button
+              type="button"
+              disabled={customUrlTesting || !customUrlDraft.trim()}
+              onClick={() => void handleTestInlineCustomURL()}
+              className="px-2.5 py-1 rounded-md bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-[11px] font-mono text-[#E2E8F0] disabled:opacity-40 transition-colors"
+            >
+              {customUrlTesting ? 'Проверка...' : 'Проверить URL'}
+            </button>
+            <button
+              type="button"
+              disabled={customUrlTesting}
+              onClick={() => void handleSaveInlineCustomURL()}
+              className="px-2.5 py-1 rounded-md bg-[#00FFFF]/15 hover:bg-[#00FFFF]/25 border border-[#00FFFF]/45 text-[11px] font-mono text-[#00FFFF] disabled:opacity-40 transition-colors"
+            >
+              Сохранить и пинг
+            </button>
+          </div>
+          {customUrlErr && (
+            <div className="text-[11px] font-mono text-[#FCA5A5]">{customUrlErr}</div>
+          )}
+          {customUrlResult && customUrlResult.ok && (
+            <div className="text-[11px] font-mono text-[#4ADE80]">
+              OK: {customUrlResult.latencyMs}ms
+              {customUrlResult.connectMs ? ` (подключение ${customUrlResult.connectMs}ms)` : ''}
+              {customUrlResult.httpStatus ? ` · HTTP ${customUrlResult.httpStatus}` : ''}
+              {customUrlResult.connectionReused ? ' · keep-alive' : ' · cold'}
+              {customUrlResult.colo ? ` · POP ${customUrlResult.colo}` : ''}
+              {customUrlResult.routeUsed ? ` · ${customUrlResult.routeUsed}` : ''}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Active External TUN Warning Strip (only when external VPN actively holds routing table!) */}
       {probeProgress?.tunActive && (
         <div className="shrink-0 px-4 py-1.5 border-b border-[#F59E0B]/35 bg-[#F59E0B]/10 text-[11px] font-mono text-[#FBBF24] flex items-center gap-2">
           <AlertTriangle className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />
@@ -1816,11 +2091,54 @@ export const ServerList: React.FC<ServerListProps> = ({
         </div>
       )}
 
+      {/* Maximum Anonymity Honest Warning & 1-Click Exit Banner */}
+      {isMaxAnon && (
+        <div className="shrink-0 px-4 py-2.5 border-b border-emerald-500/35 bg-gradient-to-r from-[#071A17] via-[#0B161B] to-[#0D1117] flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+            <ShieldAlert className="w-4 h-4 text-[#34D399] shrink-0 mt-0.5" strokeWidth={1.8} />
+            <div className="min-w-0 space-y-0.5">
+              <div className="text-[11px] font-semibold text-[#6EE7B7]">
+                Режим максимальной анонимности активен · серые локации ({blockedAnonCount} из {profiles.length}) и все авто-режимы отключены
+              </div>
+              <div className="text-[10px] text-[#94A3B8] leading-snug">
+                Отключены локации, которые не гарантируют скрытие реального IP и региона (выходы в РФ, RU-мосты, белые списки/LTE, прямые прокси, авто-балансировщики).
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {onOpenSettingsTab && (
+              <button
+                type="button"
+                onClick={() => onOpenSettingsTab('security')}
+                className="px-2.5 py-1 rounded-md bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-[10px] font-mono text-[#E2E8F0] transition-colors"
+              >
+                Настройки · Безопасность
+              </button>
+            )}
+            {onDisableMaxAnonymity && (
+              <button
+                type="button"
+                onClick={() => void onDisableMaxAnonymity()}
+                className="px-2.5 py-1 rounded-md bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-[10px] font-mono text-amber-200 transition-colors"
+              >
+                Вернуть Стандартный режим
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Sticky Table Column Header */}
       {filtered.length > 0 && (
-        <div className="shrink-0 px-3 lg:px-4 py-1.5 border-b border-[#262626] bg-[#0A0A0A] grid grid-cols-[minmax(0,1fr)_auto_36px] sm:grid-cols-[minmax(0,1fr)_minmax(130px,185px)_minmax(160px,auto)_48px] xl:grid-cols-[minmax(0,1fr)_minmax(175px,230px)_minmax(180px,auto)_52px] items-center gap-3 text-[10px] font-mono uppercase tracking-wider text-[#5A5A5A]">
+        <div
+          className={`shrink-0 px-3 lg:px-4 py-1.5 border-b border-white/[0.08] vt-panel-inset grid items-center gap-3 text-[10px] font-mono uppercase tracking-wider text-[#B8C6D8] ${
+            showProtocolColumn
+              ? 'grid-cols-[minmax(0,1fr)_auto_36px] sm:grid-cols-[minmax(0,1fr)_minmax(130px,185px)_minmax(160px,auto)_48px] xl:grid-cols-[minmax(0,1fr)_minmax(175px,230px)_minmax(180px,auto)_52px]'
+              : 'grid-cols-[minmax(0,1fr)_auto_36px] sm:grid-cols-[minmax(0,1fr)_minmax(160px,auto)_48px] xl:grid-cols-[minmax(0,1fr)_minmax(180px,auto)_52px]'
+          }`}
+        >
           <span className="pl-1 truncate">Сервер</span>
-          <span className="hidden sm:inline truncate">Протокол</span>
+          {showProtocolColumn && <span className="hidden sm:inline truncate">Протокол</span>}
           <span className="text-right pr-2 truncate">Задержка</span>
           <span />
         </div>
@@ -1844,19 +2162,36 @@ export const ServerList: React.FC<ServerListProps> = ({
             type="button"
             onClick={onSelectAuto}
             className={`w-full px-4 py-2 border-b border-[#262626] flex items-center justify-between gap-2 text-left transition-colors duration-150 ${
-              autoMode ? 'bg-[#141414] border-l-2 border-l-[#00FFFF]' : 'bg-[#0A0A0A] hover:bg-[#1A1A1A]'
+              isMaxAnon
+                ? 'bg-[#0C0F14] opacity-50 grayscale cursor-not-allowed'
+                : autoMode
+                  ? 'bg-[#141414] border-l-2 border-l-[#00FFFF]'
+                  : 'bg-[#0A0A0A] hover:bg-[#1A1A1A]'
             }`}
           >
             <div className="flex items-center gap-2.5 min-w-0">
-              <Sparkles className="w-4 h-4 text-[#00FFFF] shrink-0" strokeWidth={1.5} />
-              <div className="min-w-0 flex items-center gap-2">
-                <span className="text-xs font-medium text-[#EDEDED]">Автовыбор</span>
-                <span className="text-[11px] text-[#5A5A5A] truncate">
-                  Лучший узел в активной подписке (без чужих ключей и авто-LTE)
+              {isMaxAnon ? (
+                <Lock className="w-4 h-4 text-[#94A3B8] shrink-0" strokeWidth={1.6} />
+              ) : (
+                <Sparkles className="w-4 h-4 text-[#00FFFF] shrink-0" strokeWidth={1.5} />
+              )}
+              <div className="min-w-0 flex items-center gap-2 flex-wrap">
+                <span className={`text-xs font-medium ${isMaxAnon ? 'text-[#94A3B8]' : 'text-[#EDEDED]'}`}>
+                  Автовыбор
                 </span>
+                {isMaxAnon ? (
+                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/10 text-[#94A3B8]">
+                    Отключено (Макс. анонимность)
+                  </span>
+                ) : (
+                  <span className="text-[11px] text-[#5A5A5A] truncate">
+                    Лучший узел в активной подписке (без чужих ключей и авто-LTE)
+                    {locationClickAction === 'always_connect' ? ' · 1 клик подключает' : ''}
+                  </span>
+                )}
               </div>
             </div>
-            {autoMode && <Check className="w-4 h-4 text-[#00FFFF] shrink-0" strokeWidth={1.5} />}
+            {!isMaxAnon && autoMode && <Check className="w-4 h-4 text-[#00FFFF] shrink-0" strokeWidth={1.5} />}
           </button>
         )}
 
@@ -1937,58 +2272,80 @@ export const ServerList: React.FC<ServerListProps> = ({
                     e.stopPropagation()
                     openSubContextMenu(e.clientX, e.clientY, sec, isCollapsed)
                   }}
-                  className="px-4 py-2 bg-[#141414] space-y-1.5"
+                  className="px-4 py-2 vt-raised space-y-1.5"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <Tooltip content={isCollapsed ? 'Развернуть список локаций' : 'Свернуть список локаций'} side="top">
-                      <button
-                        type="button"
-                        aria-expanded={!isCollapsed}
-                        onClick={() => void onToggleSubCollapse?.(sec.id)}
-                        className="flex items-center gap-2 min-w-0 flex-1 text-left group/hdr"
-                      >
-                        <span className="text-[#5A5A5A] group-hover/hdr:text-[#EDEDED] shrink-0">
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      <Tooltip content={isCollapsed ? 'Развернуть список локаций' : 'Свернуть список локаций'} side="top">
+                        <button
+                          type="button"
+                          aria-expanded={!isCollapsed}
+                          aria-label={isCollapsed ? `Развернуть ${sec.title}` : `Свернуть ${sec.title}`}
+                          onClick={() => void onToggleSubCollapse?.(sec.id)}
+                          className="text-[#5A5A5A] hover:text-[#EDEDED] shrink-0 p-0.5 rounded"
+                        >
                           {isCollapsed ? (
                             <ChevronRight className="w-3.5 h-3.5" strokeWidth={1.5} />
                           ) : (
                             <ChevronDown className="w-3.5 h-3.5" strokeWidth={1.5} />
                           )}
+                        </button>
+                      </Tooltip>
+                      {sec.isManual ? (
+                        <KeyRound className="w-3.5 h-3.5 shrink-0 text-[#8A8A8A]" strokeWidth={1.5} />
+                      ) : (
+                        <Tooltip content="Нажмите, чтобы поставить свою иконку (PNG, WebP, SVG, флаг)">
+                          <button
+                            type="button"
+                            aria-label={`Изменить иконку подписки ${sec.title}`}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              if (sec.rawSub && onOpenSubIconPicker) {
+                                onOpenSubIconPicker(sec.rawSub)
+                              }
+                            }}
+                            className="shrink-0 inline-flex items-center justify-center rounded hover:ring-1 hover:ring-[#00FFFF]/50 transition-all"
+                          >
+                            {sec.customIcon ? (
+                              <ServerIcon country="GL" customIcon={sec.customIcon} size="sm" />
+                            ) : sec.pinned ? (
+                              <Pin className="w-3.5 h-3.5 text-[#00FFFF]" strokeWidth={1.5} />
+                            ) : (
+                              <Layers className="w-3.5 h-3.5 text-[#8A8A8A]" strokeWidth={1.5} />
+                            )}
+                          </button>
+                        </Tooltip>
+                      )}
+                      <button
+                        type="button"
+                        aria-expanded={!isCollapsed}
+                        onClick={() => void onToggleSubCollapse?.(sec.id)}
+                        className="text-xs font-semibold text-[#EDEDED] truncate text-left hover:text-white"
+                      >
+                        {sec.title}
+                      </button>
+                      {!sec.isManual && sec.rawSub?.ownerPolicy?.planLabel && (
+                        <span className="shrink-0 px-1.5 py-0.5 rounded bg-gradient-to-r from-[#00FFFF]/20 to-[#10B981]/20 border border-[#00FFFF]/40 text-[9px] font-mono font-bold uppercase tracking-wider text-[#67E8F9]">
+                          {sec.rawSub.ownerPolicy.planLabel}
                         </span>
-                        {sec.isManual ? (
-                          <KeyRound className="w-3.5 h-3.5 shrink-0 text-[#8A8A8A]" strokeWidth={1.5} />
-                        ) : (
-                          <Tooltip content="Нажмите, чтобы поставить свою иконку (PNG, WebP, SVG, флаг)">
-                            <span
-                              role="button"
-                              tabIndex={0}
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                if (sec.rawSub && onOpenSubIconPicker) {
-                                  onOpenSubIconPicker(sec.rawSub)
-                                }
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter' || e.key === ' ') {
-                                  e.preventDefault()
-                                  e.stopPropagation()
-                                  if (sec.rawSub && onOpenSubIconPicker) {
-                                    onOpenSubIconPicker(sec.rawSub)
-                                  }
-                                }
-                              }}
-                              className="shrink-0 inline-flex items-center justify-center rounded hover:ring-1 hover:ring-[#00FFFF]/50 transition-all"
-                            >
-                              {sec.customIcon ? (
-                                <ServerIcon country="GL" customIcon={sec.customIcon} size="sm" />
-                              ) : sec.pinned ? (
-                                <Pin className="w-3.5 h-3.5 text-[#00FFFF]" strokeWidth={1.5} />
-                              ) : (
-                                <Layers className="w-3.5 h-3.5 text-[#8A8A8A]" strokeWidth={1.5} />
-                              )}
-                            </span>
-                          </Tooltip>
-                        )}
-                        <span className="text-xs font-semibold text-[#EDEDED] truncate">{sec.title}</span>
+                      )}
+                      {!sec.isManual && sec.rawSub && (() => {
+                        const restrictions = getSubscriptionRestrictions(sec.rawSub)
+                        if (restrictions.length === 0) return null
+                        const ownerName = getSubOwnerLabel(sec.rawSub)
+                        return (
+                          <InfoButton
+                            tone="warn"
+                            heading={`Ограничения ключа «${ownerName}» (${restrictions.length})`}
+                            body={
+                              `Владелец ключа «${ownerName}» задал правила для этой подписки:\n• ` +
+                              restrictions.map((r) => `${r.label}: ${r.reason}`).join('\n• ') +
+                              '\n\nПодробности и переключение на другой ключ доступны в Настройки -> Безопасность.'
+                            }
+                            side="bottom"
+                          />
+                        )
+                      })()}
                         {!sec.isManual && (() => {
                           const effFmt = sec.expiryFormat || appearance.expiryFormat || 'date_days'
                           if (effFmt === 'hidden') return null
@@ -2065,9 +2422,8 @@ export const ServerList: React.FC<ServerListProps> = ({
 
                           return (
                             <Tooltip content={tooltipText}>
-                              <span
-                                role="button"
-                                tabIndex={0}
+                              <button
+                                type="button"
                                 onClick={(e) => {
                                   e.stopPropagation()
                                   if (!onUpdateSubExpiryDisplay) return
@@ -2075,20 +2431,11 @@ export const ServerList: React.FC<ServerListProps> = ({
                                   const nextFmt = cycle[(cycle.indexOf(effFmt) + 1) % cycle.length]
                                   void onUpdateSubExpiryDisplay(sec.id, nextFmt, sec.expiryLabel, sec.expiryWarnDays)
                                 }}
-                                onKeyDown={(e) => {
-                                  if ((e.key === 'Enter' || e.key === ' ') && onUpdateSubExpiryDisplay) {
-                                    e.preventDefault()
-                                    e.stopPropagation()
-                                    const cycle = ['date_days', 'days_only', 'countdown', 'date_only']
-                                    const nextFmt = cycle[(cycle.indexOf(effFmt) + 1) % cycle.length]
-                                    void onUpdateSubExpiryDisplay(sec.id, nextFmt, sec.expiryLabel, sec.expiryWarnDays)
-                                  }
-                                }}
                                 className={`shrink-0 text-[10px] font-mono tabular-nums cursor-pointer hover:brightness-110 transition-all ${shapeCls}`}
                               >
                                 <CalendarClock className="w-2.5 h-2.5 shrink-0 opacity-85" strokeWidth={1.7} />
                                 <span>{fullBadge}</span>
-                              </span>
+                              </button>
                             </Tooltip>
                           )
                         })()}
@@ -2135,8 +2482,7 @@ export const ServerList: React.FC<ServerListProps> = ({
                             <span className="shrink-0 w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
                           </Tooltip>
                         )}
-                      </button>
-                    </Tooltip>
+                    </div>
 
                     <div className="flex items-center gap-1 shrink-0">
                       {/* Owner TSPU 16 KB lock badge */}
@@ -2241,7 +2587,7 @@ export const ServerList: React.FC<ServerListProps> = ({
                             aria-label={secShowIP ? `Скрыть IP для ${sec.title}` : `Показать IP для ${sec.title}`}
                             onClick={(e) => {
                               e.stopPropagation()
-                              setSubShowIPOverrides((prev) => ({ ...prev, [sec.id]: !secShowIP }))
+                              setSubShowIPOverride(sec.id, !secShowIP)
                             }}
                             className={`p-1 rounded transition-colors ${
                               secShowIP
@@ -2299,49 +2645,79 @@ export const ServerList: React.FC<ServerListProps> = ({
                           </button>
                         </Tooltip>
                       )}
-                      {!sec.isManual && sec.updates.length > 0 && onSetSubUpdatesState && (() => {
+                      {!sec.isManual && sec.updates.length > 0 && (() => {
                         const hasUnread = Boolean(sec.updatesHash && sec.updatesHash !== sec.updatesReadHash)
+                        const hasMandatory = sec.updates.some((u) => u.mandatory || u.priority === 'mandatory')
+                        const hasProminent = sec.updates.some((u) => u.priority === 'prominent')
+                        const customAccent = sec.updates.find((u) => u.accentColor)?.accentColor || ''
+                        const badgeColor = hasMandatory
+                          ? '#EF4444'
+                          : customAccent || (hasProminent ? '#F59E0B' : '#F59E0B')
                         return (
                           <Tooltip
                             content={
                               hasUnread
-                                ? 'Новое обновление от владельца ключа (нажмите, чтобы открыть)'
-                                : sec.updatesHidden
-                                  ? 'Показать вкладку обновлений ключа'
-                                  : 'Скрыть вкладку обновлений ключа'
+                                ? hasMandatory
+                                  ? 'Обязательное объявление от владельца ключа (нажмите, чтобы открыть)'
+                                  : 'Новое объявление от владельца ключа (нажмите, чтобы прочитать)'
+                                : `Объявления ключа (${sec.updates.length}) · нажмите, чтобы открыть`
                             }
                           >
                             <button
                               type="button"
                               aria-label={
                                 hasUnread
-                                  ? `Открыть новое обновление ключа ${sec.title}`
-                                  : sec.updatesHidden
-                                    ? `Показать обновления ключа ${sec.title}`
-                                    : `Скрыть обновления ключа ${sec.title}`
+                                  ? `Открыть новое объявление ключа ${sec.title}`
+                                  : `Открыть объявления ключа ${sec.title}`
                               }
                               onClick={(e) => {
                                 e.stopPropagation()
-                                // If there is an unread announcement and cards are hidden, reveal & mark read;
-                                // if cards are ALREADY visible with an unread badge, mark read without hiding them!
-                                if (hasUnread) {
-                                  void onSetSubUpdatesState(sec.id, false, true)
-                                } else {
-                                  const nextHidden = !sec.updatesHidden
-                                  void onSetSubUpdatesState(sec.id, nextHidden, true)
+                                if (sec.rawSub && onOpenAnnouncements) {
+                                  onOpenAnnouncements(sec.rawSub)
+                                } else if (onSetSubUpdatesState) {
+                                  if (hasUnread) {
+                                    void onSetSubUpdatesState(sec.id, false, true)
+                                  } else {
+                                    void onSetSubUpdatesState(sec.id, !sec.updatesHidden, true)
+                                  }
                                 }
                               }}
-                              className={`relative p-1 rounded transition-colors ${
+                              style={
+                                hasUnread && customAccent
+                                  ? {
+                                      color: customAccent,
+                                      borderColor: `${customAccent}66`,
+                                      backgroundColor: `${customAccent}18`,
+                                    }
+                                  : undefined
+                              }
+                              className={`relative inline-flex items-center justify-center p-1.5 rounded-lg border transition-all ${
                                 hasUnread
-                                  ? 'text-[#00FFFF] bg-[#00FFFF]/12 hover:bg-[#00FFFF]/20'
+                                  ? hasMandatory
+                                    ? 'text-[#FCA5A5] bg-[#EF4444]/15 border-[#EF4444]/50 shadow-[0_0_12px_rgba(239,68,68,0.28)]'
+                                    : 'text-[#FDE68A] bg-[#F59E0B]/14 border-[#F59E0B]/45 shadow-[0_0_10px_rgba(245,158,11,0.22)]'
                                   : !sec.updatesHidden
-                                    ? 'text-[#38BDF8] bg-white/[0.06]'
-                                    : 'text-[#64748B] hover:text-[#EDEDED] hover:bg-[#1E1E1E]'
+                                    ? 'text-[#38BDF8] bg-white/[0.06] border-white/10'
+                                    : 'text-[#94A3B8] hover:text-[#F8FAFC] bg-transparent border-transparent hover:bg-[#1E1E1E]'
                               }`}
                             >
-                              <Bell className="w-3.5 h-3.5" strokeWidth={1.7} />
+                              <Bell className="w-3.5 h-3.5" strokeWidth={1.85} />
                               {hasUnread && (
-                                <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-[#F59E0B] shadow-[0_0_6px_#F59E0B] animate-pulse" />
+                                announcementBadgeStyle === 'dot' && !hasMandatory ? (
+                                  <span
+                                    style={{ backgroundColor: badgeColor }}
+                                    className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full animate-pulse shadow-[0_0_6px_rgba(245,158,11,0.9)]"
+                                  />
+                                ) : (
+                                  <span
+                                    style={{ backgroundColor: badgeColor }}
+                                    className="absolute -top-1.5 -right-1.5 min-w-[14px] h-[14px] px-0.5 rounded-full text-[9px] font-mono font-extrabold leading-none text-[#090B0E] flex items-center justify-center ring-2 ring-[#141414] animate-pulse"
+                                  >
+                                    {announcementBadgeStyle === 'count' && !hasMandatory
+                                      ? sec.updates.length
+                                      : '!'}
+                                  </span>
+                                )
                               )}
                             </button>
                           </Tooltip>
@@ -2554,26 +2930,46 @@ export const ServerList: React.FC<ServerListProps> = ({
                             {card.url && (
                               <button
                                 type="button"
-                                onClick={() => void OpenExternalURL(card.url!)}
+                                onClick={() =>
+                                  void OpenExternalURL(card.url!).catch((e: unknown) =>
+                                    pushToast({ kind: 'error', message: e instanceof Error ? e.message : 'Не удалось открыть ссылку' }),
+                                  )
+                                }
                                 className="inline-flex items-center gap-1 text-[10px] font-mono text-[#38BDF8] hover:text-[#7DD3FC] pt-0.5"
                               >
                                 <ExternalLink className="w-3 h-3" strokeWidth={1.7} />
-                                <span>Подробнее</span>
+                                <span>{card.buttonLabel || 'Подробнее'}</span>
                               </button>
                             )}
                           </div>
                           {onSetSubUpdatesState && (
-                            <Tooltip content="Скрыть вкладку (значок колокольчика останется в шапке ключа)" side="left">
+                            (card.mandatory || card.priority === 'mandatory') && hasUnread ? (
                               <button
                                 type="button"
-                                aria-label="Скрыть вкладку обновления"
-                                onClick={() => void onSetSubUpdatesState(sec.id, true, true)}
-                                className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-mono text-[#94A3B8] hover:text-white hover:bg-white/[0.08] transition-colors"
+                                onClick={() => {
+                                  if (sec.rawSub && onOpenAnnouncements) {
+                                    onOpenAnnouncements(sec.rawSub)
+                                  } else {
+                                    void onSetSubUpdatesState(sec.id, true, true)
+                                  }
+                                }}
+                                className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-mono font-semibold text-[#090B0E] bg-[#F59E0B] hover:brightness-110 transition-all"
                               >
-                                <span>Скрыть</span>
-                                <X className="w-3 h-3" />
+                                <span>Ознакомиться</span>
                               </button>
-                            </Tooltip>
+                            ) : (
+                              <Tooltip content="Скрыть вкладку (значок колокольчика останется в шапке ключа)" side="left">
+                                <button
+                                  type="button"
+                                  aria-label="Скрыть вкладку обновления"
+                                  onClick={() => void onSetSubUpdatesState(sec.id, true, true)}
+                                  className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-mono text-[#94A3B8] hover:text-white hover:bg-white/[0.08] transition-colors"
+                                >
+                                  <span>Скрыть</span>
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </Tooltip>
+                            )
                           )}
                         </div>
                       </div>
@@ -2625,7 +3021,9 @@ export const ServerList: React.FC<ServerListProps> = ({
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation()
-                                  void OpenExternalURL(ql.url)
+                                  void OpenExternalURL(ql.url).catch((err: unknown) =>
+                                    pushToast({ kind: 'error', message: err instanceof Error ? err.message : 'Не удалось открыть ссылку' }),
+                                  )
                                 }}
                                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#1E1E1E] hover:border-[#00FFFF]/40 border border-[#262626] text-[10px] text-[#EDEDED] transition-colors"
                               >
@@ -2640,15 +3038,11 @@ export const ServerList: React.FC<ServerListProps> = ({
                   )}
                 </div>
 
-                {/* Collapsible Server Rows with Smooth 200ms Transition */}
-                <div
-                  className={`grid transition-[grid-template-rows,opacity] duration-200 ease-ui ${
-                    isCollapsed ? 'grid-rows-[0fr] opacity-0' : 'grid-rows-[1fr] opacity-100'
-                  }`}
-                >
+                {/* Collapsible Server Rows: unmount when collapsed so hidden rows are never tab-focusable or in DOM */}
+                {!isCollapsed && (
                   <div className="overflow-hidden divide-y divide-[#262626]">
                     {sec.items.length === 0 ? (
-                      <div className="py-4 px-4 text-center text-[11px] text-[#5A5A5A]">
+                      <div className="py-4 px-4 text-center text-[11px] text-[#94A3B8]">
                         Нет локаций по выбранному фильтру.
                       </div>
                     ) : (
@@ -2657,7 +3051,10 @@ export const ServerList: React.FC<ServerListProps> = ({
                         const accent = p.style?.accent || ''
                         const probe = probeResults[p.id]
                         const ov = overrides[p.id]
-                        const displayName = ov?.customName || stripFlagEmojis(p.name)
+                        const rawDisplayName = ov?.customName || stripFlagEmojis(p.name)
+                        const displayName = secShowIP
+                          ? rawDisplayName
+                          : rawDisplayName.replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b/g, '•••.•••.•••.•••')
                         const rowReason = (probe?.healthReason || '').toLowerCase()
                         const isHardDeadRow = Boolean(
                           probe &&
@@ -2673,6 +3070,12 @@ export const ServerList: React.FC<ServerListProps> = ({
                         )
                         // NEVER dim ambiguous "Таймаут замера" or working rows; only dim confirmed hard errors.
                         const isDead = Boolean(isHardDeadRow)
+                        const anonCheck = isMaxAnon ? maxAnonChecks[p.id] : undefined
+                        const isBlockedByMaxAnon = Boolean(isMaxAnon && anonCheck && !anonCheck.allowed)
+                        const protoBlockReason = getProfileProtocolBlockReason(p)
+                        const isPolicyBlocked = isBlockedByMaxAnon || Boolean(protoBlockReason)
+                        const ownerLockedCustom = isProfileCustomizationLockedByOwner(p)
+                        const ownerLockedExport = isProfileExportLockedByOwner(p)
                         const isDragTarget = dragOverId === p.id && dragId !== p.id
                         const isRenaming = renamingId === p.id
 
@@ -2680,10 +3083,12 @@ export const ServerList: React.FC<ServerListProps> = ({
                           <React.Fragment key={p.id}>
                             <LocationDivider style={p.style} />
                             <div
-                              draggable={Boolean(onReorder) && !isRenaming}
-                              onDragStart={() => setDragId(p.id)}
+                              draggable={Boolean(onReorder) && !isRenaming && !ownerLockedCustom}
+                              onDragStart={() => {
+                                if (!ownerLockedCustom) setDragId(p.id)
+                              }}
                               onDragOver={(e) => {
-                                if (onReorder) {
+                                if (onReorder && !ownerLockedCustom) {
                                   e.preventDefault()
                                   if (dragOverId !== p.id) setDragOverId(p.id)
                                 }
@@ -2695,9 +3100,15 @@ export const ServerList: React.FC<ServerListProps> = ({
                                 setDragId(null)
                                 setDragOverId(null)
                               }}
-                              onDrop={() => void handleDropOn(p.id)}
+                              onDrop={() => {
+                                if (!ownerLockedCustom) void handleDropOn(p.id)
+                              }}
                               onClick={() => onSelect(p.id)}
                               onDoubleClick={() => {
+                                if (isPolicyBlocked) {
+                                  onSelect(p.id)
+                                  return
+                                }
                                 if (onConnectProfile) onConnectProfile(p.id)
                               }}
                               onContextMenu={(e) => {
@@ -2707,51 +3118,82 @@ export const ServerList: React.FC<ServerListProps> = ({
                               }}
                               role="button"
                               tabIndex={0}
-                              aria-label={`${displayName}, ${formatProtocolLabel(p)}${secShowIP ? `, ${p.address}` : ''}`}
+                              aria-disabled={isPolicyBlocked}
+                              aria-label={`${displayName}, ${formatProtocolLabel(p)}${secShowIP ? `, ${p.address}` : ''}${isPolicyBlocked ? ' (недоступно)' : ''}`}
                               onKeyDown={(e) => {
-                                if (isRenaming) return
-                                if (e.key === 'Enter' || e.key === ' ') {
+                                if (e.target !== e.currentTarget || isRenaming) return
+                                if (e.key === 'Enter') {
                                   e.preventDefault()
+                                  e.stopPropagation()
+                                  if (isPolicyBlocked) {
+                                    onSelect(p.id)
+                                  } else if (onConnectProfile) {
+                                    onConnectProfile(p.id)
+                                  } else {
+                                    onSelect(p.id)
+                                  }
+                                } else if (e.key === ' ') {
+                                  e.preventDefault()
+                                  e.stopPropagation()
                                   onSelect(p.id)
                                 }
                               }}
                               style={
-                                accent
+                                accent && !isPolicyBlocked
                                   ? {
                                       borderLeftWidth: '2px',
                                       borderLeftColor: accent,
                                     }
                                   : undefined
                               }
-                              className={`vt-server-row relative group px-3 lg:px-4 py-2 grid grid-cols-[minmax(0,1fr)_auto_36px] sm:grid-cols-[minmax(0,1fr)_minmax(130px,185px)_minmax(160px,auto)_48px] xl:grid-cols-[minmax(0,1fr)_minmax(175px,230px)_minmax(180px,auto)_52px] items-center gap-3 cursor-pointer transition-colors duration-150 ${
-                                isDead ? 'opacity-50' : ''
+                              className={`vt-server-row relative group px-3 lg:px-4 py-2 grid items-center gap-3 transition-colors duration-150 ${
+                                showProtocolColumn
+                                  ? 'grid-cols-[minmax(0,1fr)_auto_36px] sm:grid-cols-[minmax(0,1fr)_minmax(130px,185px)_minmax(160px,auto)_48px] xl:grid-cols-[minmax(0,1fr)_minmax(175px,230px)_minmax(180px,auto)_52px]'
+                                  : 'grid-cols-[minmax(0,1fr)_auto_36px] sm:grid-cols-[minmax(0,1fr)_minmax(160px,auto)_48px] xl:grid-cols-[minmax(0,1fr)_minmax(180px,auto)_52px]'
                               } ${
-                                active
-                                  ? 'bg-[#141414] border-l-2 border-l-[#00FFFF]'
-                                  : 'bg-[#0A0A0A] hover:bg-[#1A1A1A]'
+                                isPolicyBlocked
+                                  ? 'opacity-45 grayscale bg-[#0A0C10] cursor-not-allowed hover:bg-[#11141B]'
+                                  : isDead
+                                    ? 'opacity-50 cursor-pointer'
+                                    : 'cursor-pointer'
+                              } ${
+                                !isPolicyBlocked && active
+                                  ? 'vt-row-surface-active border-l-2 border-l-[var(--valtis-primary)]'
+                                  : !isPolicyBlocked
+                                    ? 'vt-row-surface'
+                                    : ''
                               } ${isDragTarget ? 'border-t-2 border-t-[#00FFFF]' : ''}`}
                             >
                               {/* Col 1: Flag + Name + IP + compact tags */}
                               <div className="flex items-center gap-2.5 min-w-0">
-                                {onReorder && (
+                                {onReorder && !ownerLockedCustom && (
                                   <GripVertical
                                     className="w-3.5 h-3.5 text-[#5A5A5A] opacity-0 group-hover:opacity-100 cursor-grab shrink-0 -ml-1.5"
                                     strokeWidth={1.5}
                                   />
                                 )}
-                                <Tooltip content={`${countryNameRu(p.country)} · ${displayName} (клик для смены иконки)`}>
-                                  <button
-                                    type="button"
-                                    aria-label={`Изменить флаг или иконку для ${displayName}`}
-                                    onClick={(e) => {
-                                      e.stopPropagation()
-                                      onOpenIconPicker(p)
-                                    }}
-                                    className="shrink-0 rounded hover:opacity-85 transition-opacity"
+                                {showFlags && (
+                                  <Tooltip
+                                    content={
+                                      ownerLockedCustom
+                                        ? `${countryNameRu(p.country)} · смена иконки запрещена владельцем ключа`
+                                        : `${countryNameRu(p.country)} · ${displayName} (клик для смены иконки)`
+                                    }
                                   >
-                                    <ServerIcon country={p.country} customIcon={p.customIcon} size="sm" />
-                                  </button>
-                                </Tooltip>
+                                    <button
+                                      type="button"
+                                      disabled={ownerLockedCustom}
+                                      aria-label={`Изменить флаг или иконку для ${displayName}`}
+                                      onClick={(e) => {
+                                        e.stopPropagation()
+                                        if (!ownerLockedCustom) onOpenIconPicker(p)
+                                      }}
+                                      className="shrink-0 rounded hover:opacity-85 transition-opacity disabled:cursor-default"
+                                    >
+                                      <ServerIcon country={p.country} customIcon={p.customIcon} size="sm" />
+                                    </button>
+                                  </Tooltip>
+                                )}
 
                                 <div className="min-w-0 flex-1">
                                   {isRenaming ? (
@@ -2771,9 +3213,45 @@ export const ServerList: React.FC<ServerListProps> = ({
                                     />
                                   ) : (
                                     <div className="flex items-center gap-1.5 min-w-0">
-                                      <span className={`text-[13px] text-[#EDEDED] truncate ${cardFontClass(p.style?.font)}`}>
+                                      <span
+                                        className={`text-[13px] truncate ${
+                                          isPolicyBlocked ? 'text-[#94A3B8]' : 'text-[#EDEDED]'
+                                        } ${cardFontClass(p.style?.font)}`}
+                                      >
                                         {displayName}
                                       </span>
+                                      {isBlockedByMaxAnon && (
+                                        <span className="shrink-0 inline-flex items-center gap-1 text-[9px] font-mono px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/15 text-[#94A3B8]">
+                                          <Lock className="w-2.5 h-2.5 shrink-0" strokeWidth={1.8} />
+                                          <span>
+                                            {anonCheck?.code === 'auto_mode_blocked'
+                                              ? 'Авто выкл'
+                                              : 'Не скрывает IP'}
+                                          </span>
+                                        </span>
+                                      )}
+                                      {!isBlockedByMaxAnon && protoBlockReason && (
+                                        <span className="shrink-0 inline-flex items-center gap-1 text-[9px] font-mono px-1.5 py-0.5 rounded bg-[#F59E0B]/10 border border-[#F59E0B]/30 text-[#FBBF24]">
+                                          <Lock className="w-2.5 h-2.5 shrink-0" strokeWidth={1.8} />
+                                          <span>Запрещено</span>
+                                        </span>
+                                      )}
+                                      {isPolicyBlocked && (
+                                        <InfoButton
+                                          tone="warn"
+                                          heading={
+                                            isBlockedByMaxAnon
+                                              ? 'Локация отключена в Максимальной анонимности'
+                                              : 'Протокол запрещен владельцем ключа'
+                                          }
+                                          body={
+                                            isBlockedByMaxAnon
+                                              ? `${anonCheck?.reason || 'Локация не скрывает реальный IP.'}\n\nКак разблокировать: нажмите «Вернуть Стандартный режим» в баннере выше или откройте Настройки -> Безопасность.`
+                                              : protoBlockReason
+                                          }
+                                          side="top"
+                                        />
+                                      )}
                                       {ov?.group && (
                                         <span className="shrink-0 text-[10px] font-mono px-1 rounded bg-[#1E1E1E] text-[#8A8A8A] border border-[#262626]">
                                           {ov.group}
@@ -2795,14 +3273,14 @@ export const ServerList: React.FC<ServerListProps> = ({
                                           {p.style.badge}
                                         </span>
                                       )}
-                                      {bestServerId && p.id === bestServerId && !isDead && (
+                                      {bestServerId && p.id === bestServerId && !isDead && !isPolicyBlocked && (
                                         <span className="shrink-0 text-[9px] font-mono px-1 py-0.5 rounded bg-[#1E1E1E] text-[#22C55E] border border-[#262626]">
                                           best
                                         </span>
                                       )}
                                     </div>
                                   )}
-                                  <div className="text-[11px] font-mono text-[#5A5A5A] truncate flex items-center gap-1.5">
+                                  <div className="text-[11px] font-mono text-[#94A3B8] truncate flex items-center gap-1.5">
                                     <span className="truncate">
                                       {secShowIP
                                         ? p.address
@@ -2810,7 +3288,7 @@ export const ServerList: React.FC<ServerListProps> = ({
                                           ? 'IP скрыт владельцем ключа'
                                           : '•••.•••.•••.•••'}
                                     </span>
-                                    <span className={`sm:hidden shrink-0 text-[10px] ${isAegisProfile(p) ? 'text-[#00FFFF]' : 'text-[#8A8A8A]'}`}>
+                                    <span className={`sm:hidden shrink-0 text-[10px] ${isAegisProfile(p) ? 'text-[#00FFFF]' : 'text-[#B8C6D8]'}`}>
                                       · {formatProtocolLabel(p)}
                                     </span>
                                   </div>
@@ -2818,60 +3296,70 @@ export const ServerList: React.FC<ServerListProps> = ({
                               </div>
 
                               {/* Col 2: Protocol with rich tooltip (strictly clipped inside cell so it NEVER overlaps Col 3) */}
-                              <div className="hidden sm:block min-w-0 overflow-hidden">
-                                <Tooltip content={protocolDescription(p)}>
-                                  <div
-                                    className={`flex items-center gap-1.5 min-w-0 max-w-full text-[11px] font-mono ${
-                                      isAegisProfile(p) ? 'text-[#00FFFF]' : 'text-[#8A8A8A]'
-                                    }`}
-                                  >
-                                    {isAegisProfile(p) ? (
-                                      <Shield className="w-3.5 h-3.5 text-[#00FFFF] shrink-0" strokeWidth={1.5} />
-                                    ) : (
-                                      <Zap className="w-3.5 h-3.5 text-[#5A5A5A] shrink-0" strokeWidth={1.5} />
-                                    )}
-                                    <span className="truncate">{formatProtocolLabel(p)}</span>
-                                  </div>
-                                </Tooltip>
-                              </div>
+                              {showProtocolColumn && (
+                                <div className="hidden sm:block min-w-0 overflow-hidden">
+                                  <Tooltip content={protocolDescription(p)}>
+                                    <div
+                                      className={`flex items-center gap-1.5 min-w-0 max-w-full text-[11px] font-mono ${
+                                        isAegisProfile(p) ? 'text-[#00FFFF]' : 'text-[#B8C6D8]'
+                                      }`}
+                                    >
+                                      {isAegisProfile(p) ? (
+                                        <Shield className="w-3.5 h-3.5 text-[#00FFFF] shrink-0" strokeWidth={1.5} />
+                                      ) : (
+                                        <Zap className="w-3.5 h-3.5 text-[#94A3B8] shrink-0" strokeWidth={1.5} />
+                                      )}
+                                      <span className="truncate">{formatProtocolLabel(p)}</span>
+                                    </div>
+                                  </Tooltip>
+                                </div>
+                              )}
 
                               {/* Col 3: Latency + Method Label + Health Dot */}
                               <div className="flex items-center justify-end min-w-0 shrink-0">
                                 <PingTest
                                   result={probe}
                                   protocol={isAegisProfile(p) ? 'valtis-aegis' : p.protocol}
-                                  quickRunning={busyPing}
+                                  displayStyle={pingDisplayStyle}
+                                  errorStyle={pingErrorStyle}
+                                  hideIp={!secShowIP}
+                                  disableRefresh={busyPing}
+                                  quickRunning={Boolean(busyPing && runningProfileIds?.[p.id])}
                                   refreshing={Boolean(refreshingIds?.[p.id])}
                                   nowMs={nowMs}
                                   fullProgress={fullProbeState?.[p.id]}
                                   onClick={() => onOpenProbeDetails(p)}
-                                  onRefresh={() => void onPingAll()}
+                                  onRefresh={() =>
+                                    void (onPingSingleProfile
+                                      ? onPingSingleProfile(p.id)
+                                      : useServersStore.getState().startQuickPingForProfile(p.id, true))
+                                  }
                                 />
                               </div>
 
                               {/* Col 4: Hover Quick Copy + Context Menu trigger */}
                               <div className="relative flex items-center justify-end gap-0.5">
-                                {!sec.hideServerIp ? (
+                                {!ownerLockedExport && p.rawUri ? (
                                   <Tooltip content="Копировать VPN-ключ (URI)" shortcut="Ctrl+C">
                                     <button
                                       type="button"
                                       aria-label={`Копировать конфиг ${displayName}`}
                                       onClick={(e) => {
                                         e.stopPropagation()
-                                        void copyWithToast(p.rawUri || `${p.protocol}://${p.address}:${p.port}`, 'конфиг')
+                                        void copyWithToast(p.rawUri, 'конфиг')
                                       }}
-                                      className="p-1 rounded text-[#5A5A5A] hover:text-[#00FFFF] hover:bg-[#262626] opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                                      className="p-1 rounded text-[#94A3B8] hover:text-[#00FFFF] hover:bg-[#262626] opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
                                     >
                                       <Copy className="w-3.5 h-3.5" strokeWidth={1.5} />
                                     </button>
                                   </Tooltip>
-                                ) : (
+                                ) : ownerLockedExport ? (
                                   <Tooltip content="Копирование ключа отключено владельцем подписки">
                                     <span className="p-1 text-[#F59E0B]/70 opacity-60">
                                       <Lock className="w-3 h-3" strokeWidth={1.6} />
                                     </span>
                                   </Tooltip>
-                                )}
+                                ) : null}
 
                                 <Tooltip content="Действия с сервером (ПКМ)">
                                   <button
@@ -2882,7 +3370,7 @@ export const ServerList: React.FC<ServerListProps> = ({
                                       const rect = e.currentTarget.getBoundingClientRect()
                                       openServerContextMenu(rect.right - 208, rect.bottom + 4, p, displayName)
                                     }}
-                                    className="p-1 rounded text-[#5A5A5A] hover:text-[#EDEDED] hover:bg-[#262626] opacity-60 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                                    className="p-1 rounded text-[#94A3B8] hover:text-[#EDEDED] hover:bg-[#262626] opacity-80 group-hover:opacity-100 focus:opacity-100 transition-opacity"
                                   >
                                     <MoreHorizontal className="w-4 h-4" strokeWidth={1.5} />
                                   </button>
@@ -2894,7 +3382,7 @@ export const ServerList: React.FC<ServerListProps> = ({
                       })
                     )}
                   </div>
-                </div>
+                )}
               </div>
             )
           })

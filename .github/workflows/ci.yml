@@ -12,8 +12,8 @@ jobs:
   verify-and-build:
     runs-on: windows-latest
     env:
-      GO_TAGS: "with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,badlinkname"
-      PROD_TAGS: "production,with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,wv2runtime.browser,badlinkname"
+      GO_TAGS: "with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,with_external_windivert,with_external_usbip_drivers,badlinkname"
+      PROD_TAGS: "production,with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,with_external_windivert,with_external_usbip_drivers,wv2runtime.browser,badlinkname"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -40,7 +40,7 @@ jobs:
 
       - name: Generate Wails v3 bindings
         shell: pwsh
-        run: wails3 generate bindings -ts -d frontend/wailsjs -clean=true
+        run: wails3 generate bindings -ts -d frontend/wailsjs -clean=true -f "-tags=$env:GO_TAGS"
 
       - name: Install frontend dependencies and build
         working-directory: frontend
@@ -69,7 +69,7 @@ jobs:
           $gitCommit = (git rev-parse --short HEAD)
           $gitUnix = (git show -s --format=%ct HEAD)
           $buildDate = [DateTimeOffset]::FromUnixTimeSeconds([long]$gitUnix).UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ")
-          $ldflags = "-H windowsgui -checklinkname=0 -X main.version=1.1.0 -X main.commit=$gitCommit -X main.buildDate=$buildDate"
+          $ldflags = "-H windowsgui -checklinkname=0 -X main.version=1.5.0 -X main.commit=$gitCommit -X main.buildDate=$buildDate"
           try {
             go-winres make --in winres/winres.json --arch amd64 --out rsrc
             $env:CGO_ENABLED = "0"

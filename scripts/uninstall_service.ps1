@@ -20,7 +20,16 @@ if ($null -eq $existing) {
 if ($existing.Status -ne "Stopped") {
     Write-Host "Stopping '$serviceName' (releasing WFP kill-switch filters)..."
     & sc.exe stop $serviceName
-    Start-Sleep -Seconds 1
+    $deadline = (Get-Date).AddSeconds(15)
+    while ((Get-Date) -lt $deadline) {
+        $cur = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
+        if ($null -eq $cur -or $cur.Status -eq "Stopped") { break }
+        Start-Sleep -Milliseconds 300
+    }
+    $cur = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
+    if ($null -ne $cur -and $cur.Status -ne "Stopped") {
+        Write-Warning "Service '$serviceName' is still in state $($cur.Status) after 15s; proceeding with sc.exe delete."
+    }
 }
 
 Write-Host "Deleting service '$serviceName'..."

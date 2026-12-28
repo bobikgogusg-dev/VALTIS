@@ -28,7 +28,19 @@
                       Type="raw" />
     </Property>
 
-    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <!-- Detect existing Desktop shortcut so in-place upgrades NEVER recreate it or shift user desktop icons -->
+    <Property Id="EXISTING_DESKTOP_SHORTCUT">
+      <DirectorySearch Id="SearchDesktopForValtis" Path="[DesktopFolder]" Depth="0">
+        <FileSearch Id="FindDesktopValtisLnk" Name="VALTIS.lnk" />
+      </DirectorySearch>
+    </Property>
+
+    <!-- Fast native MSI install: skip slow 30-45s System Restore Point creation and batch progress UI (MSI 5.0 official) -->
+    <Property Id="MSIFASTINSTALL" Value="7" />
+    <Property Id="MSIUSEREALADMINDETECTION" Value="1" />
+
+    <!-- Fast MSZIP compression: 3-4x faster unpacking during install (no 16s LZX21 stall on Go binaries) -->
+    <MediaTemplate EmbedCab="yes" CompressionLevel="mszip" />
 
     <!-- Multi-resolution studio icon (256/64/48/32/24/16) for Add/Remove Programs and Shortcuts -->
     <Icon Id="ValtisAppIcon.ico" SourceFile="$(var.IconPath)" />
@@ -64,6 +76,7 @@
       <ComponentRef Id="ValtisXrayCore" />
       <ComponentRef Id="ValtisLegalDocs" />
       <ComponentRef Id="ValtisShortcuts" />
+      <ComponentRef Id="ValtisDesktopShortcut" />
       <ComponentRef Id="ValtisUriHandlers" />
     </Feature>
 
@@ -107,14 +120,6 @@
       </Component>
 
       <Component Id="ValtisShortcuts" Directory="INSTALLFOLDER" Guid="2D5B7F4E-6C11-4A84-9F1A-11B090C3E405">
-        <Shortcut Id="DesktopShortcut"
-                  Directory="DesktopFolder"
-                  Name="VALTIS"
-                  Description="VALTIS VPN Client"
-                  Target="[INSTALLFOLDER]ValtisNext.exe"
-                  WorkingDirectory="INSTALLFOLDER"
-                  Icon="ValtisAppIcon.ico" />
-
         <Shortcut Id="StartMenuShortcut"
                   Directory="AppProgramMenuFolder"
                   Name="VALTIS"
@@ -129,6 +134,26 @@
                        Name="InstalledPath"
                        Type="string"
                        Value="[INSTALLFOLDER]"
+                       KeyPath="yes" />
+      </Component>
+
+      <!-- Separate non-overwriting Desktop shortcut: never touched on upgrade so existing desktop icon grid is preserved -->
+      <Component Id="ValtisDesktopShortcut"
+                 Directory="INSTALLFOLDER"
+                 Guid="2D5B7F4E-6C11-4A84-9F1A-11B090C3E407"
+                 Condition="NOT WIX_UPGRADE_DETECTED AND NOT EXISTING_DESKTOP_SHORTCUT">
+        <Shortcut Id="DesktopShortcut"
+                  Directory="DesktopFolder"
+                  Name="VALTIS"
+                  Description="VALTIS VPN Client"
+                  Target="[INSTALLFOLDER]ValtisNext.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="ValtisAppIcon.ico" />
+        <RegistryValue Root="HKLM"
+                       Key="Software\VALTIS"
+                       Name="DesktopShortcutCreated"
+                       Type="integer"
+                       Value="1"
                        KeyPath="yes" />
       </Component>
 

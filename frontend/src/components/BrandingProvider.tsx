@@ -5,6 +5,7 @@ import {
   ResetProviderConfig,
 } from '../../wailsjs/valtis-next/backend/core/coreservice'
 import type { ActiveState, BrandConfig } from '../../wailsjs/valtis-next/backend/provider/models'
+import { applyAppearanceToDocument, useAppearanceStore } from '../stores/useAppearanceStore'
 
 const DEFAULT_BRAND: BrandConfig = {
   name: 'VALTIS',
@@ -29,20 +30,39 @@ function hexToRgbTriplet(hex: string, fallback: string): string {
   return `${r} ${g} ${b}`
 }
 
-function applyBrandCSSVars(brand: BrandConfig) {
+function applyBrandCSSVars(brand: BrandConfig, providerEnabled: boolean) {
   const root = document.documentElement
   const colors = brand.colors || DEFAULT_BRAND.colors
-  root.style.setProperty('--valtis-primary', colors.primary || '#06E5E5')
-  root.style.setProperty('--valtis-secondary', colors.secondary || '#10B981')
-  root.style.setProperty('--valtis-bg', colors.bg || '#090B0E')
-  root.style.setProperty('--valtis-surface', colors.surface || '#11151B')
-  root.style.setProperty('--valtis-text', colors.text || '#F1F5F9')
-
-  root.style.setProperty('--valtis-primary-rgb', hexToRgbTriplet(colors.primary, '6 229 229'))
-  root.style.setProperty('--valtis-secondary-rgb', hexToRgbTriplet(colors.secondary || '#10B981', '16 185 129'))
-  root.style.setProperty('--valtis-bg-rgb', hexToRgbTriplet(colors.bg, '9 11 14'))
-  root.style.setProperty('--valtis-surface-rgb', hexToRgbTriplet(colors.surface || '#11151B', '17 21 27'))
-  document.title = brand.name || 'VALTIS'
+  // Codex #14: Only write inline surface/bg overrides when explicit provider branding is active;
+  // otherwise clear inline overrides so Appearance / Auto-Theme Sync (.vt-theme-*) controls surfaces cleanly!
+  if (providerEnabled) {
+    if (colors.primary) {
+      root.style.setProperty('--valtis-primary', colors.primary)
+      root.style.setProperty('--valtis-primary-rgb', hexToRgbTriplet(colors.primary, '6 229 229'))
+    }
+    root.style.setProperty('--valtis-secondary', colors.secondary || '#10B981')
+    root.style.setProperty('--valtis-secondary-rgb', hexToRgbTriplet(colors.secondary || '#10B981', '16 185 129'))
+    root.style.setProperty('--valtis-bg', colors.bg || '#090B0E')
+    root.style.setProperty('--valtis-bg-rgb', hexToRgbTriplet(colors.bg || '#090B0E', '9 11 14'))
+    root.style.setProperty('--valtis-surface', colors.surface || '#11151B')
+    root.style.setProperty('--valtis-surface-rgb', hexToRgbTriplet(colors.surface || '#11151B', '17 21 27'))
+    root.style.setProperty('--valtis-text', colors.text || '#F1F5F9')
+  } else {
+    root.style.removeProperty('--valtis-bg')
+    root.style.removeProperty('--valtis-bg-rgb')
+    root.style.removeProperty('--valtis-surface')
+    root.style.removeProperty('--valtis-surface-rgb')
+    root.style.removeProperty('--valtis-text')
+    root.style.setProperty('--valtis-secondary', colors.secondary || '#10B981')
+    root.style.setProperty('--valtis-secondary-rgb', hexToRgbTriplet(colors.secondary || '#10B981', '16 185 129'))
+    const appState = useAppearanceStore.getState()
+    if (appState.loaded) {
+      applyAppearanceToDocument(appState.appearance)
+    } else if (!root.style.getPropertyValue('--valtis-primary')) {
+      root.style.setProperty('--valtis-primary', colors.primary || '#06E5E5')
+      root.style.setProperty('--valtis-primary-rgb', hexToRgbTriplet(colors.primary, '6 229 229'))
+    }
+  }
 }
 
 interface BrandingContextValue {
@@ -77,7 +97,7 @@ export const BrandingProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setProviderState(st)
     const nextBrand = st?.brand?.name ? st.brand : DEFAULT_BRAND
     setBrand(nextBrand)
-    applyBrandCSSVars(nextBrand)
+    applyBrandCSSVars(nextBrand, Boolean(st?.enabled))
   }, [])
 
   const refresh = useCallback(async () => {
@@ -86,7 +106,7 @@ export const BrandingProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       syncBrand(st)
       setError('')
     } catch {
-      applyBrandCSSVars(DEFAULT_BRAND)
+      applyBrandCSSVars(DEFAULT_BRAND, false)
     }
   }, [syncBrand])
 

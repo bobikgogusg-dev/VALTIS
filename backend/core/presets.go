@@ -395,7 +395,7 @@ func (s *CoreService) ApplyUserPreset(id, targetSubID string) (PresetApplyReport
 	// Note: any individual subscription's OwnerPolicy / LockTSPU / HideServerIP STILL overrides global defaults at runtime!
 	s.mu.RLock()
 	for _, sub := range s.subscriptions {
-		if sub.LockTSPU || sub.HideServerIP || (sub.OwnerPolicy != nil && (sub.OwnerPolicy.LockPing || sub.OwnerPolicy.LockRouting || sub.OwnerPolicy.LockDNS || sub.OwnerPolicy.LockTunnel)) {
+		if sub.LockTSPU || sub.HideServerIP || (sub.OwnerPolicy != nil && (sub.OwnerPolicy.LockPing || sub.OwnerPolicy.LockRouting || sub.OwnerPolicy.LockDNS || sub.OwnerPolicy.LockTunnel || sub.OwnerPolicy.LockExport || sub.OwnerPolicy.LockCustomization || sub.OwnerPolicy.LockAutoSwitch || sub.OwnerPolicy.LockSplitTunneling || sub.OwnerPolicy.LockSpeedTest || len(sub.OwnerPolicy.AllowedProtocols) > 0)) {
 			rep.SkippedLocked = append(rep.SkippedLocked, fmt.Sprintf("Ограничения владельца в «%s» сохранены", sub.Name))
 		}
 	}

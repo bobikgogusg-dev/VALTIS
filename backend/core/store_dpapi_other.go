@@ -3,6 +3,7 @@
 package core
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -13,9 +14,20 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 const unixStoragePrefix = "VALTIS_LOCAL_V1:"
+
+var (
+	storageUTF8BOM = []byte{0xEF, 0xBB, 0xBF}
+	localKeyMu     sync.Mutex
+)
+
+func isStorageProtected(raw []byte) bool {
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(raw, storageUTF8BOM))
+	return bytes.HasPrefix(trimmed, []byte(unixStoragePrefix))
+}
 
 func localKeyFilePath() (string, error) {
 	base, err := os.UserConfigDir()
@@ -33,26 +45,67 @@ func localKeyFilePath() (string, error) {
 	return filepath.Join(dir, ".valtis.key"), nil
 }
 
-func loadOrCreateLocalKey() ([]byte, error) {
+// loadLocalKey reads .valtis.key safely. NEVER overwrites an existing or unreadable key file;
+// only creates a fresh key atomically with O_CREATE|O_EXCL when the file does not exist and createIfMissing is true.
+func loadLocalKey(createIfMissing bool) ([]byte, error) {
+	localKeyMu.Lock()
+	defer localKeyMu.Unlock()
+
 	kp, err := localKeyFilePath()
 	if err != nil {
 		return nil, err
 	}
-	if b, rerr := os.ReadFile(kp); rerr == nil && len(b) == 32 {
+	b, rerr := os.ReadFile(kp)
+	if rerr == nil {
+		if len(b) != 32 {
+			return nil, fmt.Errorf("core store: corrupt local key length (%d bytes); refusing to overwrite", len(b))
+		}
 		return b, nil
 	}
+	if !os.IsNotExist(rerr) {
+		return nil, fmt.Errorf("core store: cannot read local key: %w", rerr)
+	}
+	if !createIfMissing {
+		return nil, fmt.Errorf("core store: local key missing: %w", rerr)
+	}
+
 	key := make([]byte, 32)
 	if _, err := io.ReadFull(rand.Reader, key); err != nil {
 		return nil, err
 	}
-	if err := WriteFileAtomic(kp, key, 0o600); err != nil {
+	f, err := os.OpenFile(kp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		if os.IsExist(err) {
+			existing, er := os.ReadFile(kp)
+			if er != nil {
+				return nil, er
+			}
+			if len(existing) != 32 {
+				return nil, fmt.Errorf("core store: concurrent local key invalid length (%d)", len(existing))
+			}
+			return existing, nil
+		}
 		return nil, err
+	}
+	if _, werr := f.Write(key); werr != nil {
+		_ = f.Close()
+		_ = os.Remove(kp)
+		return nil, werr
+	}
+	if serr := f.Sync(); serr != nil {
+		_ = f.Close()
+		_ = os.Remove(kp)
+		return nil, serr
+	}
+	if cerr := f.Close(); cerr != nil {
+		_ = os.Remove(kp)
+		return nil, cerr
 	}
 	return key, nil
 }
 
 func protectStorageBytes(plain []byte) ([]byte, error) {
-	key, err := loadOrCreateLocalKey()
+	key, err := loadLocalKey(true)
 	if err != nil {
 		return nil, fmt.Errorf("storage key init failed: %w", err)
 	}
@@ -73,15 +126,18 @@ func protectStorageBytes(plain []byte) ([]byte, error) {
 }
 
 func unprotectStorageBytes(raw []byte) ([]byte, error) {
-	s := strings.TrimSpace(string(raw))
+	s := strings.TrimSpace(string(bytes.TrimPrefix(raw, storageUTF8BOM)))
 	if !strings.HasPrefix(s, unixStoragePrefix) {
-		return raw, nil
+		if strings.HasPrefix(s, "VALTIS_LOCAL") || strings.HasPrefix(s, "VALTIS_DPAPI") || strings.HasPrefix(s, "VALTIS-DPAPI") {
+			return nil, errors.New("core store: unrecognized encrypted header")
+		}
+		return []byte(s), nil
 	}
 	enc, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(s, unixStoragePrefix))
 	if err != nil {
 		return nil, err
 	}
-	key, err := loadOrCreateLocalKey()
+	key, err := loadLocalKey(false)
 	if err != nil {
 		return nil, err
 	}

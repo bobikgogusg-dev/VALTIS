@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"runtime"
 	"strings"
@@ -21,9 +23,10 @@ var (
 	reIPv4   = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b`)
 	reIPv6   = regexp.MustCompile(`(?i)\b(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}\b`)
 	reUUID   = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
-	reURI    = regexp.MustCompile(`(?i)\b(?:https?|vless|vmess|trojan|ss|hy2|hysteria2|tuic|socks5?|vltis-[a-z0-9-]+|[a-z0-9-]+-vpn)://[^\s"'<>]+`)
-	reHost   = regexp.MustCompile(`(?i)\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|net|org|ru|eu|io|ci|dev|app|xyz|me|pl|de|nl|us|uk|local|example)\b(?::\d{1,5})?`)
-	reWinUsr = regexp.MustCompile(`(?i)[A-Z]:\\Users\\[^\\\s]+`)
+	reURI     = regexp.MustCompile(`(?i)\b(?:https?|vless|vmess|trojan|ss|hy2|hysteria2|tuic|socks5?|valtis(?:-[a-z0-9-]+)?|aegis|anytls|wireguard|wg|vpn|[a-z0-9-]+-vpn)://[^\s"'<>]+`)
+	reHost    = regexp.MustCompile(`(?i)\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|net|org|ru|eu|io|ci|dev|app|xyz|me|pl|de|nl|us|uk|local|example)\b(?::\d{1,5})?`)
+	reWinUsr  = regexp.MustCompile(`(?i)[A-Z]:\\Users\\[^\\\s]+`)
+	reUnixUsr = regexp.MustCompile(`/(?:home|Users)/[^/\s"']+`)
 )
 
 // CrashReport contains ONLY non-identifying technical diagnostics shown to the user before manual send.
@@ -51,6 +54,7 @@ func Scrub(raw string) string {
 	s = reIPv6.ReplaceAllString(s, "[REDACTED_IP]")
 	s = reHost.ReplaceAllString(s, "[REDACTED_HOST]")
 	s = reWinUsr.ReplaceAllString(s, `C:\Users\[REDACTED_USER]`)
+	s = reUnixUsr.ReplaceAllString(s, `/home/[REDACTED_USER]`)
 	return strings.TrimSpace(s)
 }
 
@@ -80,6 +84,13 @@ func (r *Reporter) SetOptIn(enabled bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.optIn = enabled
+}
+
+// IsOptIn reports whether crash report opt-in is enabled.
+func (r *Reporter) IsOptIn() bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.optIn
 }
 
 // State returns opt-in status and the exact scrubbed report preview ready for user review.
@@ -142,8 +153,25 @@ func (r *Reporter) SendReport(endpointURL string) error {
 	if p == nil {
 		return ErrNoPendingCrash
 	}
-	if strings.TrimSpace(endpointURL) == "" {
+	trimmedURL := strings.TrimSpace(endpointURL)
+	if trimmedURL == "" {
 		return errors.New("telemetry: crash report endpoint URL is empty")
+	}
+	u, perr := url.Parse(trimmedURL)
+	if perr != nil || u.Hostname() == "" {
+		return errors.New("telemetry: invalid crash report endpoint URL")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if scheme != "https" {
+		if !(scheme == "http" && (host == "127.0.0.1" || host == "::1" || host == "localhost")) {
+			return errors.New("telemetry: crash report endpoint must use https://")
+		}
+	}
+	if ip := net.ParseIP(host); ip != nil && scheme == "https" {
+		if ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() {
+			return errors.New("telemetry: crash report endpoint targets disallowed private IP")
+		}
 	}
 
 	body, err := json.Marshal(p)

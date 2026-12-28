@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -70,6 +71,12 @@ func (s *CoreService) GenerateProfileQR(profileIDOrURI string) (string, error) {
 			}
 			if p.RawURI != "" {
 				key = p.RawURI
+			} else if strings.TrimSpace(p.RawXrayJSON) != "" {
+				key = strings.TrimSpace(p.RawXrayJSON)
+			} else if p.Outbound != nil {
+				if rawOb, err := json.Marshal(p.Outbound); err == nil && len(rawOb) > 0 {
+					key = string(rawOb)
+				}
 			}
 			break
 		}
@@ -101,14 +108,31 @@ func (s *CoreService) ScanQRFromScreen() (QRScanResult, error) {
 }
 
 // ScanQRFromBase64Image decodes a QR-code from a user-uploaded PNG/JPEG data URL or base64 payload and imports it.
+// Strictly bounds payload size (<= 12 MB) and image dimensions (<= 4096x4096) to prevent OOM DoS (12m4).
 func (s *CoreService) ScanQRFromBase64Image(dataURL string) (QRScanResult, error) {
+	const maxQRBase64Len = 16 * 1024 * 1024
+	const maxQRImageBytes = 12 * 1024 * 1024
+	const maxQRImageDim = 4096
+	if len(dataURL) > maxQRBase64Len {
+		return QRScanResult{}, errors.New("размер изображения QR превышает допустимый лимит 12 МБ")
+	}
 	raw := strings.TrimSpace(dataURL)
-	if idx := strings.Index(raw, ","); idx >= 0 && strings.HasPrefix(strings.ToLower(raw), "data:image") {
+	if idx := strings.Index(raw, ","); idx >= 0 && idx < 128 && strings.HasPrefix(strings.ToLower(raw[:idx]), "data:image") {
 		raw = raw[idx+1:]
 	}
 	imgBytes, err := base64.StdEncoding.DecodeString(raw)
 	if err != nil {
 		return QRScanResult{}, fmt.Errorf("некорректное изображение: %w", err)
+	}
+	if len(imgBytes) == 0 || len(imgBytes) > maxQRImageBytes {
+		return QRScanResult{}, errors.New("размер изображения QR превышает допустимый лимит 12 МБ")
+	}
+	cfg, _, cfgErr := image.DecodeConfig(bytes.NewReader(imgBytes))
+	if cfgErr != nil {
+		return QRScanResult{}, fmt.Errorf("не удалось прочитать PNG/JPEG: %w", cfgErr)
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxQRImageDim || cfg.Height > maxQRImageDim || int64(cfg.Width)*int64(cfg.Height) > 16_777_216 {
+		return QRScanResult{}, fmt.Errorf("разрешение изображения %dx%d превышает лимит 4096x4096", cfg.Width, cfg.Height)
 	}
 	img, _, err := image.Decode(bytes.NewReader(imgBytes))
 	if err != nil {

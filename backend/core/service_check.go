@@ -76,8 +76,18 @@ func (s *CoreService) buildCheckHTTPClient() (*http.Client, bool, string) {
 			st := tEng.Status()
 			mode = string(st.ActiveMode)
 			if st.ActiveMode != "tun" && st.ActiveMode != "tproxy" {
-				if socksPort := st.ActivePorts["socks5"]; socksPort > 0 {
-					if dialer, err := proxy.SOCKS5("tcp", fmt.Sprintf("127.0.0.1:%d", socksPort), nil, proxy.Direct); err == nil {
+				var auth *proxy.Auth
+				authPrefix := ""
+				if u := strings.TrimSpace(st.Config.Username); u != "" {
+					auth = &proxy.Auth{User: u, Password: st.Config.Password}
+					authPrefix = url.UserPassword(u, st.Config.Password).String() + "@"
+				}
+				if sysPort := st.ActivePorts["http_sys"]; sysPort > 0 {
+					if pu, err := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", sysPort)); err == nil {
+						tr = &http.Transport{DisableKeepAlives: true, Proxy: http.ProxyURL(pu)}
+					}
+				} else if socksPort := st.ActivePorts["socks5"]; socksPort > 0 {
+					if dialer, err := proxy.SOCKS5("tcp", fmt.Sprintf("127.0.0.1:%d", socksPort), auth, proxy.Direct); err == nil {
 						cd, ok := dialer.(proxy.ContextDialer)
 						tr = &http.Transport{
 							DisableKeepAlives: true,
@@ -90,7 +100,7 @@ func (s *CoreService) buildCheckHTTPClient() (*http.Client, bool, string) {
 						}
 					}
 				} else if httpPort := st.ActivePorts["http"]; httpPort > 0 {
-					if pu, err := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", httpPort)); err == nil {
+					if pu, err := url.Parse(fmt.Sprintf("http://%s127.0.0.1:%d", authPrefix, httpPort)); err == nil {
 						tr = &http.Transport{DisableKeepAlives: true, Proxy: http.ProxyURL(pu)}
 					}
 				}
@@ -136,49 +146,61 @@ func (s *CoreService) checkServicesWithEndpoints(ctx context.Context, ipEndpoint
 
 	var wg sync.WaitGroup
 
-	// 1. Exit IP + country + ISP
+	// 1. Exit IP + country + ISP (HTTPS primary -> HTTPS Cloudflare trace fallback; never plaintext HTTP!)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		ipURL := ipEndpointOverride
 		if ipURL == "" {
-			ipURL = "http://ip-api.com/json/?fields=status,country,countryCode,isp,query"
+			ipURL = "https://ipwho.is/"
 		}
 		reqCtx, cancel := context.WithTimeout(ctx, 4500*time.Millisecond)
 		defer cancel()
 		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, ipURL, nil)
 		if err == nil {
-			req.Header.Set("User-Agent", "VALTIS/1.1")
+			req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36")
 			if resp, rerr := client.Do(req); rerr == nil {
 				body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 				_ = resp.Body.Close()
 				var ipRes struct {
 					Status      string `json:"status"`
 					Query       string `json:"query"`
+					IP          string `json:"ip"`
 					Country     string `json:"country"`
 					CountryCode string `json:"countryCode"`
+					CountryCode2 string `json:"country_code"`
 					ISP         string `json:"isp"`
+					Connection  struct {
+						ISP string `json:"isp"`
+					} `json:"connection"`
 				}
-				if json.Unmarshal(body, &ipRes) == nil && ipRes.Query != "" {
-					report.ExitIP = ipRes.Query
-					report.Country = ipRes.Country
-					report.CountryCode = strings.ToUpper(ipRes.CountryCode)
-					report.ISP = ipRes.ISP
-					return
+				if json.Unmarshal(body, &ipRes) == nil {
+					ipVal := firstNonEmpty(strings.TrimSpace(ipRes.Query), strings.TrimSpace(ipRes.IP))
+					if net.ParseIP(ipVal) != nil {
+						report.ExitIP = ipVal
+						report.Country = ipRes.Country
+						report.CountryCode = strings.ToUpper(firstNonEmpty(ipRes.CountryCode, ipRes.CountryCode2))
+						report.ISP = firstNonEmpty(ipRes.ISP, ipRes.Connection.ISP)
+						return
+					}
 				}
 			}
 		}
-		// Fallback to Cloudflare 1.1.1.1 trace
+		// Fallback to HTTPS Cloudflare trace
 		if ipEndpointOverride == "" {
 			req2Ctx, cancel2 := context.WithTimeout(ctx, 3500*time.Millisecond)
 			defer cancel2()
-			if req2, err2 := http.NewRequestWithContext(req2Ctx, http.MethodGet, "http://1.1.1.1/cdn-cgi/trace", nil); err2 == nil {
+			if req2, err2 := http.NewRequestWithContext(req2Ctx, http.MethodGet, "https://www.cloudflare.com/cdn-cgi/trace", nil); err2 == nil {
+				req2.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36")
 				if resp2, rerr2 := client.Do(req2); rerr2 == nil {
 					body, _ := io.ReadAll(io.LimitReader(resp2.Body, 4096))
 					_ = resp2.Body.Close()
 					for _, line := range strings.Split(string(body), "\n") {
 						if strings.HasPrefix(line, "ip=") {
-							report.ExitIP = strings.TrimSpace(strings.TrimPrefix(line, "ip="))
+							ipCand := strings.TrimSpace(strings.TrimPrefix(line, "ip="))
+							if net.ParseIP(ipCand) != nil {
+								report.ExitIP = ipCand
+							}
 						} else if strings.HasPrefix(line, "loc=") {
 							report.CountryCode = strings.ToUpper(strings.TrimSpace(strings.TrimPrefix(line, "loc=")))
 						}
@@ -219,7 +241,11 @@ func (s *CoreService) checkServicesWithEndpoints(ctx context.Context, ipEndpoint
 			}
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 512))
 			_ = resp.Body.Close()
-			ok := resp.StatusCode >= 200 && resp.StatusCode < 500
+			// Reject explicit geoblock/censorship HTTP 403 and 451 (12m3)
+			ok := resp.StatusCode >= 200 && resp.StatusCode < 400
+			if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
+				ok = true
+			}
 			report.Services[idx] = ServiceProbeItem{
 				ID:         t.ID,
 				Name:       t.Name,

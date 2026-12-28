@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Activity,
   AlertTriangle,
@@ -56,11 +56,13 @@ import {
   SetCrashReportOptIn,
   SetHideServerIPs,
   SetProxyGuardEnabled,
+  TestCustomPingURL,
   UpdatePacketTuning,
   UpdatePingConfig,
   UpdateProbeSettings,
+  ValidateCustomPingURL,
 } from '../../wailsjs/valtis-next/backend/core/coreservice'
-import type { ClientIdentityPreset, PacketTuningSnapshot, Profile } from '../../wailsjs/valtis-next/backend/core/models'
+import type { ClientIdentityPreset, CustomPingTestResult, PacketTuningSnapshot, Profile } from '../../wailsjs/valtis-next/backend/core/models'
 import type { DeviceInfo } from '../../wailsjs/valtis-next/backend/hwid/models'
 import type { Config as PingConfig, Stats as PingStats } from '../../wailsjs/valtis-next/backend/ping/models'
 import type { Node as PoolNode } from '../../wailsjs/valtis-next/backend/pool/models'
@@ -87,7 +89,7 @@ import { DNSTab } from '../components/DNSTab'
 import { DiagnosticsTab } from '../components/DiagnosticsTab'
 import { NotificationsTab } from '../components/NotificationsTab'
 import { PingChart } from '../components/PingChart'
-import { PingTest } from '../components/PingTest'
+import { PING_DISPLAY_STYLE_OPTIONS, PingTest } from '../components/PingTest'
 import { ProbeDetailsModal } from '../components/ProbeDetailsModal'
 import { RoutingTab } from '../components/RoutingTab'
 import { SecurityTab } from '../components/SecurityTab'
@@ -101,6 +103,7 @@ import { SegmentControl, TactileButton, ToggleSwitch } from '../components/ui/Co
 import { InfoButton } from '../components/ui/InfoButton'
 import { Tooltip } from '../components/ui/Tooltip'
 import { useI18n } from '../i18n'
+import { useAppearanceStore } from '../stores/useAppearanceStore'
 import { useConnectionStore } from '../stores/useConnectionStore'
 import { useServersStore } from '../stores/useServersStore'
 import { useSettingsStore } from '../stores/useSettingsStore'
@@ -203,12 +206,14 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
     }
   }, [initialSubId])
   const { lang, setLang, t } = useI18n()
-  const { settings, saving, save, sync: syncSettings } = useSettingsStore()
+  const { settings, saving, patch: patchSettings, sync: syncSettings } = useSettingsStore()
   const { logs, refreshLogs, refreshKillSwitchService } = useConnectionStore()
   const {
     profiles,
+    subscriptions,
     probeResults,
     refreshingIds,
+    runningProfileIds,
     streamingLayers,
     fullProbeState,
     speedTestingIds,
@@ -258,6 +263,11 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
   const [nowMs, setNowMs] = useState(() => Date.now())
   const [pingBusy, setPingBusy] = useState(false)
   const [pingMsg, setPingMsg] = useState('')
+  const [customUrlTesting, setCustomUrlTesting] = useState(false)
+  const [customUrlTestRes, setCustomUrlTestRes] = useState<CustomPingTestResult | null>(null)
+  const customUrlTestSeqRef = useRef(0)
+  const appearance = useAppearanceStore((s) => s.appearance)
+  const updateAppearance = useAppearanceStore((s) => s.update)
 
   // Packet Tuning
   const [pktSnap, setPktSnap] = useState<PacketTuningSnapshot | null>(null)
@@ -329,13 +339,22 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
     }
   }, [])
 
+  const settingsHydratedRef = useRef(false)
+
   useEffect(() => {
+    if (selectedSubId && !subscriptions.some((s) => s.id === selectedSubId)) {
+      setSelectedSubId('')
+    }
+  }, [selectedSubId, subscriptions])
+
+  useEffect(() => {
+    void syncSettings()
     void refreshLogs()
     void refreshKillSwitchService()
     void loadAdvancedData()
     const id = window.setInterval(() => setNowMs(Date.now()), 10_000)
     return () => window.clearInterval(id)
-  }, [refreshLogs, refreshKillSwitchService, loadAdvancedData])
+  }, [syncSettings, refreshLogs, refreshKillSwitchService, loadAdvancedData])
 
   useEffect(() => {
     if (!settings) return
@@ -347,44 +366,86 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
     setProxyGuard(settings.proxyGuard ?? true)
     setAnimationsOn(settings.animationsEnabled !== false)
     setHideServerIPs(settings.hideServerIps !== false)
-    setIdMode(settings.clientIdentityMode || 'valtis')
-    setCustomClientName(settings.customClientName || '')
-    if (settings.windowWidth && settings.windowWidth >= 640) setWinWidthDraft(String(settings.windowWidth))
-    if (settings.windowHeight && settings.windowHeight >= 460) setWinHeightDraft(String(settings.windowHeight))
-    setSeed(String(settings.seed))
+    if (!settingsHydratedRef.current) {
+      settingsHydratedRef.current = true
+      setIdMode(settings.clientIdentityMode || 'valtis')
+      setCustomClientName(settings.customClientName || '')
+      if (settings.windowWidth && settings.windowWidth >= 640) setWinWidthDraft(String(settings.windowWidth))
+      if (settings.windowHeight && settings.windowHeight >= 460) setWinHeightDraft(String(settings.windowHeight))
+      setSeed(String(settings.seed))
+    }
   }, [settings])
 
   const saveGeneralPatch = async (overrides: Partial<{ killSwitch: boolean; protocolMode: string; preferredProto: string; batteryMode: boolean; seed: number }>) => {
-    await save({
-      ...(settings || {}),
+    await patchSettings((fresh) => ({
+      ...fresh,
       protocolMode: overrides.protocolMode ?? protocolMode,
       preferredProto: overrides.preferredProto ?? preferredProto,
-      mode: settings?.mode || 'proxy',
-      dnsMode: settings?.dnsMode || 'doh',
-      customDns: settings?.customDns || 'https://1.1.1.1/dns-query',
       killSwitch: overrides.killSwitch ?? killSwitch,
       batteryMode: overrides.batteryMode ?? batteryMode,
-      sendHwid: settings?.sendHwid ?? true,
-      seed: overrides.seed ?? (Number(seed) || 42),
-      splitProcesses: settings?.splitProcesses || [],
-      mixedPort: settings?.mixedPort || 2080,
-    })
+      seed: overrides.seed ?? (Number(seed) || fresh.seed || 42),
+    }))
   }
 
-  const handleSaveProbeSettings = async () => {
+  const handleTestDraftCustomURL = async () => {
     if (!probeCfg) return
+    const seq = ++customUrlTestSeqRef.current
+    const draftURL = probeCfg.customPingUrl || ''
+    setCustomUrlTestRes(null)
+    setCustomUrlTesting(true)
     setPingMsg('')
     try {
-      const updated = await UpdateProbeSettings(probeCfg)
+      const res = await TestCustomPingURL(draftURL, '')
+      if (customUrlTestSeqRef.current !== seq) return
+      setCustomUrlTestRes(res)
+      if (res.ok) {
+        setPingMsg(
+          `Custom URL OK: ${res.latencyMs}ms${res.connectMs ? ` (подключение ${res.connectMs}ms)` : ''}${res.httpStatus ? ` · HTTP ${res.httpStatus}` : ''}${res.connectionReused ? ' · keep-alive' : ' · cold'}${res.colo ? ` · POP ${res.colo}` : ''}${res.routeUsed ? ` · ${res.routeUsed}` : ''}`,
+        )
+      } else {
+        setPingMsg(`Ошибка Custom URL: ${res.errorMessage || res.errorCode || 'нет ответа'}`)
+      }
+    } catch (e: unknown) {
+      if (customUrlTestSeqRef.current !== seq) return
+      setPingMsg(e instanceof Error ? e.message : String(e))
+    } finally {
+      if (customUrlTestSeqRef.current === seq) {
+        setCustomUrlTesting(false)
+      }
+    }
+  }
+
+  const handleSaveProbeSettings = async (): Promise<boolean> => {
+    if (!probeCfg) return false
+    setPingMsg('')
+    try {
+      const draft = { ...probeCfg }
+      const requestedCustom = (draft.customPingUrl || '').trim()
+      if (requestedCustom) {
+        const val = await ValidateCustomPingURL(requestedCustom)
+        if (!val.valid) {
+          setPingMsg(`Ошибка URL пинга: ${val.error || 'укажите публичный https:// домен (приватные IP и нестандартные порты запрещены)'}. Предыдущий рабочий URL сохранен.`)
+          return false
+        }
+        draft.customPingUrl = val.normalizedUrl
+      }
+      const requestedProv = (draft.providerEndpoint || '').trim()
+      const updated = await UpdateProbeSettings(draft)
       setProbeCfg(updated)
       if (pingCfg) {
         const upPing = await UpdatePingConfig({ ...pingCfg, intervalSec: updated.intervalSec })
         setPingCfg(upPing)
       }
       await syncProbes()
-      setPingMsg('Настройки probe-движка сохранены (интервал с джиттером +/-30%).')
+      if (requestedProv && !updated.providerEndpoint) {
+        setPingMsg('Предупреждение: URL провайдера отклонен фильтром безопасности (локальные IP и нестандартные порты запрещены).')
+      } else {
+        setPingMsg('Настройки probe-движка сохранены (интервал с джиттером +/-30%).')
+      }
+      return true
     } catch (e: unknown) {
       setPingMsg(e instanceof Error ? e.message : String(e))
+      return false
     }
   }
 
@@ -396,6 +457,11 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
 
   const handleTestAllLocations = async () => {
     setPingMsg('')
+    // If user changed mode or draft Custom URL on this screen without clicking Save first, apply draft first!
+    if (probeCfg) {
+      const savedOK = await handleSaveProbeSettings()
+      if (!savedOK) return
+    }
     await startQuickPingAll(true)
     try {
       const ev = await GetProbeEvents()
@@ -431,16 +497,19 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
     setPktSaving(true)
     setPktMsg('')
     try {
+      const parsedSni = sniDraft
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+      const parsedAlpn = alpnDraft
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
       const next = {
         ...pktSnap.tuning,
-        sniPool: sniDraft
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean),
-        alpn: alpnDraft
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean),
+        sniPool: parsedSni,
+        userSniPool: parsedSni,
+        alpn: parsedAlpn,
       }
       const updated = await UpdatePacketTuning(next)
       setPktSnap(updated)
@@ -479,11 +548,11 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
   const isLocked = (k: string) => Boolean(lockedMap[k])
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden bg-[#090B0E] vt-page-enter">
+    <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden bg-transparent vt-page-enter">
       {/* Compact Horizontal Tab Strip on <768px split-screen */}
       <nav
         aria-label="Разделы настроек"
-        className="md:hidden shrink-0 border-b border-white/[0.08] bg-[#0D1016] px-2.5 py-2 flex items-center gap-1.5 overflow-x-auto"
+        className="md:hidden shrink-0 border-b border-white/[0.08] vt-shell px-2.5 py-2 flex items-center gap-1.5 overflow-x-auto"
       >
         {SIDEBAR_GROUPS.flatMap((grp) => grp.items).map((item) => {
           const Icon = item.icon
@@ -510,7 +579,10 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
       </nav>
 
       {/* Left Precision Sidebar (Desktop md+) */}
-      <aside className="hidden md:block w-[196px] lg:w-[220px] shrink-0 border-r border-white/[0.08] bg-[#0D1016] overflow-y-auto py-3 px-2.5 space-y-4">
+      <aside
+        data-blur="true"
+        className="hidden md:block w-[196px] lg:w-[220px] shrink-0 border-r border-white/[0.08] vt-shell vt-glass overflow-y-auto py-3 px-2.5 space-y-4"
+      >
         {SIDEBAR_GROUPS.map((grp) => (
           <div key={grp.group} className="space-y-0.5">
             <div className="px-2.5 pb-1 text-[10px] font-mono uppercase tracking-wider text-[#64748B]">
@@ -543,7 +615,7 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
       </aside>
 
       {/* Right Scrollable Settings Content Pane */}
-      <main className="flex-1 min-w-0 overflow-y-auto bg-[#090B0E] px-4 md:px-6 py-4 md:py-5">
+      <main className="flex-1 min-w-0 overflow-y-auto vt-server-stage px-4 md:px-6 py-4 md:py-5">
         <div className="max-w-3xl mx-auto">
           {SCOPED_TABS.has(tab) && (
             <SubscriptionScopeBar
@@ -561,7 +633,8 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
                 setKillSwitch(next)
                 void saveGeneralPatch({ killSwitch: next })
               }}
-              initialSubId={selectedSubId}
+              initialSubId={selectedSubId || '__global__'}
+              onScopeChange={(sub) => setSelectedSubId(sub)}
               onBack={onBack}
             />
           )}
@@ -602,6 +675,13 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
           )}
 
           {/* PING & PROBE TAB */}
+          {tab === 'ping' && selectedSubId === '' && !probeCfg && (
+            <div className="rounded-lg border border-[#262626] bg-[#141414] p-6 text-xs text-[#94A3B8] space-y-2">
+              <div className="text-sm font-semibold text-[#EDEDED]">Загрузка настроек пинга и проб...</div>
+              <p>Если вкладка открыта в предпросмотре без ядра VALTIS, запустите десктопное приложение для управления настройками проб.</p>
+            </div>
+          )}
+
           {tab === 'ping' && selectedSubId === '' && probeCfg && (
             <div className="space-y-6 text-xs">
               <div className="flex items-center justify-between gap-3 pb-3 border-b border-[#262626]">
@@ -631,8 +711,8 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
                         tone="accent"
                         heading="Как выбрать честный тест пинга?"
                         body={
-                          'Топ-5 честных методов (VALTIS Smart, Clash/Mihomo Unified Delay, Happ Via Proxy, Karing/CF 204 и v2rayN Google 204) прогоняют реальный HTTP/HTTPS-запрос ВНУТРИ туннеля.\n' +
-                          'Режим «Проверка доступности» делает 1 сверхбыстрый честный запрос (2.0с) и отвечает «Доступна / Недоступна».\n' +
+                          'Топ-5 честных методов (Clash/Mihomo Unified Delay #2 по умолчанию, VALTIS Smart 2.0 #1, Happ Via Proxy, Karing/CF 204 и v2rayN Google 204) прогоняют реальный HTTP/HTTPS-запрос ВНУТРИ туннеля.\n' +
+                          'Режим «Проверка доступности» делает 1 быстрый честный запрос (3.5с, до 4.5с при VPN) с резервом и не затирает рабочий пинг.\n' +
                           'Голый TCP Ping проверяет только открытый порт и может врать о работоспособности VPN.'
                         }
                         side="bottom"
@@ -771,22 +851,88 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
                     </select>
                   </label>
 
-                  <label className="space-y-1">
+                  <div className="space-y-1.5">
                     <div className="flex items-center gap-1.5">
-                      <span className="text-[11px] text-[#CBD5E1] font-medium">Свой Cloudflare Worker URL (Топ #5)</span>
+                      <span className="text-[11px] text-[#CBD5E1] font-medium">Свой Cloudflare Worker / HTTPS URL</span>
                       <InfoButton
-                        heading="Своя реальная проверка через Cloudflare Worker"
-                        body="Вы можете за 1 минуту задеплоить бесплатный 10-строчный скрипт server/cloudflare-worker-ping/worker.js в Cloudflare Workers и указать здесь его URL (например, https://ping.example.workers.dev/204). Ноль лимитов и максимальная скорость!"
+                        heading="Своя реальная проверка через Cloudflare Worker (HTTPS)"
+                        body="Задеплойте готовый скрипт server/cloudflare-worker-ping/worker.js в Cloudflare Workers и укажите публичный https:// адрес (например https://ping.example.workers.dev/204). Кнопка «Проверить URL» тестирует введенный адрес до сохранения, а при ошибке прежний рабочий URL не стирается."
                         side="bottom"
                       />
                     </div>
-                    <input
-                      value={probeCfg.customPingUrl || ''}
-                      onChange={(e) => setProbeCfg({ ...probeCfg, customPingUrl: e.target.value })}
-                      placeholder="https://your-ping.workers.dev/204"
-                      className="w-full px-2.5 py-1.5 rounded-md bg-[#0A0A0A] border border-[#262626] font-mono text-[#EDEDED] placeholder-[#5A5A5A] focus:outline-none focus:border-[#00FFFF]"
-                    />
-                  </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        value={probeCfg.customPingUrl || ''}
+                        onChange={(e) => {
+                          customUrlTestSeqRef.current++
+                          setCustomUrlTesting(false)
+                          setProbeCfg({ ...probeCfg, customPingUrl: e.target.value })
+                          setCustomUrlTestRes(null)
+                        }}
+                        placeholder="https://your-ping.workers.dev/204"
+                        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-md bg-[#0A0A0A] border border-[#262626] font-mono text-[#EDEDED] placeholder-[#5A5A5A] focus:outline-none focus:border-[#00FFFF]"
+                      />
+                      <button
+                        type="button"
+                        disabled={customUrlTesting || !(probeCfg.customPingUrl || '').trim()}
+                        onClick={() => void handleTestDraftCustomURL()}
+                        className="shrink-0 px-2.5 py-1.5 rounded-md bg-[#142024] hover:bg-[#192A30] border border-[#00FFFF]/40 text-[10px] font-mono text-[#00FFFF] disabled:opacity-40 transition-colors"
+                      >
+                        {customUrlTesting ? 'Тест...' : 'Проверить URL'}
+                      </button>
+                    </div>
+                    {customUrlTestRes && (
+                      <div
+                        className={`text-[10px] font-mono ${
+                          customUrlTestRes.ok ? 'text-[#4ADE80]' : 'text-[#FCA5A5]'
+                        }`}
+                      >
+                        {customUrlTestRes.ok
+                          ? `OK · ${customUrlTestRes.latencyMs}ms${customUrlTestRes.connectMs ? ` (подкл. ${customUrlTestRes.connectMs}ms)` : ''}${customUrlTestRes.httpStatus ? ` · HTTP ${customUrlTestRes.httpStatus}` : ''}${customUrlTestRes.connectionReused ? ' · keep-alive' : ' · cold'}${customUrlTestRes.colo ? ` · ${customUrlTestRes.colo}` : ''}${customUrlTestRes.routeUsed ? ` · ${customUrlTestRes.routeUsed}` : ''}`
+                          : customUrlTestRes.errorMessage || customUrlTestRes.errorCode}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Ping Response Display Styles ("Виды отображения отклика пинга") */}
+                <div className="px-4 py-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[#EDEDED] font-medium">Вид отображения отклика пинга в списке</span>
+                      <InfoButton
+                        heading="Виды отображения отклика пинга"
+                        body="Меняет только оформление колонки задержки в списке серверов (мгновенно и без сброса результатов пинга). Доступно 6 вариантов: точный пинг с источником, 4 полоски сигнала, бейдж качества, технический вид (HTTP 204 / warm / jitter / POP), минималистичный и только статус."
+                        side="bottom"
+                      />
+                    </div>
+                    <span className="text-[10px] font-mono text-[#64748B]">
+                      {PING_DISPLAY_STYLE_OPTIONS.find((o) => o.id === (appearance.pingDisplayStyle || 'exact_source'))?.shortLabel || 'Пинг + источник'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
+                    {PING_DISPLAY_STYLE_OPTIONS.map((opt) => {
+                      const active = (appearance.pingDisplayStyle || 'exact_source') === opt.id
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => void updateAppearance({ pingDisplayStyle: opt.id })}
+                          className={`p-2.5 rounded-lg border text-left transition-colors space-y-1 ${
+                            active
+                              ? 'bg-[#142024] border-[#00FFFF] text-[#F8FAFC]'
+                              : 'bg-[#0A0A0A] border-[#262626] text-[#CBD5E1] hover:border-white/25'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="font-semibold text-[11px]">{opt.shortLabel}</span>
+                            <span className="text-[10px] font-mono text-[#00FFFF] shrink-0">{opt.preview}</span>
+                          </div>
+                          <div className="text-[10px] text-[#94A3B8] leading-snug">{opt.desc}</div>
+                        </button>
+                      )
+                    })}
+                  </div>
                 </div>
 
                 {/* Ping Spike Detection & Auto-Recheck Policy */}
@@ -1248,29 +1394,42 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
                 <div className="rounded-lg border border-[#262626] bg-[#141414] overflow-hidden">
                   <div className="px-4 py-2.5 border-b border-[#262626] flex items-center justify-between">
                     <span className="font-medium text-[#EDEDED]">Статус локаций</span>
-                    <span className="text-[10px] font-mono text-[#5A5A5A]">Quick кэш 15с · Full кэш 60с</span>
+                    <span className="text-[10px] font-mono text-[#94A3B8]">Quick кэш 15с · Full кэш 60с</span>
                   </div>
                   <div className="max-h-60 overflow-y-auto divide-y divide-[#262626]">
                     {profiles.map((p) => {
                       const res = probeResults[p.id]
                       const isRed = Boolean(res?.protocolTested && res.health === 'RED')
+                      const ownerHidden = Boolean(p.subId && subscriptions.find((s) => s.id === p.subId)?.hideServerIp)
+                      const maskedAddr =
+                        ownerHidden || hideServerIPs || !p.address || p.address.includes('скрыт')
+                          ? ownerHidden
+                            ? 'IP скрыт владельцем'
+                            : 'IP скрыт'
+                          : p.address
+                      const safeProfile = ownerHidden || hideServerIPs ? { ...p, address: '' } : p
                       return (
-                        <div key={p.id} className={`px-4 py-2 flex items-center justify-between gap-3 ${isRed ? 'opacity-50' : ''}`}>
+                        <div key={p.id} className={`px-4 py-2 flex items-center justify-between gap-3 ${isRed ? 'opacity-70' : ''}`}>
                           <div className="min-w-0">
                             <div className="text-[#EDEDED] truncate">{stripFlagEmojis(p.name)}</div>
-                            <div className="text-[10px] font-mono text-[#5A5A5A]">{p.address}</div>
+                            <div className="text-[10px] font-mono text-[#94A3B8]">{maskedAddr}</div>
                           </div>
                           <PingTest
                             result={res}
                             protocol={p.protocol}
-                            quickRunning={busyPing}
+                            displayStyle={appearance.pingDisplayStyle || 'exact_source'}
+                            errorStyle={(appearance.pingErrorStyle as 'question' | 'na') || 'question'}
+                            hideIp={ownerHidden || hideServerIPs}
+                            disableRefresh={busyPing}
+                            quickRunning={Boolean(busyPing && runningProfileIds[p.id])}
                             refreshing={Boolean(refreshingIds[p.id])}
                             nowMs={nowMs}
                             fullProgress={fullProbeState[p.id]}
                             onClick={() => {
-                              setProbeModalProfile(p)
+                              setProbeModalProfile(safeProfile)
                               void startFullProbe(p.id, false)
                             }}
+                            onRefresh={() => void useServersStore.getState().startQuickPingForProfile(p.id, true)}
                           />
                         </div>
                       )
@@ -1704,6 +1863,11 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
                     onChange={(v) => {
                       setCloseToTray(v)
                       void SetCloseToTray(v)
+                        .then(() => syncSettings())
+                        .catch((e: unknown) => {
+                          setCloseToTray(!v)
+                          setSysNotice(`Ошибка: ${e instanceof Error ? e.message : String(e)}`)
+                        })
                     }}
                     ariaLabel="Close to Tray"
                   />
@@ -1719,6 +1883,11 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
                     onChange={(v) => {
                       setProxyGuard(v)
                       void SetProxyGuardEnabled(v)
+                        .then(() => syncSettings())
+                        .catch((e: unknown) => {
+                          setProxyGuard(!v)
+                          setSysNotice(`Ошибка: ${e instanceof Error ? e.message : String(e)}`)
+                        })
                     }}
                     ariaLabel="System Proxy Guard"
                   />
@@ -1729,7 +1898,14 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
                     <div className="text-[#F8FAFC] font-medium">Battery Mode (VALTIS-Aegis 0% shaping)</div>
                     <div className="text-[11px] text-[#94A3B8]">Минимизирует расход батареи и трафика</div>
                   </div>
-                  <ToggleSwitch checked={batteryMode} onChange={setBatteryMode} ariaLabel="Battery Mode" />
+                  <ToggleSwitch
+                    checked={batteryMode}
+                    onChange={(v) => {
+                      setBatteryMode(v)
+                      void saveGeneralPatch({ batteryMode: v })
+                    }}
+                    ariaLabel="Battery Mode"
+                  />
                 </div>
 
                 <div className="px-4 py-3 flex items-center justify-between gap-4">
@@ -1748,7 +1924,12 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
                     checked={animationsOn}
                     onChange={(v) => {
                       setAnimationsOn(v)
-                      void SetAnimationsEnabled(v).then(() => syncSettings())
+                      void SetAnimationsEnabled(v)
+                        .then(() => syncSettings())
+                        .catch((e: unknown) => {
+                          setAnimationsOn(!v)
+                          setSysNotice(`Ошибка: ${e instanceof Error ? e.message : String(e)}`)
+                        })
                     }}
                     ariaLabel="Анимации интерфейса"
                   />
@@ -1770,7 +1951,15 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
                     checked={hideServerIPs}
                     onChange={(v) => {
                       setHideServerIPs(v)
-                      void SetHideServerIPs(v).then(() => syncSettings())
+                      void SetHideServerIPs(v)
+                        .then(async () => {
+                          await syncSettings()
+                          await syncServers()
+                        })
+                        .catch((e: unknown) => {
+                          setHideServerIPs(!v)
+                          setSysNotice(`Ошибка: ${e instanceof Error ? e.message : String(e)}`)
+                        })
                     }}
                     ariaLabel="Скрывать IP-адреса локаций"
                   />
@@ -1835,7 +2024,8 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
                       {(idPresets.length > 0
                         ? idPresets
                         : [
-                            { id: 'valtis', label: 'VALTIS (по умолчанию)', userAgent: '', description: '' },
+                            { id: 'valtis', label: 'VALTIS (по умолчанию · Valtis/1.5.0)', userAgent: '', description: '' },
+                            { id: 'valtis_compat', label: 'VALTIS + Совместимость (Happ/sing-box)', userAgent: '', description: '' },
                             { id: 'happ', label: 'Happ', userAgent: '', description: '' },
                             { id: 'hiddify', label: 'Hiddify Next', userAgent: '', description: '' },
                             { id: 'v2rayn', label: 'v2rayN', userAgent: '', description: '' },
@@ -2028,7 +2218,11 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
                     <span className="text-[#EDEDED] font-medium">Server Pool &amp; Aegis Failover ({poolNodes.length})</span>
                     <button
                       type="button"
-                      onClick={() => void RefreshServerPoolHealth().then(setPoolNodes)}
+                      onClick={() =>
+                        void RefreshServerPoolHealth()
+                          .then(setPoolNodes)
+                          .catch((e: unknown) => setSysNotice(`Pool error: ${e instanceof Error ? e.message : String(e)}`))
+                      }
                       className="px-2.5 py-1 rounded bg-[#1E1E1E] border border-[#262626] text-[#00FFFF]"
                     >
                       Health-check
@@ -2038,7 +2232,7 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
                     <div className="max-h-28 overflow-y-auto divide-y divide-[#262626] font-mono text-[11px]">
                       {poolNodes.slice(0, 6).map((n) => (
                         <div key={n.id} className="py-1 flex items-center justify-between">
-                          <span className="truncate text-[#EDEDED]">{n.name}</span>
+                          <span className="truncate text-[#EDEDED]">{stripFlagEmojis(n.name)}</span>
                           <span className={n.bestNow ? 'text-[#22C55E]' : 'text-[#8A8A8A]'}>
                             {n.bestNow ? 'best · ' : ''}
                             {n.latencyMs > 0 ? `${n.latencyMs}ms` : '--'}
@@ -2062,7 +2256,11 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
                   <ToggleSwitch
                     checked={Boolean(crashState?.optInEnabled)}
                     ariaLabel="Crash reports opt-in"
-                    onChange={(checked) => void SetCrashReportOptIn(checked).then(setCrashState)}
+                    onChange={(checked) =>
+                      void SetCrashReportOptIn(checked)
+                        .then(setCrashState)
+                        .catch((e: unknown) => setCrashMsg(e instanceof Error ? e.message : String(e)))
+                    }
                   />
                 </div>
 

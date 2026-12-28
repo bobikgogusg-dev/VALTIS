@@ -457,6 +457,16 @@ func (c *Config) NormalizeAndValidate() error {
 	}
 	if c.HandshakeTimeoutMs <= 0 {
 		c.HandshakeTimeoutMs = 4000
+	} else if c.HandshakeTimeoutMs < 500 {
+		c.HandshakeTimeoutMs = 500
+	} else if c.HandshakeTimeoutMs > 30000 {
+		c.HandshakeTimeoutMs = 30000
+	}
+	if c.ServerPort > 65535 || c.AnyTLSPort > 65535 || c.CDNPort > 65535 || c.BridgePort > 65535 {
+		return errors.New("aegis: port out of valid range [1..65535]")
+	}
+	if strings.ContainsAny(c.Server+c.SNI+c.UUID+c.BridgeAddress+c.CDNDomain, "\r\n") {
+		return errors.New("aegis: control characters rejected in endpoint/credentials")
 	}
 	if c.AnyTLSPort <= 0 {
 		c.AnyTLSPort = c.ServerPort
@@ -513,15 +523,26 @@ func (c Config) DecodePSK() ([]byte, error) {
 
 // EncodeURI serializes a VALTIS-Aegis configuration into a compact native `valtis-aegis://` link
 // containing all 5 adaptive gears and enabled custom features.
+// When BridgeOnly=true and BridgeAddress is configured, strips the EU exit Server/CDN/DownloadSplit
+// from the serialized payload so the hidden EU IP is NEVER leaked (04m9).
 func EncodeURI(cfg Config) (string, error) {
 	if err := cfg.NormalizeAndValidate(); err != nil {
 		return "", err
 	}
-	name := strings.TrimSpace(cfg.Name)
+	exportCfg := cfg
+	if exportCfg.BridgeOnly && strings.TrimSpace(exportCfg.BridgeAddress) != "" {
+		exportCfg.Server = exportCfg.BridgeAddress
+		exportCfg.ServerPort = exportCfg.BridgePort
+		exportCfg.CDNAddress = ""
+		exportCfg.CDNDomain = ""
+		exportCfg.DownloadSplit = DownloadSplitConfig{}
+		exportCfg.ActiveGear = GearRUBridge
+	}
+	name := strings.TrimSpace(exportCfg.Name)
 	if name == "" {
 		name = "VALTIS-Aegis"
 	}
-	raw, err := json.Marshal(cfg)
+	raw, err := json.Marshal(exportCfg)
 	if err != nil {
 		return "", fmt.Errorf("aegis: marshal uri payload: %w", err)
 	}
@@ -555,6 +576,9 @@ func ParseURI(rawURI string) (Config, error) {
 	}
 
 	// Format 1: Base64URL-encoded full JSON config (supports all 5 gears + CustomFeatures)
+	if len(body) > 65536 {
+		return Config{}, errors.New("aegis: URI payload exceeds 64 KB safety limit")
+	}
 	if !strings.Contains(body, "@") && !strings.Contains(body, ":") {
 		for _, enc := range []*base64.Encoding{base64.RawURLEncoding, base64.URLEncoding, base64.StdEncoding, base64.RawStdEncoding} {
 			if decoded, err := enc.DecodeString(strings.TrimSpace(body)); err == nil && len(decoded) > 0 && decoded[0] == '{' {
@@ -562,6 +586,8 @@ func ParseURI(rawURI string) (Config, error) {
 				if err := json.Unmarshal(decoded, &cfg); err != nil {
 					return Config{}, fmt.Errorf("aegis: invalid json payload: %w", err)
 				}
+				// Never trust untrusted URI JSON claiming provider admin lock (04m10)!
+				cfg.LockedByProvider = false
 				if fragName != "" && strings.TrimSpace(cfg.Name) == "" {
 					cfg.Name = fragName
 				}

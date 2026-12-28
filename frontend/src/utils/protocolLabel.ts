@@ -118,10 +118,19 @@ export function detectAegisGear(p: Profile | null | undefined): string {
     return 'xhttp-reality'
   }
 
-  // Exported VALTIS-Aegis compat URI (?aegis=<gear>)
+  // Exported VALTIS-Aegis compat URI (?aegis=<gear>) or preserved outbound metadata when rawUri is hidden (hide-server-ip=1)
   const aegisParam = queryParamFromRawURI(raw, 'aegis')
   if (aegisParam && AEGIS_GEAR_LABELS[aegisParam]) {
     return aegisParam
+  }
+  const obAegisGear =
+    typeof ob.aegis_gear === 'string' && ob.aegis_gear.trim()
+      ? ob.aegis_gear.trim().toLowerCase()
+      : typeof ob.active_gear === 'string' && ob.active_gear.trim()
+        ? ob.active_gear.trim().toLowerCase()
+        : ''
+  if (obAegisGear && AEGIS_GEAR_LABELS[obAegisGear]) {
+    return obAegisGear
   }
 
   // Legacy pre-1.1.7 exported Aegis XHTTP links (strict exact extra-JSON fingerprint)
@@ -200,7 +209,9 @@ export function formatProtocolLabel(p: Profile | null | undefined): string {
   } else if (uriFlow.includes('vision') || (typeof ob.flow === 'string' && ob.flow.includes('vision'))) {
     parts.push('Vision')
   }
-  if (protoKey === 'vless' && uriEnc && uriEnc !== 'none') {
+  const obEnc = typeof ob.encryption === 'string' ? ob.encryption.trim().toLowerCase() : ''
+  const effectiveEnc = uriEnc || obEnc
+  if (protoKey === 'vless' && effectiveEnc && effectiveEnc !== 'none') {
     parts.push('ML-KEM')
   }
 

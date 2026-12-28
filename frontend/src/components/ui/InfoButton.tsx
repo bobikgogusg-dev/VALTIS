@@ -21,10 +21,11 @@ export const InfoButton: React.FC<InfoButtonProps> = ({
   size = 'xs',
 }) => {
   const [open, setOpen] = useState(false)
-  const [pos, setPos] = useState<{ top: number; left: number; maxWidth: number }>({
+  const [pos, setPos] = useState<{ top: number; left: number; maxWidth: number; maxHeight: number }>({
     top: 0,
     left: 0,
     maxWidth: 288,
+    maxHeight: 360,
   })
   const btnRef = useRef<HTMLButtonElement | null>(null)
   const dialogRef = useRef<HTMLDivElement | null>(null)
@@ -37,7 +38,9 @@ export const InfoButton: React.FC<InfoButtonProps> = ({
     const vh = window.innerHeight
     const margin = 12
     const popW = Math.min(288, Math.max(200, vw - margin * 2))
-    const estH = dialogRef.current?.offsetHeight || 160
+    const maxH = Math.max(120, vh - margin * 2)
+    const measuredH = dialogRef.current?.offsetHeight || 160
+    const estH = Math.min(measuredH, maxH)
 
     // Prefer right-aligned to the icon, flip cleanly if near left/right edge
     let left = rect.right - popW
@@ -55,12 +58,14 @@ export const InfoButton: React.FC<InfoButtonProps> = ({
       top = Math.max(margin, vh - margin - estH)
     }
 
-    setPos({ top, left, maxWidth: popW })
+    setPos({ top, left, maxWidth: popW, maxHeight: maxH })
   }
 
   useLayoutEffect(() => {
     if (!open) return
     recalcPosition()
+    const raf = window.requestAnimationFrame(() => recalcPosition())
+    return () => window.cancelAnimationFrame(raf)
   }, [open])
 
   useEffect(() => {
@@ -132,8 +137,8 @@ export const InfoButton: React.FC<InfoButtonProps> = ({
             role="dialog"
             aria-label={heading}
             onClick={(e) => e.stopPropagation()}
-            style={{ top: pos.top, left: pos.left, width: pos.maxWidth }}
-            className="fixed z-[120] rounded-xl bg-[#11151C] border border-white/15 shadow-[0_12px_36px_rgba(0,0,0,0.82)] p-3 text-left space-y-1.5 vt-modal-enter"
+            style={{ top: pos.top, left: pos.left, width: pos.maxWidth, maxHeight: pos.maxHeight }}
+            className="fixed z-[120] overflow-y-auto rounded-xl bg-[#11151C] border border-white/15 shadow-[0_12px_36px_rgba(0,0,0,0.82)] p-3 text-left space-y-1.5 vt-modal-enter"
           >
             <div className="flex items-start justify-between gap-2">
               <span className="text-[11px] font-semibold text-[#F8FAFC] leading-snug">{heading}</span>

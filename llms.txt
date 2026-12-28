@@ -45,6 +45,6 @@
 - `backend/tunnel/sysproxy_darwin.go` + `backend/tunnel/sysproxy_linux.go`: Native macOS `networksetup` and Linux GNOME `gsettings` / KDE `kwriteconfig` system proxy engines with live verification & snapshot restore
 
 ## Build & Verification Commands
-- Go vet + tests: `go vet -tags with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,badlinkname ./backend/... && go test -count=1 -tags with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,badlinkname -ldflags "-checklinkname=0" ./backend/...`
+- Go vet + tests: `go vet -tags with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,with_external_windivert,with_external_usbip_drivers,badlinkname ./backend/... && go test -count=1 -tags with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,with_external_windivert,with_external_usbip_drivers,badlinkname -ldflags "-checklinkname=0" ./backend/...`
 - Frontend build: `cd frontend && npm run build`
 - Full release + native WiX v5 MSI: `powershell -ExecutionPolicy Bypass -File .\scripts\build_all.ps1`

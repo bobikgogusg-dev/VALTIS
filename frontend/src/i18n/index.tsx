@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useState } from 'react'
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react'
 import enDict from './en.json'
 import ruDict from './ru.json'
 
@@ -36,6 +36,10 @@ export const I18nProvider: React.FC<{ children: React.ReactNode; onBackendLangCh
     }
     return 'ru'
   })
+
+  useEffect(() => {
+    onBackendLangChange?.(lang)
+  }, [lang, onBackendLangChange])
 
   const setLang = useCallback(
     (next: Lang) => {

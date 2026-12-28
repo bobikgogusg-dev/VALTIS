@@ -2,6 +2,7 @@ package packet
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -172,7 +173,7 @@ func (c *TuningConfig) Normalize() {
 	if !slices.Contains(ValidPacketsModes, c.PacketsMode) {
 		c.PacketsMode = "auto"
 	}
-	if c.PaddingBudget < 0 {
+	if math.IsNaN(c.PaddingBudget) || math.IsInf(c.PaddingBudget, 0) || c.PaddingBudget < 0 {
 		c.PaddingBudget = 0
 	}
 	if c.PaddingBudget > 0.30 {
@@ -363,7 +364,13 @@ func (c TuningConfig) ApplyToOutbound(src map[string]any) map[string]any {
 						"fingerprint": c.UTLSFingerprint,
 					}
 					_, hasReality := tlsMap["reality"].(map[string]any)
-					if len(c.ALPN) > 0 && !hasReality {
+					// Preserve transport-required ALPN (gRPC requires h2, WebSocket/HTTPUpgrade require http/1.1)
+					trType := ""
+					if trMap, ok := out["transport"].(map[string]any); ok {
+						trType, _ = trMap["type"].(string)
+					}
+					trLow := strings.ToLower(strings.TrimSpace(trType))
+					if len(c.ALPN) > 0 && !hasReality && trLow != "grpc" && trLow != "ws" && trLow != "httpupgrade" {
 						tlsMap["alpn"] = append([]string(nil), c.ALPN...)
 					}
 					// Apply real sing-box TLS ClientHello & Record fragmentation against TSPU handshake + 16KB inspection

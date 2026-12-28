@@ -60,6 +60,18 @@ func ParseSubscriptionWithStats(raw string) ([]Profile, int, error) {
 		return dedupeProfiles(profs), 0, err
 	}
 
+	// Single-line standalone HTTP(S) proxy URI (explicit credentials or non-standard port, already excluded from IsSubscriptionURL).
+	if !strings.Contains(trimmed, "\n") {
+		lowSingle := strings.ToLower(trimmed)
+		if (strings.HasPrefix(lowSingle, "http://") || strings.HasPrefix(lowSingle, "https://")) && !IsSubscriptionURL(trimmed) {
+			p, err := ParseURI(trimmed)
+			if err != nil {
+				return nil, 1, err
+			}
+			return []Profile{p}, 0, nil
+		}
+	}
+
 	// If no known scheme prefix is present, try decoding base64/base64url subscription bundle.
 	if !containsKnownScheme(trimmed) {
 		decoded, ok := tryDecodeBase64Any(trimmed)
@@ -81,11 +93,19 @@ func ParseSubscriptionWithStats(raw string) ([]Profile, int, error) {
 	}
 
 	lines := strings.Split(strings.ReplaceAll(trimmed, "\r\n", "\n"), "\n")
-	profiles := make([]Profile, 0, len(lines))
+	const maxSubscriptionProfiles = 5000
+	initCap := len(lines)
+	if initCap > 4096 {
+		initCap = 4096
+	}
+	profiles := make([]Profile, 0, initCap)
 	skipped := 0
 	var firstErr error
 	var pendingDivider *CardStyle
 	for _, line := range lines {
+		if len(profiles) >= maxSubscriptionProfiles {
+			break
+		}
 		l := strings.TrimSpace(line)
 		if l == "" {
 			continue
@@ -740,16 +760,18 @@ func parseJSONOutbounds(raw string) ([]Profile, int, error) {
 			if lt == "direct" || lt == "block" || lt == "dns" || lt == "selector" || lt == "urltest" {
 				continue
 			}
-			srv, _ := ob["server"].(string)
+			sanitizedOb := cloneMap(ob)
+			sanitizeSingBoxOutboundMap(sanitizedOb)
+			srv, _ := sanitizedOb["server"].(string)
 			port := 443
-			if pv, ok := ob["server_port"].(float64); ok && pv > 0 {
+			if pv, ok := sanitizedOb["server_port"].(float64); ok && pv > 0 {
 				port = int(pv)
 			}
-			tag, _ := ob["tag"].(string)
+			tag, _ := sanitizedOb["tag"].(string)
 			if tag == "" {
 				tag = fmt.Sprintf("%s-%d", typ, i+1)
 			}
-			obBytes, _ := json.Marshal(ob)
+			obBytes, _ := json.Marshal(sanitizedOb)
 			profiles = append(profiles, Profile{
 				ID:       shortID(fmt.Sprintf("%s:%s:%d:%s:%s", typ, srv, port, tag, string(obBytes))),
 				Name:     tag,
@@ -757,7 +779,7 @@ func parseJSONOutbounds(raw string) ([]Profile, int, error) {
 				Address:  srv,
 				Port:     port,
 				Country:  DetectCountry(tag),
-				Outbound: ob,
+				Outbound: sanitizedOb,
 			})
 			continue
 		}
@@ -782,18 +804,18 @@ func parseJSONOutbounds(raw string) ([]Profile, int, error) {
 // Xray profile (with balancers/observatory, remarks, or Xray-native features like cert pinning, finalmask,
 // hysteria2, dialerProxy, or XHTTP) rather than a flat multi-node sing-box `{outbounds:[...]}` bundle.
 func hasFullXrayBalancerOrRemarks(doc map[string]any) bool {
-	if _, ok := doc["burstObservatory"].(map[string]any); ok {
+	if _, ok := getCIMap(doc, "burstObservatory"); ok {
 		return true
 	}
-	if _, ok := doc["observatory"].(map[string]any); ok {
+	if _, ok := getCIMap(doc, "observatory"); ok {
 		return true
 	}
-	if rt, ok := doc["routing"].(map[string]any); ok {
-		if bals, ok := rt["balancers"].([]any); ok && len(bals) > 0 {
+	if rt, ok := getCIMap(doc, "routing"); ok {
+		if bals, ok := getCISlice(rt, "balancers"); ok && len(bals) > 0 {
 			return true
 		}
 	}
-	obs, ok := doc["outbounds"].([]any)
+	obs, ok := getCISlice(doc, "outbounds")
 	if !ok || len(obs) == 0 {
 		return false
 	}
@@ -807,7 +829,7 @@ func hasFullXrayBalancerOrRemarks(doc map[string]any) bool {
 		if _, isSingBox := m["type"].(string); isSingBox {
 			return false
 		}
-		proto := strings.ToLower(strings.TrimSpace(asJSONString(m["protocol"])))
+		proto := strings.ToLower(strings.TrimSpace(getCIString(m, "protocol")))
 		if proto == "" || proto == "freedom" || proto == "blackhole" || proto == "dns" || proto == "loopback" {
 			continue
 		}
@@ -815,8 +837,8 @@ func hasFullXrayBalancerOrRemarks(doc map[string]any) bool {
 		if proto == "hysteria" || proto == "hysteria2" {
 			hasNativeXray = true
 		}
-		if ss, ok := m["streamSettings"].(map[string]any); ok {
-			netw := strings.ToLower(strings.TrimSpace(asJSONString(ss["network"])))
+		if ss, ok := getCIMap(m, "streamSettings"); ok {
+			netw := strings.ToLower(strings.TrimSpace(getCIString(ss, "network")))
 			if netw == "xhttp" || netw == "splithttp" {
 				hasNativeXray = true
 			}
@@ -836,14 +858,14 @@ func hasFullXrayBalancerOrRemarks(doc map[string]any) bool {
 					}
 				}
 			}
-			if so, ok := ss["sockopt"].(map[string]any); ok {
+			if so, ok := getCIMap(ss, "sockopt"); ok {
 				if dp, dpOK, _ := jsonFieldCI(so, "dialerProxy"); dpOK && hasNonEmptyJSONValue(dp) {
 					hasNativeXray = true
 				}
 			}
 		}
 	}
-	if xrayProxyCount == 1 && (hasNativeXray || strings.TrimSpace(asJSONString(doc["remarks"])) != "") {
+	if xrayProxyCount == 1 && (hasNativeXray || strings.TrimSpace(getCIString(doc, "remarks")) != "") {
 		return true
 	}
 	return false

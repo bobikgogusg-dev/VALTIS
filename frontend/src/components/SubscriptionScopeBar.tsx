@@ -12,6 +12,7 @@ import type {
   SubscriptionPolicyView,
 } from '../../wailsjs/valtis-next/backend/core/models'
 import type { PingModeInfo } from '../../wailsjs/valtis-next/backend/probe/models'
+import { useServersStore } from '../stores/useServersStore'
 import { pushToast } from '../stores/useToastStore'
 import { TactileButton, ToggleSwitch } from './ui/Controls'
 import { InfoButton } from './ui/InfoButton'
@@ -163,6 +164,7 @@ export const SubscriptionScopeBar: React.FC<SubscriptionScopeBarProps> = ({
       if (gen !== loadGenRef.current) return
       setView(updated)
       if (updated) syncDraftsFromView(updated, targetSubId)
+      void useServersStore.getState().sync()
       pushToast({ kind: 'success', message: okMsg })
     } catch (e: unknown) {
       if (gen === loadGenRef.current) {
@@ -184,6 +186,7 @@ export const SubscriptionScopeBar: React.FC<SubscriptionScopeBarProps> = ({
       setView(updated)
       if (updated) syncDraftsFromView(updated, targetSubId)
       setConfirmReset(false)
+      void useServersStore.getState().sync()
       pushToast({ kind: 'info', message: `Все переопределения подписки «${selectedEntry.subName}» сброшены к общим` })
     } catch (e: unknown) {
       if (gen === loadGenRef.current) {
@@ -276,6 +279,11 @@ export const SubscriptionScopeBar: React.FC<SubscriptionScopeBarProps> = ({
                 }`}
               >
                 <span className="max-w-[160px] truncate">{sub.subName}</span>
+                {sub.ownerPolicy?.planLabel && (
+                  <span className="px-1 py-0.5 rounded bg-[#00FFFF]/15 border border-[#00FFFF]/35 text-[9px] font-mono font-bold text-[#67E8F9] uppercase">
+                    {sub.ownerPolicy.planLabel}
+                  </span>
+                )}
                 {sub.hasUserOverrides && !tabLock.locked && (
                   <span className="w-1.5 h-1.5 rounded-full bg-[var(--valtis-primary)]" aria-label="Есть свои настройки" />
                 )}
@@ -654,6 +662,39 @@ export const SubscriptionScopeBar: React.FC<SubscriptionScopeBarProps> = ({
                 {selectedEntry.effective.routingProfile} · dns={selectedEntry.effective.dnsMode} · tunnel=
                 {selectedEntry.effective.tunnelMode}
               </div>
+              {(() => {
+                const l = selectedEntry.locks
+                const paidLocks: string[] = []
+                if (l.export) paidLocks.push('Экспорт/QR/JSON запрещен')
+                if (l.speedTest) paidLocks.push('Speedtest запрещен')
+                if (l.customization) paidLocks.push('Правка имен/иконок запрещена')
+                if (l.autoSwitch) paidLocks.push('Авто-смена запрещена')
+                if (l.splitTunneling) paidLocks.push('Split Tunneling запрещен')
+                if (l.updatesHide) paidLocks.push('Скрытие объявлений запрещено')
+                if (l.allowedProtocols && l.allowedProtocols.length > 0) {
+                  paidLocks.push(`Протоколы: ${l.allowedProtocols.map((p) => p.toUpperCase()).join(', ')}`)
+                }
+                if (paidLocks.length === 0) return null
+                const owner = selectedEntry.ownerPolicy?.ownerName || selectedEntry.subName
+                return (
+                  <div className="pt-2 border-t border-white/[0.06] space-y-1.5">
+                    <div className="flex items-center gap-1.5 text-[10px] font-mono text-amber-300">
+                      <Lock className="w-3 h-3 shrink-0" strokeWidth={1.8} />
+                      <span>Дополнительные права владельца ключа «{owner}»:</span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {paidLocks.map((item) => (
+                        <span
+                          key={item}
+                          className="px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-[10px] font-mono text-amber-200"
+                        >
+                          {item}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )
+              })()}
             </div>
           )}
         </div>

@@ -17,6 +17,8 @@
         "server": "198.51.100.50",
         "server_port": 443,
         "uuid": "11111111-2222-3333-4444-555555555555",
+        "psk": "REPLACE_WITH_64_HEX_RANDOM_PSK_FOR_VALTIS_AEGIS_HANDSHAKE",
+        "bridge_only": false,
         "mode": "auto",
         "active_gear": "xhttp-reality",
         "sni": "www.microsoft.com",

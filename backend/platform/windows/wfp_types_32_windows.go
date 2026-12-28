@@ -2,7 +2,11 @@
 
 package winplatform
 
-import "golang.org/x/sys/windows"
+import (
+	"runtime"
+
+	"golang.org/x/sys/windows"
+)
 
 // Verified against Windows 32-bit <fwpmu.h>/<fwpmtypes.h> ABI.
 const (
@@ -53,6 +57,11 @@ type fwpmFilter0 struct {
 }
 
 func callFilterDeleteByID(handle uintptr, id uint64) uint32 {
+	if runtime.GOARCH == "arm" {
+		// ARM32 AAPCS aligns 64-bit integer arguments to even register pairs (r0=handle, r1=pad, r2=lo, r3=hi).
+		r, _, _ := procFwpmFilterDeleteById.Call(handle, 0, uintptr(id), uintptr(id>>32))
+		return uint32(r)
+	}
 	r, _, _ := procFwpmFilterDeleteById.Call(handle, uintptr(id), uintptr(id>>32))
 	return uint32(r)
 }

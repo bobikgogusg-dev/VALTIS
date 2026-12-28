@@ -40,18 +40,14 @@ func isHostElevated() bool {
 	return windows.GetCurrentProcessToken().IsElevated()
 }
 
-// rawICMPEcho performs one Windows IcmpSendEcho probe.
-// On Windows without Administrator privileges, immediately skips in 0ms with access_denied
-// so unprivileged users never pay DNS/syscall latency for ICMP.
+// rawICMPEcho performs one Windows IcmpSendEcho probe via iphlpapi.dll
+// (works without Administrator privileges on Windows Vista/10/11!).
 // Returns (latencyMs, skipped, errCode, err).
 func rawICMPEcho(host string, timeout time.Duration) (int, bool, string, error) {
-	if !isHostElevated() {
-		return 0, true, "access_denied", errors.New("skipped (no admin)")
-	}
 	ms, err := sendWindowsEcho(host, timeout)
 	if err != nil {
 		if isAccessDeniedErr(err) {
-			return 0, true, "access_denied", errors.New("skipped (no admin)")
+			return 0, true, "access_denied", errors.New("skipped (access denied)")
 		}
 		return 0, false, classifyNetErr(err), err
 	}
@@ -139,6 +135,5 @@ func isAccessDeniedErr(err error) bool {
 	l := strings.ToLower(err.Error())
 	return strings.Contains(l, "access is denied") ||
 		strings.Contains(l, "permission denied") ||
-		strings.Contains(l, "operation not permitted") ||
-		strings.Contains(l, "icmpsendecho failed")
+		strings.Contains(l, "operation not permitted")
 }

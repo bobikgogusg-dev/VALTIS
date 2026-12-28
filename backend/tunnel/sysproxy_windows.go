@@ -4,8 +4,11 @@ package tunnel
 
 import (
 	"fmt"
+	"net"
+	"runtime"
 	"strings"
 	"sync"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -28,10 +31,11 @@ const (
 	defaultProxyBypassLocal = "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;<local>"
 )
 
-// internetPerConnOption matches Win32 INTERNET_PER_CONN_OPTIONW (both amd64 and 386).
+// internetPerConnOption matches Win32 INTERNET_PER_CONN_OPTIONW across 386/arm (12B) and amd64/arm64 (16B).
+// Using uint64 for Value matches the C union containing 8-byte FILETIME (align 4 on 32-bit, align 8 on 64-bit).
 type internetPerConnOption struct {
 	Option uint32
-	Value  uintptr // Union: DWORD or LPWSTR (pointer-sized on 32-bit, 8-byte aligned on 64-bit; matches Go struct alignment)
+	Value  uint64
 }
 
 // internetPerConnOptionList matches Win32 INTERNET_PER_CONN_OPTION_LISTW.
@@ -153,6 +157,8 @@ func queryWinInetFlags() (uint32, bool) {
 		uintptr(unsafe.Pointer(&list)),
 		uintptr(unsafe.Pointer(&sz)),
 	)
+	runtime.KeepAlive(&opts)
+	runtime.KeepAlive(&list)
 	if ret == 0 {
 		return 0, false
 	}
@@ -190,10 +196,10 @@ func applyWinInetPerConnection(snap ProxySnapshot) error {
 	}
 
 	opts := [4]internetPerConnOption{
-		{Option: perConnFlags, Value: uintptr(flags)},
-		{Option: perConnProxyServer, Value: uintptr(unsafe.Pointer(srvPtr))},
-		{Option: perConnProxyBypass, Value: uintptr(unsafe.Pointer(bypassPtr))},
-		{Option: perConnAutoConfigURL, Value: uintptr(unsafe.Pointer(pacPtr))},
+		{Option: perConnFlags, Value: uint64(flags)},
+		{Option: perConnProxyServer, Value: uint64(uintptr(unsafe.Pointer(srvPtr)))},
+		{Option: perConnProxyBypass, Value: uint64(uintptr(unsafe.Pointer(bypassPtr)))},
+		{Option: perConnAutoConfigURL, Value: uint64(uintptr(unsafe.Pointer(pacPtr)))},
 	}
 	list := internetPerConnOptionList{
 		Size:        uint32(unsafe.Sizeof(internetPerConnOptionList{})),
@@ -208,6 +214,11 @@ func applyWinInetPerConnection(snap ProxySnapshot) error {
 		uintptr(unsafe.Pointer(&list)),
 		uintptr(list.Size),
 	)
+	runtime.KeepAlive(srvPtr)
+	runtime.KeepAlive(bypassPtr)
+	runtime.KeepAlive(pacPtr)
+	runtime.KeepAlive(&opts)
+	runtime.KeepAlive(&list)
 	if ret == 0 {
 		return fmt.Errorf("InternetSetOptionW(PER_CONNECTION_OPTION) failed: %v", callErr)
 	}
@@ -249,6 +260,28 @@ func (m *SystemProxyManager) Apply(proxyAddr string) error {
 		snap, err := m.store.Read()
 		if err != nil {
 			return fmt.Errorf("tunnel: failed to snapshot existing Windows system proxy (refusing to overwrite): %w", err)
+		}
+		// Never capture a dead crashed loopback proxy (e.g. leftover 127.0.0.1:20809) as the original snapshot,
+		// otherwise Disconnect would restore the dead proxy and permanently break host internet!
+		if snap.Enable != 0 && strings.TrimSpace(snap.Server) != "" {
+			if targets, allLoop := extractLoopbackProxyTargets(snap.Server); allLoop && len(targets) > 0 {
+				anyAlive := false
+				for _, addr := range targets {
+					if conn, derr := net.DialTimeout("tcp", addr, 250*time.Millisecond); derr == nil {
+						_ = conn.Close()
+						anyAlive = true
+						break
+					}
+				}
+				if !anyAlive {
+					snap.Enable = 0
+					snap.Server = ""
+					snap.RawFlags &^= proxyTypeProxy
+					if snap.RawFlags == 0 {
+						snap.RawFlags = proxyTypeDirect
+					}
+				}
+			}
 		}
 		m.snapshot = snap
 		m.hasSnapshot = true

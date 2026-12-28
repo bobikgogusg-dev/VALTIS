@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"valtis-next/backend/i18n"
@@ -35,6 +36,9 @@ func (s *CoreService) ensurePatchModules() {
 	}
 	if s.crashRep == nil {
 		s.crashRep = telemetry.NewReporter(ClientVersion)
+		if s.loadedCrashOptIn != nil {
+			s.crashRep.SetOptIn(*s.loadedCrashOptIn)
+		}
 	}
 	if s.serverPool == nil {
 		s.serverPool = pool.New(s.pingEngine)
@@ -111,12 +115,13 @@ func (s *CoreService) SendCrashReport(endpointURL string) error {
 	return s.crashRep.SendReport(endpointURL)
 }
 
-// GetServerPool returns pool nodes with live latency, success rate, and BestNow indicator.
+// GetServerPool returns pool nodes with live latency, success rate, and BestNow indicator
+// (redacting locked-IP addresses/URIs on output while allowing internal health checks to reach real targets).
 func (s *CoreService) GetServerPool() []pool.Node {
 	s.ensureFeatures()
 	s.ensurePatchModules()
 	s.syncPoolNodes()
-	return s.serverPool.Nodes()
+	return s.redactPoolNodes(s.serverPool.Nodes())
 }
 
 // RefreshServerPoolHealth probes all servers in the pool and recomputes the BestNow server.
@@ -124,34 +129,52 @@ func (s *CoreService) RefreshServerPoolHealth() []pool.Node {
 	s.ensureFeatures()
 	s.ensurePatchModules()
 	s.syncPoolNodes()
-	return s.serverPool.HealthCheckAll()
+	return s.redactPoolNodes(s.serverPool.HealthCheckAll())
+}
+
+func (s *CoreService) redactPoolNodes(nodes []pool.Node) []pool.Node {
+	if len(nodes) == 0 {
+		return nodes
+	}
+	s.mu.RLock()
+	lockedIDs := make(map[string]bool, len(s.profiles))
+	for _, p := range s.profiles {
+		if s.isSubIPLockedLocked(p.SubID) {
+			lockedIDs[p.ID] = true
+		}
+	}
+	s.mu.RUnlock()
+	out := make([]pool.Node, len(nodes))
+	for i, n := range nodes {
+		if lockedIDs[n.ID] {
+			addrHost := n.Address
+			if idx := strings.LastIndex(addrHost, ":"); idx > 0 {
+				addrHost = addrHost[:idx]
+			}
+			n.Name = scrubLockedProfileName(n.Name, addrHost)
+			n.URI = ""
+			n.Address = "IP скрыт владельцем"
+		}
+		out[i] = n
+	}
+	return out
 }
 
 func (s *CoreService) syncPoolNodes() {
 	s.mu.RLock()
 	profs := append([]Profile(nil), s.profiles...)
-	lockedSubs := make(map[string]bool, len(s.subscriptions))
-	for _, sub := range s.subscriptions {
-		if sub.HideServerIP {
-			lockedSubs[sub.ID] = true
-		}
-	}
 	s.mu.RUnlock()
 
 	nodes := make([]pool.Node, 0, len(profs))
 	for _, p := range profs {
-		name := p.Name
-		rawURI := p.RawURI
-		addr := fmt.Sprintf("%s:%d", p.Address, p.Port)
-		if p.SubID != "" && lockedSubs[p.SubID] {
-			name = scrubLockedProfileName(name, p.Address)
-			rawURI = ""
-			addr = "IP скрыт владельцем"
+		addr := ""
+		if p.Address != "" && p.Port > 0 {
+			addr = fmt.Sprintf("%s:%d", p.Address, p.Port)
 		}
 		nodes = append(nodes, pool.Node{
 			ID:        p.ID,
-			Name:      name,
-			URI:       rawURI,
+			Name:      p.Name,
+			URI:       p.RawURI,
 			Address:   addr,
 			Region:    p.Country,
 			LatencyMs: float64(p.LatencyMs),

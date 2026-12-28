@@ -24,7 +24,7 @@ func TestParseSubscriptionAllSchemesAndEdgeCases(t *testing.T) {
 	psk := base64.RawURLEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
 
 	bundle := "# VALTIS test sub\n" +
-		"valtis-aegis://11111111-2222-3333-4444-555555555555@de.example.com:443?pbk=" + pub + "&psk=" + psk + "&seed=42&gear=xhttp-reality#🇩🇪 Frankfurt\n" +
+		"valtis-aegis://11111111-2222-3333-4444-555555555555@de.example.com:443?pbk=" + pub + "&psk=" + psk + "&seed=42&gear=xhttp-reality#\U0001F1E9\U0001F1EA Frankfurt\n" +
 		"valtis-aegis://11111111-2222-3333-4444-555555555555@pl.example.com:443?pbk=" + pub + "&gear=vision-reality&battery=1#Польша\n" +
 		"anytls://secretpass@nl.example.com:443?sni=www.microsoft.com#NL-1\n" +
 		"vless://11111111-2222-3333-4444-555555555555@us.example.com:443?security=reality&pbk=" + pub + "&fp=random&flow=xtls-rprx-vision-udp443#USA\n" +
@@ -101,7 +101,7 @@ func TestFetchSubscriptionHWIDAndUnwrapAndPersistence(t *testing.T) {
 	}
 
 	// Test additional protocols: VMess, Trojan, TUIC, SOCKS5
-	vmessJSON := `{"v":"2","ps":"🇯🇵 Tokyo","add":"jp.example.com","port":"443","id":"11111111-2222-3333-4444-555555555555","net":"ws","tls":"tls","sni":"jp.example.com","path":"/ws"}`
+	vmessJSON := "{\"v\":\"2\",\"ps\":\"\U0001F1EF\U0001F1F5 Tokyo\",\"add\":\"jp.example.com\",\"port\":\"443\",\"id\":\"11111111-2222-3333-4444-555555555555\",\"net\":\"ws\",\"tls\":\"tls\",\"sni\":\"jp.example.com\",\"path\":\"/ws\"}"
 	extra := "vmess://" + base64.StdEncoding.EncodeToString([]byte(vmessJSON)) + "\n" +
 		"trojan://pass123@de.example.com:443?sni=de.example.com&type=ws&path=/tr#Germany-Trojan\n" +
 		"tuic://11111111-2222-3333-4444-555555555555:pw@nl.example.com:443?sni=nl.example.com#NL-TUIC\n" +
@@ -116,8 +116,8 @@ func TestFetchSubscriptionHWIDAndUnwrapAndPersistence(t *testing.T) {
 	srv := newMockSubServer(t, func(hwidVal, uaVal string) (string, string) {
 		gotHWID = hwidVal
 		gotUA = uaVal
-		body := "vless://11111111-2222-3333-4444-555555555555@de.example.com:443?security=reality&pbk=" + pub + "#🇩🇪 Germany\n" +
-			"vless://11111111-2222-3333-4444-555555555555@nl.example.com:443?security=reality&pbk=" + pub + "#🇳🇱 Netherlands\n"
+		body := "vless://11111111-2222-3333-4444-555555555555@de.example.com:443?security=reality&pbk=" + pub + "#\U0001F1E9\U0001F1EA Germany\n" +
+			"vless://11111111-2222-3333-4444-555555555555@nl.example.com:443?security=reality&pbk=" + pub + "#\U0001F1F3\U0001F1F1 Netherlands\n"
 		return "base64:" + base64.StdEncoding.EncodeToString([]byte("ValtisDemoSub")), base64.StdEncoding.EncodeToString([]byte(body))
 	})
 	defer srv.Close()

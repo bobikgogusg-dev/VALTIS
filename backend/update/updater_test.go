@@ -20,32 +20,36 @@ func TestUpdaterCoreAndErrorPaths(t *testing.T) {
 	payload := []byte("update-bin-v2")
 	sum := sha256.Sum256(payload)
 
-	binSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	var mBytes []byte
+	mux := http.NewServeMux()
+	mux.HandleFunc("/bin", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(payload)
-	}))
-	defer binSrv.Close()
+	})
+	mux.HandleFunc("/manifest.json", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(mBytes)
+	})
+	srv := httptest.NewTLSServer(mux)
+	defer srv.Close()
 
 	m := Manifest{
 		Version:     "2.0.0",
-		DownloadURL: binSrv.URL,
+		DownloadURL: srv.URL + "/bin",
 		SHA256:      hex.EncodeToString(sum[:]),
 	}
 	if err := SignManifest(priv, &m); err != nil {
 		t.Fatal(err)
 	}
-	mBytes, _ := json.Marshal(m)
-	manSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write(mBytes)
-	}))
-	defer manSrv.Close()
+	mBytes, _ = json.Marshal(m)
 
 	// Empty channel -> clean no-op
 	u := NewUpdater("1.0.0", "", "", 0)
+	u.allowLoopbackForTest = true
+	u.httpClient = srv.Client()
 	if res, err := u.Check(); err != nil || res.UpdateAvailable {
 		t.Fatalf("empty channel Check failed: %+v err=%v", res, err)
 	}
 
-	u.SetChannel(manSrv.URL, m.PublicKey)
+	u.SetChannel(srv.URL+"/manifest.json", m.PublicKey)
 	res, err := u.Check()
 	if err != nil || !res.UpdateAvailable || !res.Verified {
 		t.Fatalf("Check failed: %+v err=%v", res, err)
@@ -72,7 +76,7 @@ func TestUpdaterCoreAndErrorPaths(t *testing.T) {
 	if err := VerifyManifest(bad, m.PublicKey); !errors.Is(err, ErrInvalidManifestSignature) {
 		t.Fatalf("expected ErrInvalidManifestSignature, got %v", err)
 	}
-	mBadHash := Manifest{Version: "2.0.1", DownloadURL: binSrv.URL, SHA256: "0000000000000000000000000000000000000000000000000000000000000000"}
+	mBadHash := Manifest{Version: "2.0.1", DownloadURL: srv.URL + "/bin", SHA256: "0000000000000000000000000000000000000000000000000000000000000000"}
 	_ = SignManifest(priv, &mBadHash)
 	u.SetPostInstallVerifier(nil)
 	if err := u.Apply(mBadHash, dst); !errors.Is(err, ErrHashMismatchRolledBack) {

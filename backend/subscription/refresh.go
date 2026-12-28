@@ -91,14 +91,14 @@ func (r *Refresher) NextRefreshInterval() time.Duration {
 	return time.Duration(baseSec+offset) * time.Second
 }
 
-// ValidateEntries enforces minimum 1 valid profile with non-empty URI scheme and address.
+// ValidateEntries enforces minimum 1 valid profile (supports standard URIs, JSON/Clash configs, and hidden-IP profiles).
 func ValidateEntries(entries []Entry) error {
 	if len(entries) == 0 {
 		return ErrEmptySubscription
 	}
 	validCount := 0
 	for _, e := range entries {
-		if strings.Contains(e.RawURI, "://") && strings.TrimSpace(e.Address) != "" {
+		if strings.TrimSpace(e.ID) != "" && (strings.Contains(e.RawURI, "://") || strings.TrimSpace(e.Name) != "" || strings.TrimSpace(e.Address) != "") {
 			validCount++
 		}
 	}

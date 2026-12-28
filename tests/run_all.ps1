@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 $root = Resolve-Path "$PSScriptRoot\.."
 Set-Location $root
 
-$tags = 'with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,badlinkname'
+$tags = 'with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,with_external_windivert,with_external_usbip_drivers,badlinkname'
 $suites = @(
     @{ Name = '1. DPI-sim'; Path = './tests/dpi-sim/...' },
     @{ Name = '2. ML-sim (1D-CNN <= 55%)'; Path = './tests/ml-sim/...' },

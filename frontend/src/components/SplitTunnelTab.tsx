@@ -6,6 +6,7 @@ import {
   UpdateSplitTunnel,
 } from '../../wailsjs/valtis-next/backend/core/coreservice'
 import type { RunningProcess, SplitTunnelState } from '../../wailsjs/valtis-next/backend/core/models'
+import { useServersStore } from '../stores/useServersStore'
 
 const MODES = [
   { id: 'off', label: 'Off', desc: 'Весь трафик через VPN' },
@@ -19,13 +20,46 @@ export const SplitTunnelTab: React.FC = () => {
   const [query, setQuery] = useState('')
   const [manual, setManual] = useState('')
   const [msg, setMsg] = useState('')
+  const [msgErr, setMsgErr] = useState(false)
+  const [loadErr, setLoadErr] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [refreshingProcs, setRefreshingProcs] = useState(false)
+
+  const profiles = useServersStore((s) => s.profiles)
+  const subscriptions = useServersStore((s) => s.subscriptions)
+  const activeProfileId = useServersStore((s) => s.activeProfileId)
+  const activeOwnerRoutingLocked = useMemo(() => {
+    const p = profiles.find((x) => x.id === activeProfileId)
+    if (!p?.subId) return false
+    const sub = subscriptions.find((s) => s.id === p.subId)
+    return Boolean(sub?.ownerPolicy?.lockRouting)
+  }, [profiles, subscriptions, activeProfileId])
 
   const load = useCallback(async () => {
+    setLoadErr('')
     try {
-      const [st, running] = await Promise.all([GetSplitTunnel(), ListRunningProcesses()])
+      const [st, running] = await Promise.all([
+        GetSplitTunnel(),
+        ListRunningProcesses().catch(() => [] as RunningProcess[]),
+      ])
       setCfg(st)
       setProcs(running || [])
-    } catch {}
+    } catch (e: unknown) {
+      setLoadErr(e instanceof Error ? e.message : String(e))
+    }
+  }, [])
+
+  const refreshProcesses = useCallback(async () => {
+    setRefreshingProcs(true)
+    try {
+      const running = await ListRunningProcesses()
+      setProcs(running || [])
+    } catch (e: unknown) {
+      setMsgErr(true)
+      setMsg(`Не удалось обновить список процессов: ${e instanceof Error ? e.message : String(e)}`)
+    } finally {
+      setRefreshingProcs(false)
+    }
   }, [])
 
   useEffect(() => {
@@ -46,8 +80,10 @@ export const SplitTunnelTab: React.FC = () => {
     return procs.filter((p) => p.name.toLowerCase().includes(q))
   }, [procs, query])
 
+  const effectiveLocked = Boolean(cfg?.locked || activeOwnerRoutingLocked)
+
   const toggleProc = (name: string) => {
-    if (!cfg || cfg.locked) return
+    if (!cfg || effectiveLocked) return
     const low = name.toLowerCase()
     const next = selectedSet.has(low)
       ? (cfg.processes || []).filter((p) => p.toLowerCase() !== low)
@@ -56,7 +92,7 @@ export const SplitTunnelTab: React.FC = () => {
   }
 
   const addManual = () => {
-    if (!cfg || cfg.locked || !manual.trim()) return
+    if (!cfg || effectiveLocked || !manual.trim()) return
     const v = manual.trim()
     if (!selectedSet.has(v.toLowerCase())) {
       setCfg({ ...cfg, processes: [...(cfg.processes || []), v] })
@@ -65,18 +101,40 @@ export const SplitTunnelTab: React.FC = () => {
   }
 
   const handleSave = async () => {
-    if (!cfg) return
+    if (!cfg || effectiveLocked || saving) return
+    if (cfg.mode === 'on' && (cfg.processes || []).length === 0) {
+      setMsgErr(true)
+      setMsg('Для режима «Only Selected (On)» выберите хотя бы одно приложение или переключите режим на Off.')
+      return
+    }
+    setSaving(true)
     setMsg('')
+    setMsgErr(false)
     try {
       const updated = await UpdateSplitTunnel(cfg)
       setCfg(updated)
       setMsg('Split Tunneling сохранен в split_tunnel.json (Hot Reload).')
     } catch (e: unknown) {
+      setMsgErr(true)
       setMsg(e instanceof Error ? e.message : String(e))
+    } finally {
+      setSaving(false)
     }
   }
 
-  if (!cfg) return null
+  if (!cfg) {
+    if (loadErr) {
+      return (
+        <div className="vt-panel rounded-xl p-4 space-y-2 text-xs">
+          <div className="text-rose-300 font-mono">Не удалось загрузить Split Tunneling: {loadErr}</div>
+          <button type="button" onClick={() => void load()} className="vt-btn vt-btn-secondary px-3 py-1.5">
+            Повторить
+          </button>
+        </div>
+      )
+    }
+    return <div className="py-6 text-xs text-[#94A3B8]">Загрузка Split Tunneling...</div>
+  }
 
   return (
     <div className="space-y-4 text-xs">
@@ -85,20 +143,20 @@ export const SplitTunnelTab: React.FC = () => {
           <div className="flex items-center gap-2 text-sm font-semibold text-valtis-cyan">
             <Split className="w-4 h-4" />
             <span>Split Tunneling (Windows WFP ALE_APP_ID + sing-box)</span>
-            {cfg.locked && (
+            {effectiveLocked && (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/35 text-amber-200 text-[10px] font-mono">
-                <Lock className="w-3 h-3" /> Provider locked
+                <Lock className="w-3 h-3" /> {cfg.locked ? 'Provider locked' : 'Заблокировано владельцем подписки'}
               </span>
             )}
           </div>
           <button
             type="button"
-            disabled={cfg.locked}
+            disabled={effectiveLocked || saving}
             onClick={() => void handleSave()}
             className="vt-btn vt-btn-primary px-3.5 py-1.5"
           >
             <Save className="w-3.5 h-3.5" />
-            <span>Сохранить</span>
+            <span>{saving ? 'Сохранение...' : 'Сохранить'}</span>
           </button>
         </div>
 
@@ -107,7 +165,7 @@ export const SplitTunnelTab: React.FC = () => {
             <button
               key={m.id}
               type="button"
-              disabled={cfg.locked}
+              disabled={effectiveLocked}
               onClick={() => setCfg({ ...cfg, mode: m.id })}
               className={`text-left p-3 rounded-xl border transition-all disabled:opacity-40 ${
                 cfg.mode === m.id
@@ -121,7 +179,17 @@ export const SplitTunnelTab: React.FC = () => {
           ))}
         </div>
 
-        {msg && <div className="p-2 rounded-xl bg-black/50 border border-white/10 font-mono text-[11px] text-valtis-mint">{msg}</div>}
+        {msg && (
+          <div
+            className={`p-2 rounded-xl border font-mono text-[11px] ${
+              msgErr
+                ? 'bg-rose-500/10 border-rose-500/40 text-rose-300'
+                : 'bg-black/50 border-white/10 text-valtis-mint'
+            }`}
+          >
+            {msg}
+          </div>
+        )}
       </section>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -131,14 +199,20 @@ export const SplitTunnelTab: React.FC = () => {
           <div className="flex gap-1.5">
             <input
               value={manual}
-              disabled={cfg.locked}
+              disabled={effectiveLocked}
               onChange={(e) => setManual(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  addManual()
+                }
+              }}
               placeholder="Добавить вручную (chrome.exe, steam.exe)..."
               className="flex-1 p-2 rounded-xl bg-valtis-bg border border-valtis-cyan/25 font-mono text-white disabled:opacity-40"
             />
             <button
               type="button"
-              disabled={cfg.locked}
+              disabled={effectiveLocked}
               onClick={addManual}
               className="px-3 py-2 rounded-xl bg-valtis-cyan/20 hover:bg-valtis-cyan/30 border border-valtis-cyan/40 text-valtis-cyan disabled:opacity-40"
             >
@@ -154,7 +228,7 @@ export const SplitTunnelTab: React.FC = () => {
                   <span className="text-white truncate">{p}</span>
                   <button
                     type="button"
-                    disabled={cfg.locked}
+                    disabled={effectiveLocked}
                     onClick={() => toggleProc(p)}
                     className="text-slate-400 hover:text-rose-400 disabled:opacity-40"
                   >
@@ -169,13 +243,14 @@ export const SplitTunnelTab: React.FC = () => {
         {/* Live running Windows processes */}
         <section className="vt-panel rounded-xl p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-semibold text-valtis-cyan">Запущенные процессы Windows ({filteredProcs.length})</span>
+            <span className="text-sm font-semibold text-valtis-cyan">Запущенные процессы ({filteredProcs.length})</span>
             <button
               type="button"
-              onClick={() => void load()}
-              className="p-1.5 rounded-lg bg-white/5 hover:bg-valtis-cyan/15 text-slate-300 hover:text-valtis-cyan"
+              disabled={refreshingProcs}
+              onClick={() => void refreshProcesses()}
+              className="p-1.5 rounded-lg bg-white/5 hover:bg-valtis-cyan/15 text-slate-300 hover:text-valtis-cyan disabled:opacity-40"
             >
-              <RefreshCw className="w-3.5 h-3.5" />
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshingProcs ? 'animate-spin' : ''}`} />
             </button>
           </div>
           <div className="relative">
@@ -198,7 +273,7 @@ export const SplitTunnelTab: React.FC = () => {
                   <span className="flex items-center gap-2 min-w-0">
                     <input
                       type="checkbox"
-                      disabled={cfg.locked}
+                      disabled={effectiveLocked}
                       checked={checked}
                       onChange={() => toggleProc(p.name)}
                       className="accent-valtis-cyan"

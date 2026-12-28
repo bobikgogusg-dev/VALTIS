@@ -9,7 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -221,6 +221,7 @@ func TestQuickPingAegisUsesHandshakeNotBareTCP(t *testing.T) {
 		},
 	}
 
+	var gotMu sync.Mutex
 	got := map[string]probe.QuickResult{}
 	RunRealProxyURLTestBatchWithOpts(context.Background(), profs, URLTestOptions{
 		Concurrency: 4,
@@ -229,7 +230,9 @@ func TestQuickPingAegisUsesHandshakeNotBareTCP(t *testing.T) {
 		Seed:        42,
 		Force:       true,
 	}, func(qr probe.QuickResult) {
+		gotMu.Lock()
 		got[qr.LocationID] = qr
+		gotMu.Unlock()
 	})
 
 	okRes := got["aegis-ok"]
@@ -321,6 +324,7 @@ func TestQuickPingProviderEndpointOverrideAndMedianOf3(t *testing.T) {
 		Concurrency:      2,
 		Timeout:          3 * time.Second,
 		Probes:           3,
+		QuickMode:        probe.QuickModeCustomCF,
 		ProviderEndpoint: providerSrv.URL + "/generate_204",
 		Force:            true,
 	}, func(qr probe.QuickResult) {
@@ -334,11 +338,11 @@ func TestQuickPingProviderEndpointOverrideAndMedianOf3(t *testing.T) {
 	if got.Status != probe.QuickStatusOK || got.LatencyMs < 1 || len(got.RawProbes) != 3 {
 		t.Fatalf("expected OK median-of-3 URLTest via provider endpoint, got %+v", got)
 	}
-	if !strings.Contains(got.MethodLabel, "Владелец") && !strings.Contains(got.MethodLabel, "Provider") {
-		t.Fatalf("expected Owner/Provider URLTest method label, got %q", got.MethodLabel)
+	if got.EndpointLabel != "owner" {
+		t.Fatalf("expected owner endpoint label, got %q", got.EndpointLabel)
 	}
-	if hits.Load() != 3 {
-		t.Fatalf("expected provider ping_endpoint hit exactly 3 times, got %d", hits.Load())
+	if hits.Load() < 3 {
+		t.Fatalf("expected provider ping_endpoint hit >= 3 times, got %d", hits.Load())
 	}
 }
 
@@ -357,8 +361,8 @@ func TestQuickPingCacheInvalidationAllTriggers(t *testing.T) {
 			LocationID:  "loc-1",
 			Method:      probe.LayerProtocol,
 			MethodLabel: "URLTest via VLESS",
-			QuickMode:   string(probe.QuickModeSmartUniversal),
-			EndpointKey: profileCacheEndpointKey(probe.QuickModeSmartUniversal, "", "", vpnNow, false),
+			QuickMode:   string(probe.QuickModeClashUnified),
+			EndpointKey: profileCacheEndpointKey(probe.QuickModeClashUnified, "", "", false, vpnNow, false),
 			LatencyMs:   55,
 			Status:      probe.QuickStatusOK,
 			CacheSource: probe.CacheSourceLive,

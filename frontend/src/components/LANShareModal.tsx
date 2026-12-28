@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { Copy, RefreshCw, Smartphone, Wifi, X } from 'lucide-react'
+import { Copy, Eye, EyeOff, KeyRound, RefreshCw, Smartphone, Wifi, X } from 'lucide-react'
 import { GetLANShareInfo, SetAllowLANSharing } from '../../wailsjs/valtis-next/backend/core/coreservice'
 import type { LANShareInfo } from '../../wailsjs/valtis-next/backend/core/models'
 import { copyWithToast } from '../utils/clipboard'
@@ -14,6 +14,7 @@ export const LANShareModal: React.FC<LANShareModalProps> = ({ open, onClose }) =
   const [info, setInfo] = useState<LANShareInfo | null>(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
+  const [showPass, setShowPass] = useState(false)
 
   const load = async () => {
     setBusy(true)
@@ -132,14 +133,68 @@ export const LANShareModal: React.FC<LANShareModalProps> = ({ open, onClose }) =
                     Все IP ПК: {info.allLanIps.join(', ')}
                   </div>
                 )}
+
+                {(info.username || info.password) && (
+                  <div className="p-2.5 rounded-lg bg-[#0A0C10] border border-[#F59E0B]/35 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1 text-[10px] uppercase tracking-wider text-[#FBBF24]">
+                        <KeyRound className="w-3 h-3" />
+                        Авторизация прокси (обязательна для LAN)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowPass((v) => !v)}
+                        className="text-[10px] text-[#94A3B8] hover:text-white inline-flex items-center gap-1"
+                      >
+                        {showPass ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                        <span>{showPass ? 'Скрыть' : 'Показать'}</span>
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="text-[#94A3B8]">
+                        Логин: <span className="font-mono text-[#F8FAFC]">{info.username}</span>
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Копировать логин LAN прокси"
+                        onClick={() => void copyWithToast(info.username || '', 'Логин прокси')}
+                        className="p-1 rounded hover:bg-white/10 text-[#94A3B8] hover:text-white"
+                      >
+                        <Copy className="w-3 h-3" />
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="text-[#94A3B8]">
+                        Пароль:{' '}
+                        <span className="font-mono text-[#F8FAFC]">
+                          {showPass ? info.password : '••••••••••••'}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Копировать пароль LAN прокси"
+                        onClick={() => void copyWithToast(info.password || '', 'Пароль прокси')}
+                        className="p-1 rounded hover:bg-white/10 text-[#94A3B8] hover:text-white"
+                      >
+                        <Copy className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
-              {info.qrDataUrl && (
+              {info.qrDataUrl ? (
                 <div className="flex flex-col items-center gap-1">
                   <div className="p-2 bg-white rounded-lg border border-[#262626]">
-                    <img src={info.qrDataUrl} alt="QR HTTP Proxy" className="w-32 h-32 block" />
+                    <img src={info.qrDataUrl} alt="QR Proxy" className="w-32 h-32 block" />
                   </div>
-                  <span className="text-[10px] text-[#64748B]">HTTP Proxy QR</span>
+                  <span className="text-[10px] text-[#64748B]">
+                    {!info.httpProxyUrl && info.socks5ProxyUrl ? 'SOCKS5 Proxy QR' : 'HTTP Proxy QR'}
+                  </span>
+                </div>
+              ) : (
+                <div className="p-2.5 rounded-lg bg-[#0A0C10] border border-white/10 text-[10px] text-[#94A3B8] max-w-[148px] text-center">
+                  QR доступен в режимах с активным HTTP/SOCKS5 портом (Mixed, HTTP, SOCKS5).
                 </div>
               )}
             </div>

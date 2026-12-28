@@ -21,20 +21,29 @@ func (s *CoreService) GetDeviceFingerprint() adapt.DeviceFingerprint {
 // CompareLocationWithPeer runs cross-device differential diagnosis for a location (Invariant #15).
 func (s *CoreService) CompareLocationWithPeer(profileID string, peer adapt.DeviceProbeSummary) adapt.ComparisonVerdict {
 	s.ensureProbeEngine()
-	local := adapt.DeviceProbeSummary{DeviceName: "This PC"}
-	if pr := s.probeOrch.GetResult(profileID); pr != nil {
-		local.Protocol = pr.Protocol
-		local.TCPOK = pr.LocationAlive
-		local.TLSOK = pr.LocationAlive
-		local.ProtoOK = pr.ProtocolWorking
-		local.LatencyMs = pr.LatencyMs
-		for _, l := range pr.Layers {
-			if l.Layer == "TCP" {
-				local.TCPOK = l.Success
-			}
-			if l.Layer == "TLS" {
-				local.TLSOK = l.Success
-			}
+	pr := s.probeOrch.GetResult(profileID)
+	if pr == nil {
+		return adapt.ComparisonVerdict{
+			Diverged:   false,
+			CauseCode:  "not_tested_locally",
+			Summary:    "Локация еще не проверялась на этом ПК",
+			Suggestion: "Запустите проверку пинга или полную диагностику локации перед сравнением",
+		}
+	}
+	local := adapt.DeviceProbeSummary{
+		DeviceName: "This PC",
+		Protocol:   pr.Protocol,
+		TCPOK:      pr.LocationAlive,
+		TLSOK:      pr.LocationAlive,
+		ProtoOK:    pr.ProtocolWorking,
+		LatencyMs:  pr.LatencyMs,
+	}
+	for _, l := range pr.Layers {
+		if l.Layer == "TCP" {
+			local.TCPOK = l.Success
+		}
+		if l.Layer == "TLS" {
+			local.TLSOK = l.Success
 		}
 	}
 	return adapt.CompareDevices(local, peer)

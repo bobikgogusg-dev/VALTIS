@@ -8,10 +8,11 @@ import { TactileButton, ToggleSwitch } from './ui/Controls'
 import { Tooltip } from './ui/Tooltip'
 
 const SOUND_PRESETS: { id: SoundPreset; label: string; desc: string }[] = [
+  { id: 'glass', label: 'Glass (по умолч.)', desc: 'Кристальный студийный CC0' },
+  { id: 'soft', label: 'Soft', desc: 'Мягкий теплый студийный' },
   { id: 'minimal', label: 'Минимал', desc: 'Четкий короткий сигнал' },
-  { id: 'soft', label: 'Soft', desc: 'Мягкий теплый тон' },
   { id: 'tech', label: 'Tech', desc: 'Футуристичный цифровой' },
-  { id: 'classic', label: 'Classic', desc: 'Классический аккорд' },
+  { id: 'classic', label: 'Classic', desc: 'Чистый студийный аккорд' },
   { id: 'silent', label: 'Тихо', desc: 'Без встроенных звуков' },
 ]
 
@@ -19,7 +20,9 @@ const SOUND_EVENTS: { id: SoundKind; label: string; desc: string }[] = [
   { id: 'connect', label: 'Старт подключения', desc: 'Клик при нажатии Подключить' },
   { id: 'connected', label: 'Успешное подключение', desc: 'Туннель поднят (CONNECTED)' },
   { id: 'disconnect', label: 'Отключение VPN', desc: 'Остановка туннеля' },
-  { id: 'error', label: 'Ошибка / конфликт', desc: 'Сбой подключения или сети' },
+  { id: 'switch', label: 'Переключение локации', desc: 'Быстрый переход на другой сервер (1 клик)' },
+  { id: 'announcement', label: 'Объявление владельца ключа', desc: 'Новое важное сообщение на колокольчике' },
+  { id: 'error', label: 'Ошибка / конфликт', desc: 'Сбой подключения, сети или запрет владельца' },
   { id: 'subscription', label: 'Обновление подписки', desc: 'Синхронизация локаций' },
   { id: 'degradation', label: 'Предупреждение / авто-смена', desc: 'Деградация узла или TUN' },
 ]
@@ -50,7 +53,32 @@ export const NotificationsTab: React.FC = () => {
 
   const [uploadingEv, setUploadingEv] = useState<string | null>(null)
   const [templateDrafts, setTemplateDrafts] = useState<Record<string, string>>({})
+  const [durationDraft, setDurationDraft] = useState<number>(cfg.toastDurationSec || 4)
+  const [volumeDraft, setVolumeDraft] = useState<number>(cfg.soundVolume ?? 75)
+  const sliderTimerRef = useRef<number | null>(null)
   const fileInputRefs = useRef<Record<string, HTMLInputElement | null>>({})
+
+  useEffect(() => {
+    setDurationDraft(cfg.toastDurationSec || 4)
+  }, [cfg.toastDurationSec])
+
+  useEffect(() => {
+    setVolumeDraft(cfg.soundVolume ?? 75)
+  }, [cfg.soundVolume])
+
+  useEffect(() => {
+    return () => {
+      if (sliderTimerRef.current !== null) window.clearTimeout(sliderTimerRef.current)
+    }
+  }, [])
+
+  const scheduleSliderPatch = (patch: Partial<NotificationSettings>) => {
+    if (sliderTimerRef.current !== null) window.clearTimeout(sliderTimerRef.current)
+    sliderTimerRef.current = window.setTimeout(() => {
+      sliderTimerRef.current = null
+      void applyUpdate(patch)
+    }, 220)
+  }
 
   useEffect(() => {
     void syncNotifications()
@@ -133,7 +161,7 @@ export const NotificationsTab: React.FC = () => {
         <div>
           <h2 className="text-sm font-semibold text-[#F8FAFC]">Уведомления и кастомные звуки</h2>
           <p className="text-[#94A3B8] mt-0.5">
-            Настройка Toast, уведомлений Windows, режима «Не беспокоить», 5 звуковых пресетов и загрузка своих аудиофайлов (.wav/.mp3/.ogg до 2 МБ).
+            Настройка Toast, уведомлений Windows, режима «Не беспокоить», 5 студийных CC0 звуковых пакетов (включены по умолчанию) и загрузка своих аудиофайлов (.wav/.mp3/.ogg до 2 МБ).
           </p>
         </div>
         <TactileButton
@@ -246,7 +274,7 @@ export const NotificationsTab: React.FC = () => {
               <label htmlFor="toast-duration-range" className="text-[#F8FAFC] font-medium">
                 Длительность показа Toast
               </label>
-              <span className="font-mono text-[11px] text-[var(--valtis-primary)]">{cfg.toastDurationSec || 4}с</span>
+              <span className="font-mono text-[11px] text-[var(--valtis-primary)]">{durationDraft}с</span>
             </div>
             <input
               id="toast-duration-range"
@@ -255,8 +283,12 @@ export const NotificationsTab: React.FC = () => {
               max={10}
               step={1}
               disabled={!initialized}
-              value={cfg.toastDurationSec || 4}
-              onChange={(e) => void applyUpdate({ toastDurationSec: Number(e.target.value) })}
+              value={durationDraft}
+              onChange={(e) => {
+                const n = Number(e.target.value)
+                setDurationDraft(n)
+                scheduleSliderPatch({ toastDurationSec: n })
+              }}
               className="w-full accent-[var(--valtis-primary)]"
             />
           </div>
@@ -286,10 +318,10 @@ export const NotificationsTab: React.FC = () => {
           />
         </div>
 
-        {/* 5 Presets */}
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+        {/* 6 Presets (5 Studio CC0 packs + Silent) */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
           {SOUND_PRESETS.map((p) => {
-            const active = (cfg.soundPreset || 'minimal') === p.id
+            const active = (cfg.soundPreset || 'glass') === p.id
             return (
               <button
                 key={p.id}
@@ -318,7 +350,7 @@ export const NotificationsTab: React.FC = () => {
             <label htmlFor="sound-volume-range" className="text-[11px] text-[#94A3B8]">
               Громкость звуков
             </label>
-            <span className="font-mono text-[11px] text-[#F8FAFC]">{cfg.soundVolume ?? 75}%</span>
+            <span className="font-mono text-[11px] text-[#F8FAFC]">{volumeDraft}%</span>
           </div>
           <input
             id="sound-volume-range"
@@ -327,8 +359,12 @@ export const NotificationsTab: React.FC = () => {
             max={100}
             step={5}
             disabled={!initialized}
-            value={cfg.soundVolume ?? 75}
-            onChange={(e) => void applyUpdate({ soundVolume: Number(e.target.value) })}
+            value={volumeDraft}
+            onChange={(e) => {
+              const n = Number(e.target.value)
+              setVolumeDraft(n)
+              scheduleSliderPatch({ soundVolume: n })
+            }}
             className="w-full accent-[var(--valtis-primary)]"
           />
         </div>
@@ -441,7 +477,7 @@ export const NotificationsTab: React.FC = () => {
 
       {/* Event Filters */}
       <div className="space-y-2">
-        <h3 className="text-[11px] font-semibold text-[#94A3B8] uppercase tracking-wider">События Windows-уведомлений</h3>
+        <h3 className="text-[11px] font-semibold text-[#94A3B8] uppercase tracking-wider">События уведомлений (Toast и Windows)</h3>
         <div className="vt-panel rounded-xl divide-y divide-white/[0.07]">
           {[
             { key: 'notifyConnect' as const, label: 'Подключение установлено', desc: 'При переходе в состояние CONNECTED' },
@@ -457,7 +493,7 @@ export const NotificationsTab: React.FC = () => {
               </div>
               <ToggleSwitch
                 checked={cfg[row.key]}
-                disabled={disabled || !cfg.windowsNative}
+                disabled={disabled}
                 ariaLabel={row.label}
                 onChange={(v) => void applyUpdate({ [row.key]: v })}
               />

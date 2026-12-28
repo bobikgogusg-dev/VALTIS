@@ -330,7 +330,16 @@ func BuildXrayConfigJSONWithOptions(p Profile, socksPort int, socksUser, socksPa
 	if scheme != "vless" && scheme != "trojan" {
 		return nil, fmt.Errorf("xray: unsupported scheme %q for xray sidecar", u.Scheme)
 	}
-	uid := strings.TrimSpace(u.User.Username())
+	uid := ""
+	if u.User != nil {
+		uid = u.User.Username()
+		if scheme == "trojan" {
+			if pw, hasPw := u.User.Password(); hasPw {
+				uid = uid + ":" + pw
+			}
+		}
+		uid = strings.TrimSpace(uid)
+	}
 	host := strings.TrimSpace(u.Hostname())
 	port := parsePortOr(u.Port(), 443)
 	if uid == "" || host == "" {
@@ -753,17 +762,81 @@ func isClientInboundTag(ts string) bool {
 //   - Drops any untrusted routing rules targeting freedom/direct outbounds (preventing direct-route leaks).
 //   - Enforces allowInsecure=false on all TLS outbounds, fixes Xray 26.x xmux mutual exclusion, and applies tuning.
 //   - Guarantees "socks-in" routes cleanly to the profile's primary balancerTag (or primary proxy outbound).
+func isLTEBalancerCandidate(tag string, selectorRaw any) bool {
+	if isLTEToken(tag) {
+		return true
+	}
+	if arr, ok := selectorRaw.([]any); ok && len(arr) > 0 {
+		allLTE := true
+		for _, item := range arr {
+			if !isLTEToken(asJSONString(item)) {
+				allLTE = false
+				break
+			}
+		}
+		return allLTE
+	}
+	return false
+}
+
+func isLTEToken(s string) bool {
+	low := strings.ToLower(strings.TrimSpace(s))
+	if low == "" {
+		return false
+	}
+	for _, kw := range []string{"lte", "лте", "mobile", "cellular", "whitelist", "белые", "белый", "4g", "5g"} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func getCIValue(m map[string]any, name string) (any, bool) {
+	if m == nil {
+		return nil, false
+	}
+	v, ok, _ := jsonFieldCI(m, name)
+	return v, ok
+}
+
+func getCIMap(m map[string]any, name string) (map[string]any, bool) {
+	v, ok := getCIValue(m, name)
+	if !ok || v == nil {
+		return nil, false
+	}
+	mm, ok := v.(map[string]any)
+	return mm, ok && mm != nil
+}
+
+func getCISlice(m map[string]any, name string) ([]any, bool) {
+	v, ok := getCIValue(m, name)
+	if !ok || v == nil {
+		return nil, false
+	}
+	sl, ok := v.([]any)
+	return sl, ok
+}
+
+func getCIString(m map[string]any, name string) string {
+	v, ok := getCIValue(m, name)
+	if !ok {
+		return ""
+	}
+	return asJSONString(v)
+}
+
 func buildHardenedFullXrayConfig(rawJSON string, socksPort int, socksUser, socksPass string, tuning *packet.TuningConfig) ([]byte, error) {
 	var doc map[string]any
 	if err := json.Unmarshal([]byte(rawJSON), &doc); err != nil {
 		return nil, fmt.Errorf("xray: invalid full json config: %w", err)
 	}
-	rawObs, ok := doc["outbounds"].([]any)
+	rawObs, ok := getCISlice(doc, "outbounds")
 	if !ok || len(rawObs) == 0 {
 		return nil, errors.New("xray: full json config missing outbounds")
 	}
 
-	// Sanitize outbounds: enforce allowInsecure=false, strip masterKeyLog, sanitize xmux, track freedom tags & primary proxy tag.
+	// Sanitize outbounds (case-insensitive): enforce allowInsecure=false, strip masterKeyLog, sanitize xmux, track freedom tags & primary proxy tag.
 	firstProxyTag := ""
 	freedomTags := map[string]bool{}
 	for i, it := range rawObs {
@@ -771,19 +844,20 @@ func buildHardenedFullXrayConfig(rawJSON string, socksPort int, socksUser, socks
 		if !ok || m == nil {
 			continue
 		}
-		proto := strings.ToLower(strings.TrimSpace(asJSONString(m["protocol"])))
-		tag := strings.TrimSpace(asJSONString(m["tag"]))
+		proto := strings.ToLower(strings.TrimSpace(getCIString(m, "protocol")))
+		tag := strings.TrimSpace(getCIString(m, "tag"))
 		if tag == "" {
 			tag = fmt.Sprintf("out-%d", i)
+			deleteKeyCI(m, "tag")
 			m["tag"] = tag
 		}
 		if proto == "freedom" {
-			freedomTags[tag] = true
+			freedomTags[strings.ToLower(tag)] = true
 		}
 		if firstProxyTag == "" && proto != "" && proto != "freedom" && proto != "blackhole" && proto != "dns" && proto != "loopback" {
 			firstProxyTag = tag
 		}
-		if ss, ok := m["streamSettings"].(map[string]any); ok {
+		if ss, ok := getCIMap(m, "streamSettings"); ok {
 			sanitizeStreamSettingsSecurity(ss, tuning)
 		}
 	}
@@ -791,24 +865,27 @@ func buildHardenedFullXrayConfig(rawJSON string, socksPort int, socksUser, socks
 		return nil, errors.New("xray: full json config contains no proxy outbound")
 	}
 
-	// Sanitize DNS block: drop geosite:/geoip:/ext: from domains, expectIPs, expectedIPs, unexpectedIPs.
-	if dnsObj, ok := doc["dns"].(map[string]any); ok {
-		if srvs, ok := dnsObj["servers"].([]any); ok {
+	// Sanitize DNS block (case-insensitive): drop geosite:/geoip:/ext: from domains, expectIPs, expectedIPs, unexpectedIPs.
+	var sanitizedDNS any
+	if dnsObj, ok := getCIMap(doc, "dns"); ok {
+		if srvs, ok := getCISlice(dnsObj, "servers"); ok {
 			cleanSrvs := make([]any, 0, len(srvs))
 			for _, sv := range srvs {
 				if sm, ok := sv.(map[string]any); ok {
 					dropServer := false
 					for _, dk := range []string{"domains", "expectIPs", "expectedIPs", "unexpectedIPs"} {
-						if vals, ok := sm[dk].([]any); ok && containsGeoAssetRef(vals) {
-							filtered := filterNonGeoStrings(vals)
-							if len(filtered) == 0 {
-								if dk == "domains" {
-									dropServer = true
-									break
+						if vals, ok := getCIValue(sm, dk); ok {
+							if sl, isSlice := vals.([]any); isSlice && containsGeoAssetRef(sl) {
+								filtered := filterNonGeoStrings(sl)
+								deleteKeyCI(sm, dk)
+								if len(filtered) == 0 {
+									if dk == "domains" {
+										dropServer = true
+										break
+									}
+								} else {
+									sm[dk] = filtered
 								}
-								delete(sm, dk)
-							} else {
-								sm[dk] = filtered
 							}
 						}
 					}
@@ -820,54 +897,62 @@ func buildHardenedFullXrayConfig(rawJSON string, socksPort int, socksUser, socks
 				}
 			}
 			if len(cleanSrvs) > 0 {
+				deleteKeyCI(dnsObj, "servers")
 				dnsObj["servers"] = cleanSrvs
-			} else {
-				delete(doc, "dns")
+				sanitizedDNS = dnsObj
 			}
+		} else {
+			sanitizedDNS = dnsObj
 		}
 	}
 
-	// Sanitize routing rules:
+	// Sanitize routing rules (case-insensitive):
 	// - NEVER allow untrusted subscription rules to route traffic to freedom/direct (prevents direct-route leaks!)
 	// - Strip geosite:/geoip:/ext: across domain/domains/ip/source/sourceIP/localIP
-	// - Detect authoritative default balancerTag from original rules before falling back to balancers[0].
+	// - Detect authoritative default balancerTag from original rules (including port 0-65535 / network tcp),
+	//   and NEVER silently fall back to an LTE balancer when a non-LTE balancer exists!
 	firstBalancer := ""
+	firstNonLTEBalancer := ""
 	inferredDefaultBalancer := ""
 	validBalancers := map[string]bool{}
 	var cleanRules []any
 	var cleanBalancers []any
 	domainStrategy := "AsIs"
-	if rt, ok := doc["routing"].(map[string]any); ok {
-		if ds := strings.TrimSpace(asJSONString(rt["domainStrategy"])); ds != "" {
+	if rt, ok := getCIMap(doc, "routing"); ok {
+		if ds := strings.TrimSpace(getCIString(rt, "domainStrategy")); ds != "" {
 			domainStrategy = ds
 		}
-		if bals, ok := rt["balancers"].([]any); ok {
+		if bals, ok := getCISlice(rt, "balancers"); ok {
 			for _, b := range bals {
 				if bm, ok := b.(map[string]any); ok {
-					bt := strings.TrimSpace(asJSONString(bm["tag"]))
+					bt := strings.TrimSpace(getCIString(bm, "tag"))
 					if bt != "" {
 						validBalancers[bt] = true
 						if firstBalancer == "" {
 							firstBalancer = bt
+						}
+						selVal, _ := getCIValue(bm, "selector")
+						if firstNonLTEBalancer == "" && !isLTEBalancerCandidate(bt, selVal) {
+							firstNonLTEBalancer = bt
 						}
 					}
 					cleanBalancers = append(cleanBalancers, bm)
 				}
 			}
 		}
-		if rules, ok := rt["rules"].([]any); ok {
+		if rules, ok := getCISlice(rt, "rules"); ok {
 			for _, r := range rules {
 				rm, ok := r.(map[string]any)
 				if !ok || rm == nil {
 					continue
 				}
-				// Security #1: reject any untrusted routing rule targeting a freedom outbound!
-				if outTag := strings.TrimSpace(asJSONString(rm["outboundTag"])); outTag != "" && freedomTags[outTag] {
+				// Security #1: reject any untrusted routing rule targeting a freedom outbound (case-insensitive)!
+				if outTag := strings.TrimSpace(getCIString(rm, "outboundTag")); outTag != "" && freedomTags[strings.ToLower(outTag)] {
 					continue
 				}
 				// Remap client inbound tags cleanly to our hardened "socks-in" (drop rules targeting unrelated removed inbounds)
 				matchesClientInbound := true
-				if inTags, ok := rm["inboundTag"].([]any); ok && len(inTags) > 0 {
+				if inTags, ok := getCISlice(rm, "inboundTag"); ok && len(inTags) > 0 {
 					var newIn []string
 					seenIn := map[string]bool{}
 					for _, t := range inTags {
@@ -890,39 +975,45 @@ func buildHardenedFullXrayConfig(rawJSON string, socksPort int, socksUser, socks
 					}
 					// A rule scoped strictly to dns-proxy MUST NOT qualify as the default client balancer!
 					matchesClientInbound = seenIn["socks-in"]
+					deleteKeyCI(rm, "inboundTag")
 					rm["inboundTag"] = newIn
 				}
 				// Infer authoritative default balancer from the FIRST broad client-scoped balancer rule
-				// (honoring Xray's top-to-bottom rule precedence; NEVER overwrite with a later restricted rule!).
+				// (honoring Xray's top-to-bottom rule precedence; accepts port "0-65535"/"1-65535" and network "tcp"/"tcp,udp").
 				if inferredDefaultBalancer == "" && matchesClientInbound {
-					if bt := strings.TrimSpace(asJSONString(rm["balancerTag"])); bt != "" && validBalancers[bt] {
-						_, hasDom := rm["domain"]
-						_, hasDoms := rm["domains"]
-						_, hasIP := rm["ip"]
-						_, hasPort := rm["port"]
-						_, hasSrc := rm["source"]
-						_, hasSrcIP := rm["sourceIP"]
-						_, hasLocalIP := rm["localIP"]
-						_, hasProto := rm["protocol"]
-						_, hasUser := rm["user"]
-						_, hasAttrs := rm["attrs"]
-						netStr := strings.ToLower(strings.TrimSpace(asJSONString(rm["network"])))
-						isBroadNet := netStr == "" || (strings.Contains(netStr, "tcp") && strings.Contains(netStr, "udp"))
-						if !hasDom && !hasDoms && !hasIP && !hasPort && !hasSrc && !hasSrcIP && !hasLocalIP && !hasProto && !hasUser && !hasAttrs && isBroadNet {
+					if bt := strings.TrimSpace(getCIString(rm, "balancerTag")); bt != "" && validBalancers[bt] {
+						_, hasDom := getCIValue(rm, "domain")
+						_, hasDoms := getCIValue(rm, "domains")
+						_, hasIP := getCIValue(rm, "ip")
+						portVal, hasPort := getCIValue(rm, "port")
+						portStr := strings.TrimSpace(asJSONString(portVal))
+						isBroadPort := !hasPort || portStr == "" || portStr == "0-65535" || portStr == "1-65535"
+						_, hasSrc := getCIValue(rm, "source")
+						_, hasSrcIP := getCIValue(rm, "sourceIP")
+						_, hasLocalIP := getCIValue(rm, "localIP")
+						_, hasProto := getCIValue(rm, "protocol")
+						_, hasUser := getCIValue(rm, "user")
+						_, hasAttrs := getCIValue(rm, "attrs")
+						netStr := strings.ToLower(strings.TrimSpace(getCIString(rm, "network")))
+						isBroadNet := netStr == "" || netStr == "tcp" || (strings.Contains(netStr, "tcp") && strings.Contains(netStr, "udp"))
+						if !hasDom && !hasDoms && !hasIP && isBroadPort && !hasSrc && !hasSrcIP && !hasLocalIP && !hasProto && !hasUser && !hasAttrs && isBroadNet {
 							inferredDefaultBalancer = bt
 						}
 					}
 				}
-				// Security #6: strip geosite:/geoip:/ext: across all domain and IP rule fields
+				// Security #6: strip geosite:/geoip:/ext: across all domain and IP rule fields (case-insensitive)
 				dropRule := false
 				for _, rk := range []string{"domain", "domains", "ip", "source", "sourceIP", "localIP"} {
-					if vals, ok := rm[rk].([]any); ok && containsGeoAssetRef(vals) {
-						filtered := filterNonGeoStrings(vals)
-						if len(filtered) == 0 {
-							dropRule = true
-							break
+					if vals, ok := getCIValue(rm, rk); ok {
+						if sl, isSlice := vals.([]any); isSlice && containsGeoAssetRef(sl) {
+							filtered := filterNonGeoStrings(sl)
+							if len(filtered) == 0 {
+								dropRule = true
+								break
+							}
+							deleteKeyCI(rm, rk)
+							rm[rk] = filtered
 						}
-						rm[rk] = filtered
 					}
 				}
 				if dropRule {
@@ -935,7 +1026,12 @@ func buildHardenedFullXrayConfig(rawJSON string, socksPort int, socksUser, socks
 
 	primaryBalancer := inferredDefaultBalancer
 	if primaryBalancer == "" {
-		primaryBalancer = firstBalancer
+		if firstNonLTEBalancer != "" {
+			primaryBalancer = firstNonLTEBalancer
+		} else if firstBalancer != "" && (firstProxyTag == "" || isLTEToken(getCIString(doc, "remarks"))) {
+			// Never auto-route a non-LTE profile through an LTE-only balancer when a regular non-LTE outbound exists!
+			primaryBalancer = firstBalancer
+		}
 	}
 
 	// Ensure final catch-all rule routes "socks-in" into primaryBalancer (if configured) or firstProxyTag.
@@ -954,7 +1050,7 @@ func buildHardenedFullXrayConfig(rawJSON string, socksPort int, socksUser, socks
 	hasIPRule := false
 	for _, cr := range cleanRules {
 		if rm, ok := cr.(map[string]any); ok {
-			if _, ok := rm["ip"]; ok {
+			if _, ok := getCIValue(rm, "ip"); ok {
 				hasIPRule = true
 				break
 			}
@@ -997,23 +1093,27 @@ func buildHardenedFullXrayConfig(rawJSON string, socksPort int, socksUser, socks
 		"outbounds": rawObs,
 		"routing":   routingOut,
 	}
-	// Sanitize burstObservatory & observatory: strip pingConfig.connectivity (SSRF) and enforce public HTTPS probe URL!
-	if bo, ok := doc["burstObservatory"].(map[string]any); ok && bo != nil {
-		if pc, ok := bo["pingConfig"].(map[string]any); ok && pc != nil {
+	// Sanitize burstObservatory & observatory (case-insensitive): strip pingConfig.connectivity (SSRF) and enforce public HTTPS probe URL!
+	if bo, ok := getCIMap(doc, "burstObservatory"); ok {
+		if pc, ok := getCIMap(bo, "pingConfig"); ok {
 			deleteKeyCI(pc, "connectivity")
-			pc["destination"] = sanitizeObservatoryURL(asJSONString(pc["destination"]))
+			dest := getCIString(pc, "destination")
+			deleteKeyCI(pc, "destination")
+			pc["destination"] = sanitizeObservatoryURL(dest)
 		}
 		outDoc["burstObservatory"] = bo
 	}
-	if ob, ok := doc["observatory"].(map[string]any); ok && ob != nil {
-		ob["probeURL"] = sanitizeObservatoryURL(asJSONString(ob["probeURL"]))
+	if ob, ok := getCIMap(doc, "observatory"); ok {
+		pu := getCIString(ob, "probeURL")
+		deleteKeyCI(ob, "probeURL")
+		ob["probeURL"] = sanitizeObservatoryURL(pu)
 		outDoc["observatory"] = ob
 	}
-	if pol, ok := doc["policy"]; ok && pol != nil {
+	if pol, ok := getCIValue(doc, "policy"); ok && pol != nil {
 		outDoc["policy"] = pol
 	}
-	if dnsObj, ok := doc["dns"]; ok && dnsObj != nil {
-		outDoc["dns"] = dnsObj
+	if sanitizedDNS != nil {
+		outDoc["dns"] = sanitizedDNS
 	}
 	return json.MarshalIndent(outDoc, "", "  ")
 }
@@ -1139,6 +1239,27 @@ func buildXrayConfigFromOutboundMap(p Profile, socksPort int, socksUser, socksPa
 	return json.MarshalIndent(doc, "", "  ")
 }
 
+type lockedBytesBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBytesBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.buf.Len() > 64*1024 {
+		// Prevent unbounded memory growth from verbose child stderr
+		return len(p), nil
+	}
+	return b.buf.Write(p)
+}
+
+func (b *lockedBytesBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 // XraySidecar manages a child xray.exe process feeding an authenticated local SOCKS5 port into sing-box.
 type XraySidecar struct {
 	mu       sync.Mutex
@@ -1150,7 +1271,7 @@ type XraySidecar struct {
 	done     chan struct{}
 	waitErr  error
 	stopping bool
-	stderr   bytes.Buffer
+	stderr   lockedBytesBuffer
 }
 
 func randomSidecarCred() string {

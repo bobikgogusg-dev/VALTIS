@@ -1,10 +1,13 @@
-//go:build production
+//go:build windows && production
 
 package winplatform
 
-// NewFirewallBackend always returns the elevation-free Named Pipe IPC client talking to the
-// LocalSystem ValtisNext Windows Service. The desktop GUI never calls WFP directly and never
-// requires Administrator elevation. Dev dry-run backends are excluded from production builds.
+// NewFirewallBackend returns the elevation-free Named Pipe IPC client talking to the LocalSystem
+// ValtisNext Windows Service, with direct WFP fallback when running elevated without the service.
 func NewFirewallBackend(_ bool) FirewallBackend {
-	return NewServiceFirewallBackend(DefaultPipePath)
+	svc := NewServiceFirewallBackend(DefaultPipePath)
+	if !svc.QueryStatus().Running && IsElevated() {
+		return NewWFPFirewallBackend()
+	}
+	return svc
 }

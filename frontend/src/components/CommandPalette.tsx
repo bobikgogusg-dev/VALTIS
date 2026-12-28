@@ -84,6 +84,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const [selectedIndex, setSelectedIndex] = useState(0)
   const inputRef = useRef<HTMLInputElement | null>(null)
   const dialogRef = useRef<HTMLDivElement | null>(null)
+  const itemRefs = useRef<(HTMLButtonElement | null)[]>([])
 
   useEffect(() => {
     if (!open) return
@@ -219,6 +220,69 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         onExecute: () => onOpenSettingsTab('logs'),
       },
       {
+        id: 'set-connections',
+        category: 'Настройки',
+        label: 'Соединения и активный трафик',
+        subtitle: 'Живые потоки sing-box, процессы, быстрые правила Direct/VPN',
+        keywords: 'connections traffic monitor flows соединения трафик потоки',
+        icon: <Activity className="w-3.5 h-3.5 text-[#94A3B8]" strokeWidth={1.6} />,
+        onExecute: () => onOpenSettingsTab('connections'),
+      },
+      {
+        id: 'set-split',
+        category: 'Настройки',
+        label: 'Split Tunneling (раздельное туннелирование)',
+        subtitle: 'Выбор приложений для обхода или принудительного VPN',
+        keywords: 'split tunnel apps processes bypass приложения процессы',
+        icon: <Route className="w-3.5 h-3.5 text-[#94A3B8]" strokeWidth={1.6} />,
+        onExecute: () => onOpenSettingsTab('split'),
+      },
+      {
+        id: 'set-aegis',
+        category: 'Настройки',
+        label: 'Протокол VALTIS-Aegis',
+        subtitle: '5 передач, мост РФ -> ЕС, автопилот волн, максимум анонимности',
+        keywords: 'aegis xhttp vision anytls bridge протокол',
+        icon: <Shield className="w-3.5 h-3.5 text-[#94A3B8]" strokeWidth={1.6} />,
+        onExecute: () => onOpenSettingsTab('aegis'),
+      },
+      {
+        id: 'set-automation',
+        category: 'Настройки',
+        label: 'Автоматизация и автозапуск',
+        subtitle: 'Auto-Switch, автообновление подписок, автозагрузка ОС',
+        keywords: 'automation autostart autoswitch refresh автоматизация автозапуск',
+        icon: <RefreshCw className="w-3.5 h-3.5 text-[#94A3B8]" strokeWidth={1.6} />,
+        onExecute: () => onOpenSettingsTab('automation'),
+      },
+      {
+        id: 'set-locations',
+        category: 'Настройки',
+        label: 'Ключ, подписки и архив локаций',
+        subtitle: 'Срок действия, трафик, живые/недоступные узлы, архив 7 дней',
+        keywords: 'locations subscriptions keys archive ключи подписки архив',
+        icon: <Globe className="w-3.5 h-3.5 text-[#94A3B8]" strokeWidth={1.6} />,
+        onExecute: () => onOpenSettingsTab('locations'),
+      },
+      {
+        id: 'set-customization',
+        category: 'Настройки',
+        label: 'Оформление и пресеты настроек',
+        subtitle: 'Акцентный цвет, плотность списка, 3D/2D карта, пресеты',
+        keywords: 'customization theme appearance presets оформление тема пресеты',
+        icon: <Settings className="w-3.5 h-3.5 text-[#94A3B8]" strokeWidth={1.6} />,
+        onExecute: () => onOpenSettingsTab('customization'),
+      },
+      {
+        id: 'set-diagnostics',
+        category: 'Настройки',
+        label: 'Диагностика и Speed Test',
+        subtitle: 'Health Dashboard 24ч, тест скорости, экспорт ZIP логов',
+        keywords: 'diagnostics speedtest health zip диагностика скорость',
+        icon: <Stethoscope className="w-3.5 h-3.5 text-[#94A3B8]" strokeWidth={1.6} />,
+        onExecute: () => onOpenSettingsTab('diagnostics'),
+      },
+      {
         id: 'set-system',
         category: 'Настройки',
         label: 'Система и язык (RU/EN)',
@@ -234,12 +298,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       const pr = probeResults[p.id]
       const lat = pr && pr.latencyMs >= 0 ? `${pr.latencyMs}ms` : p.latencyMs > 0 ? `${p.latencyMs}ms` : ''
       const proto = formatProtocolLabel(p)
+      const safeAddr = p.address && !p.address.includes('скрыт') ? p.address : ''
+      const subParts = [proto, safeAddr || 'IP скрыт', lat].filter(Boolean)
       return {
         id: `loc-${p.id}`,
         category: 'Локации',
-        label: cleanName || p.address,
-        subtitle: `${proto} · ${p.address}${lat ? ` · ${lat}` : ''}`,
-        keywords: `${cleanName} ${p.address} ${p.country} ${proto} ${p.protocol}`,
+        label: cleanName || safeAddr || 'Локация',
+        subtitle: subParts.join(' · '),
+        keywords: `${cleanName} ${safeAddr} ${p.country} ${proto} ${p.protocol}`,
         icon: <ServerIcon country={p.country} customIcon={p.customIcon} size="sm" />,
         onExecute: () => onConnectProfile(p.id),
       }
@@ -272,6 +338,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   useEffect(() => {
     setSelectedIndex(0)
   }, [query])
+
+  useEffect(() => {
+    if (!open) return
+    itemRefs.current[selectedIndex]?.scrollIntoView({ block: 'nearest' })
+  }, [open, selectedIndex])
 
   useEffect(() => {
     if (!open) return
@@ -355,6 +426,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                     </div>
                   )}
                   <button
+                    ref={(el) => {
+                      itemRefs.current[idx] = el
+                    }}
                     type="button"
                     onMouseEnter={() => setSelectedIndex(idx)}
                     onClick={() => {

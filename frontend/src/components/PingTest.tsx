@@ -1,16 +1,79 @@
 import React from 'react'
 import { AlertTriangle, CheckCircle2, Loader2, RefreshCw, TrendingUp } from 'lucide-react'
 import type { ProbeResult } from '../../wailsjs/valtis-next/backend/probe/models'
-import { CacheSource, Health, HostKind, LayerName, QuickStatus } from '../../wailsjs/valtis-next/backend/probe/models'
+import { CacheSource, HostKind, LayerName, QuickStatus } from '../../wailsjs/valtis-next/backend/probe/models'
 import type { FullProbeProgress } from '../stores/useServersStore'
 import { InfoButton } from './ui/InfoButton'
 import { Tooltip } from './ui/Tooltip'
 
 const STALE_AFTER_MS = 30 * 60_000
 
+export type PingDisplayStyle =
+  | 'exact_source'
+  | 'signal_ms'
+  | 'quality_ms'
+  | 'detailed'
+  | 'minimal'
+  | 'availability'
+
+export const PING_DISPLAY_STYLE_OPTIONS: Array<{
+  id: PingDisplayStyle
+  label: string
+  shortLabel: string
+  preview: string
+  desc: string
+}> = [
+  {
+    id: 'exact_source',
+    label: 'Пинг + источник (по умолчанию)',
+    shortLabel: 'Пинг + источник',
+    preview: '48ms (Clash · CF)',
+    desc: 'Точная задержка в миллисекундах и источник ответа (Clash, Smart, Worker, Google).',
+  },
+  {
+    id: 'signal_ms',
+    label: 'Полоски уровня + мс',
+    shortLabel: 'Полоски + мс',
+    preview: '▂▄▆█ 48ms',
+    desc: '4-уровневый индикатор отзывчивости маршрута и точное число миллисекунд.',
+  },
+  {
+    id: 'quality_ms',
+    label: 'Оценка отклика + мс',
+    shortLabel: 'Оценка + мс',
+    preview: 'Отлично · 48ms',
+    desc: 'Понятный бейдж качества задержки (Отлично / Норм / Средне / Медленно) и задержка.',
+  },
+  {
+    id: 'detailed',
+    label: 'Технический (HTTP / Jitter / POP)',
+    shortLabel: 'Подробно (HTTP)',
+    preview: '48ms · 204 · FRA',
+    desc: 'Задержка, реальный HTTP-код (204/200), warm/cold сокет, jitter (при 2+ пробах) и POP.',
+  },
+  {
+    id: 'minimal',
+    label: 'Минималистичный (только мс)',
+    shortLabel: 'Минимал (мс)',
+    preview: '48ms ●',
+    desc: 'Максимально чистый список: только цифра в миллисекундах и цветной индикатор.',
+  },
+  {
+    id: 'availability',
+    label: 'Только статус доступности',
+    shortLabel: 'Только статус',
+    preview: '● Работает',
+    desc: 'Без цифр в строке: сразу показывает «Работает», «Медленно», «Таймаут», «Ошибка DNS» и др.',
+  },
+]
+
 interface PingTestProps {
   result?: ProbeResult
   protocol: string
+  displayStyle?: string
+  errorStyle?: 'question' | 'na'
+  hideIp?: boolean
+  disableRefresh?: boolean
   quickRunning?: boolean
   refreshing?: boolean
   nowMs?: number
@@ -67,16 +130,258 @@ function resolveMethodLabel(result: ProbeResult | undefined, protocol: string): 
 }
 
 function formatLatencyText(result: ProbeResult): string {
-  if (result.quickStatus === QuickStatus.QuickStatusDegraded || result.latencyMs > 5000) {
-    return '>5000ms'
-  }
   if (result.subMs && result.latencyMs === 0) {
     return '<1ms'
   }
-  if (result.latencyMs >= 0) {
+  if (result.latencyMs > 0) {
     return `${result.latencyMs}ms`
   }
+  if (result.latencyMs === 0 && (result.quickStatus === QuickStatus.QuickStatusOK || result.quickStatus === QuickStatus.QuickStatusDegraded)) {
+    return '<1ms'
+  }
   return 'timeout'
+}
+
+function formatCompactEndpoint(result?: ProbeResult): string {
+  if (!result) return ''
+  if (result.cloudflareColo) return `CF:${result.cloudflareColo}`
+  const raw = (result.endpointLabel || '').trim()
+  if (!raw || raw.toLowerCase() === 'native') return ''
+  const isReserve = raw.includes('(резерв)')
+  const base = raw.replace('(резерв)', '').trim().toLowerCase()
+  let clean = raw
+  switch (base) {
+    case 'mihomo-cf':
+      clean = 'Clash · CF'
+      break
+    case 'mihomo-google':
+    case 'mihomo-google-https':
+      clean = 'Clash · Google'
+      break
+    case 'happ-cf':
+      clean = 'Happ · CF'
+      break
+    case 'happ-google':
+    case 'happ-google-https':
+      clean = 'Happ · Google'
+      break
+    case 'cloudflare':
+    case 'cf-trace':
+    case 'trace':
+      clean = 'CF'
+      break
+    case 'gstatic':
+    case 'gstatic-https':
+    case 'google':
+      clean = 'Google'
+      break
+    case 'custom':
+    case 'custom-cf':
+    case 'worker':
+      clean = 'Worker'
+      break
+    case 'owner':
+    case 'provider':
+      clean = 'Владелец'
+      break
+    case 'cf+google':
+      clean = 'CF+Google'
+      break
+    case 'tcp-port':
+      clean = 'TCP порт'
+      break
+    case 'handshake':
+      clean = 'Handshake'
+      break
+    default:
+      clean = raw
+  }
+  return isReserve ? `${clean} · резерв` : clean
+}
+
+function describeFailure(result: ProbeResult | undefined): {
+  shortLabel: string
+  heading: string
+  body: string
+  severity: 'hard' | 'warn' | 'policy'
+} {
+  const reason = (result?.healthReason || '').toLowerCase()
+  const httpSt = result?.httpStatus || 0
+
+  if (reason.includes('custom_url_missing')) {
+    return {
+      shortLabel: 'нет URL',
+      heading: 'Свой URL / Worker не задан',
+      body: 'Выбран режим «Свой URL / Worker», но публичный https:// адрес еще не указан.\n\nУкажите URL в панели над списком серверов или в Настройки -> Пинг и пробы и нажмите «Проверить URL».',
+      severity: 'policy',
+    }
+  }
+  if (reason.includes('blocked_by_ip_policy') || reason.includes('blocked_by_policy')) {
+    return {
+      shortLabel: 'запрещено',
+      heading: 'Ограничено политикой владельца ключа',
+      body: 'Владелец подписки ограничил этот метод или URL проверки (hide-server-ip / lock-ping).\n\nИспользуйте разрешенные честные режимы через туннель: Clash #2 (по умолчанию) или VALTIS Smart 2.0.',
+      severity: 'policy',
+    }
+  }
+  if (reason.includes('urltest_unsupported')) {
+    return {
+      shortLabel: 'не подд. URL',
+      heading: 'Протокол не поддерживает HTTP-проверку этого URL',
+      body: 'Этот профиль не имеет HTTP-прокси выхода для данного режима (например нативный Aegis или неполный локальный профиль).',
+      severity: 'policy',
+    }
+  }
+  if (reason.includes('ssrf_dns_rebinding_blocked') || reason.includes('ssrf_target_blocked') || reason.includes('ssrf_dns_no_public_ip')) {
+    return {
+      shortLabel: 'блок SSRF',
+      heading: 'Адрес заблокирован защитой от SSRF',
+      body: 'Домен тестового URL разрешился в приватный/локальный IP-адрес или не вернул публичных IP. Укажите публичный HTTPS-домен (например *.workers.dev).',
+      severity: 'policy',
+    }
+  }
+  if (reason.includes('empty_response')) {
+    return {
+      shortLabel: '0 байт',
+      heading: 'Сервер вернул пустое тело ответа (0 Б)',
+      body: 'Для замера скорости нужен адрес, отдающий тестовый поток байтов, а не пустой /204.',
+      severity: 'warn',
+    }
+  }
+  if (reason.includes('xray_missing')) {
+    return {
+      shortLabel: 'нет Xray',
+      heading: 'Не найден компонент Xray-core',
+      body: 'Для проверки этого профиля (XHTTP / JSON-балансировщик) требуется встроенный xray.exe. Проверьте установку VALTIS или антивирус.',
+      severity: 'hard',
+    }
+  }
+  if (reason.includes('fakeip_dns_detected')) {
+    return {
+      shortLabel: 'FakeIP DNS',
+      heading: 'Системный DNS вернул FakeIP (198.18.x.x)',
+      body: 'На компьютере активен перехват DNS сторонним VPN (FakeDNS), и резервный DNS через туннель не смог разрешить указанный домен.',
+      severity: 'warn',
+    }
+  }
+  if (reason.includes('dns_fail')) {
+    return {
+      shortLabel: 'ошибка DNS',
+      heading: 'Ошибка разрешения DNS',
+      body: 'Не удалось разрешить доменное имя сервера или тестового адреса.\n\nЭто часто связано с блокировкой DNS провайдером или активным чужим VPN, а не с поломкой самой локации.',
+      severity: 'warn',
+    }
+  }
+  if (reason.includes('html_captive_portal')) {
+    return {
+      shortLabel: 'HTML-портал',
+      heading: 'Отклонена HTML-страница на кастомном URL',
+      body: 'Указанный URL вернул HTML-страницу (например, заглушку провайдера или обычный сайт) вместо HTTP 204 или JSON/text 200.',
+      severity: 'warn',
+    }
+  }
+  if (reason.includes('body_too_large')) {
+    return {
+      shortLabel: 'ответ >4КБ',
+      heading: 'Ответ тестового URL превышает 4 КБ',
+      body: 'Кастомный URL вернул слишком большое тело ответа. Используйте легкий эндпоинт /204 или Cloudflare Worker.',
+      severity: 'warn',
+    }
+  }
+  if (reason.includes('dual_cf_only')) {
+    return {
+      shortLabel: 'только CF',
+      heading: 'Частичная доступность: работает Cloudflare, но не Google',
+      body: 'В двойном тесте (Dual 204) Cloudflare ответил успешно, но Google gstatic 204 не ответил через эту локацию.',
+      severity: 'warn',
+    }
+  }
+  if (reason.includes('dual_google_only')) {
+    return {
+      shortLabel: 'только Google',
+      heading: 'Частичная доступность: работает Google, но не Cloudflare',
+      body: 'В двойном тесте (Dual 204) Google gstatic 204 ответил успешно, но Cloudflare 204 не ответил через эту локацию.',
+      severity: 'warn',
+    }
+  }
+  if (httpSt >= 300 && httpSt < 400) {
+    return {
+      shortLabel: `редирект ${httpSt}`,
+      heading: `Отклонен HTTP ${httpSt} редирект`,
+      body: `Тестовый URL вернул перенаправление HTTP ${httpSt}. VALTIS отклоняет редиректы для защиты от подмены ответов провайдером.`,
+      severity: 'warn',
+    }
+  }
+  if (httpSt >= 400 || reason.startsWith('http_')) {
+    const codeNum = httpSt || Number.parseInt(reason.replace('http_', ''), 10) || 0
+    return {
+      shortLabel: codeNum ? `HTTP ${codeNum}` : 'ошибка HTTP',
+      heading: `Тестовый URL вернул HTTP ${codeNum || 'ошибку'}`,
+      body: `VPN-туннель дошел до сайта проверки, но сам сайт вернул HTTP ${codeNum || 'ошибку'}. Проверьте путь (например /204) или доступность Worker.`,
+      severity: 'warn',
+    }
+  }
+  if (reason.includes('refused')) {
+    return {
+      shortLabel: 'отказ',
+      heading: 'Сервер отклонил подключение (refused)',
+      body: 'Удаленный узел отклонил TCP/прокси соединение. Возможно, сервер перезагружается или порт закрыт.',
+      severity: 'hard',
+    }
+  }
+  if (reason.includes('tls_handshake_fail')) {
+    return {
+      shortLabel: 'TLS',
+      heading: 'Ошибка TLS / REALITY рукопожатия',
+      body: 'Не удалось завершить шифрованное рукопожатие с сервером или тестовым HTTPS-сайтом.',
+      severity: 'hard',
+    }
+  }
+  if (reason.includes('config_invalid') || reason.includes('unsupported_transport')) {
+    return {
+      shortLabel: 'конфиг',
+      heading: 'Ошибка конфигурации профиля',
+      body: `Профиль содержит некорректные или неподдерживаемые параметры (${result?.healthReason || 'config_invalid'}).`,
+      severity: 'hard',
+    }
+  }
+  if (reason.includes('reset_by_dpi')) {
+    return {
+      shortLabel: 'сброс ТСПУ',
+      heading: 'Соединение сброшено (TCP RST / ТСПУ)',
+      body: 'Пакеты были принудительно сброшены по пути до узла. Попробуйте локацию с XHTTP/REALITY или включите Защиту ТСПУ.',
+      severity: 'warn',
+    }
+  }
+  if (reason.includes('eof_closed')) {
+    return {
+      shortLabel: 'обрыв',
+      heading: 'Соединение оборвано до ответа (EOF)',
+      body: 'Удаленная сторона закрыла соединение до завершения проверки. Повторите замер или попробуйте подключиться напрямую.',
+      severity: 'warn',
+    }
+  }
+  const isAvail = Boolean(result?.availabilityOnly)
+  if (reason && reason !== 'timeout' && reason !== 'proxy unreachable' && reason !== 'proxy_unreachable') {
+    return {
+      shortLabel: reason.slice(0, 14),
+      heading: `Ошибка проверки (${reason})`,
+      body:
+        `Проверка завершилась с техническим кодом: ${reason}.\n\n` +
+        'Локация может работать при прямом подключении; проверьте режим пинга или откройте диагностику слоев.',
+      severity: 'warn',
+    }
+  }
+  return {
+    shortLabel: isAvail ? 'не ответил' : 'таймаут',
+    heading: isAvail ? 'Нет ответа за 3.5с (таймаут проверки)' : 'Таймаут замера (не значит, что не работает)',
+    body:
+      'Не удалось получить ответ за отведенное время.\n\n' +
+      'Важно: таймаут замера НЕ гарантирует, что локация не работает. Такое бывает при активном другом VPN, смене Wi-Fi/LTE или фильтрации тестового адреса.' +
+      (result?.lastGoodLatencyMs ? `\n\nПоследний успешный пинг этой локации: ${result.lastGoodLatencyMs}ms.` : '') +
+      (result?.externalTunActive ? '\n\nОбнаружен активный маршрут внешнего VPN/TUN.' : ''),
+    severity: 'warn',
+  }
 }
 
 function formatTimestamp(tsUnixMs?: number): string {
@@ -100,92 +405,136 @@ function buildProbeTooltip(
   isSuspicious: boolean,
   protoFallbackWarn: boolean,
   code: string,
+  failInfo: ReturnType<typeof describeFailure>,
+  hideIp: boolean,
 ): string {
   if (!result) {
-    return 'Нажмите для полной проверки (TCP, TLS, Protocol)'
+    return 'Нажмите для полной диагностики слоев (TCP, TLS, Protocol)'
   }
   const lines: string[] = []
-  const target = result.target || 'сервер'
+  const target = hideIp ? 'IP скрыт' : result.target || 'сервер'
+  const isOK =
+    result.latencyMs >= 0 &&
+    (result.quickStatus === QuickStatus.QuickStatusOK ||
+      result.quickStatus === QuickStatus.QuickStatusDegraded ||
+      result.protocolWorking)
 
-  if (result.latencyMs >= 0 && (result.quickStatus === QuickStatus.QuickStatusOK || result.quickStatus === QuickStatus.QuickStatusDegraded || result.protocolWorking)) {
-    const epPart = result.endpointLabel ? ` · endpoint: ${result.endpointLabel}` : ''
-    const coloPart = result.cloudflareColo ? ` · CF POP: ${result.cloudflareColo}` : ''
-    const exitPart = result.exitIp ? ` · Exit IP: ${result.exitIp}` : ''
-    const obPart = result.outboundUsed ? ` · outbound: ${result.outboundUsed}` : ''
-    lines.push(`Метод: ${methodLabel}${epPart}${coloPart}${exitPart}${obPart} -> ${target}`)
+  if (isOK) {
+    const epPart = result.endpointLabel ? ` · ${formatCompactEndpoint(result)}` : ''
+    const exitPart = !hideIp && result.exitIp ? ` · Exit IP: ${result.exitIp}` : ''
+    const obPart = result.outboundUsed ? ` · ${result.outboundUsed}` : ''
+    lines.push(`Метод: ${methodLabel}${epPart}${exitPart}${obPart} -> ${target}`)
     if (result.availabilityOnly) {
-      lines.push(`Режим «Только доступность»: узел работает (ответ за ${formatLatencyText(result)})`)
-    } else if (result.rawProbes && result.rawProbes.length > 0) {
+      lines.push(
+        `Доступность подтверждена (ответ за ${formatLatencyText(result)})${result.lastGoodLatencyMs ? ` · прошлый пинг ${result.lastGoodLatencyMs}ms` : ''}`,
+      )
+    } else if (result.rawProbes && result.rawProbes.length >= 2) {
       lines.push(
         `Пробы (${result.rawProbes.length}): [${result.rawProbes.map((p) => `${p}ms`).join(', ')}] · медиана ${formatLatencyText(result)} · jitter +/-${result.jitterMs || 0}ms`,
       )
     } else {
-      lines.push(`Задержка: ${formatLatencyText(result)} · jitter +/-${result.jitterMs || 0}ms`)
+      lines.push(`Задержка отклика: ${formatLatencyText(result)}`)
+    }
+    const detailBits: string[] = []
+    if (result.connectMs && result.connectMs > 0 && result.connectionReused) {
+      detailBits.push(`подключение: ${result.connectMs}ms`)
+      detailBits.push('сокет: keep-alive (прогрет)')
+    } else if (result.responseKind && result.responseKind.endsWith('_cold')) {
+      detailBits.push('сокет: новый (cold)')
+    }
+    if (result.httpStatus && result.httpStatus > 0) {
+      detailBits.push(`HTTP ${result.httpStatus}`)
+    }
+    if (detailBits.length > 0) {
+      lines.push(detailBits.join(' · '))
+    }
+    if (result.quickMode === 'tcp_only') {
+      lines.push('Внимание: проверен только открытый TCP-порт, авторизация VPN не проверялась.')
     }
   } else if (result.tcpFallbackOk) {
-    lines.push(`Локация отвечает (живая), но не удалось замерить HTTP-пинг (${methodLabel})`)
-    lines.push('Соединение с сервером установлено. Вы можете подключиться к этой локации.')
-    if (result.healthReason) {
-      lines.push(`Детали: ${result.healthReason}`)
-    }
+    lines.push(`TCP-порт отвечает, но VPN-пинг не прошел (${methodLabel})`)
+    if (result.healthReason) lines.push(`Причина: ${result.healthReason}`)
   } else if (result.quickStatus === QuickStatus.QuickStatusUnknown) {
-    lines.push('Проверка отменена (unknown). Нажмите для повторного запуска.')
+    lines.push('Проверка отменена. Нажмите для повторного запуска.')
   } else {
-    const reason = (result.healthReason || '').toLowerCase()
-    const hardDead =
-      reason.includes('refused') ||
-      reason.includes('tls_handshake_fail') ||
-      reason.includes('config_invalid') ||
-      reason.includes('unsupported_transport') ||
-      reason.includes('xray_missing')
-    if (hardDead) {
-      lines.push(`Локация не работает (${methodLabel} -> ${target})`)
-      lines.push(`Причина: ${result.healthReason}`)
-    } else {
-      lines.push(`Таймаут замера пинга (${methodLabel} -> ${target})`)
-      lines.push('Не удалось проверить пинг за отведённое время. Это НЕ значит, что локация не работает (часто бывает при включённом VPN или фильтрации тестового адреса).')
-      if (result.healthReason) {
-        lines.push(`Детали: ${result.healthReason}`)
-      }
+    lines.push(`${failInfo.heading} (${methodLabel})`)
+    if (result.httpStatus) lines.push(`HTTP статус: ${result.httpStatus}`)
+    if (result.healthReason) lines.push(`Код: ${result.healthReason}`)
+    if (result.lastGoodLatencyMs && result.lastGoodLatencyMs > 0) {
+      lines.push(`Последний удачный пинг: ${result.lastGoodLatencyMs}ms`)
     }
   }
 
-  const cacheText = result.fromCache ? 'cached' : 'live'
+  const cacheText = result.fromCache ? 'кэш' : 'свежий'
   const tsText = formatTimestamp(result.timestampUnixMs)
   lines.push(`Источник: ${cacheText}${tsText ? ` · ${tsText}` : ''}`)
-  if (result.tunActive) {
-    lines.push('Внимание: активен внешний TUN-адаптер (замер может отличаться от прямого канала).')
+  if (result.externalTunActive) {
+    lines.push('Внимание: обнаружен активный маршрут внешнего VPN/TUN.')
+  } else if (result.ownVpnActive) {
+    lines.push('Измерено при подключенном VALTIS VPN.')
   }
   if (result.spikeDetected) {
-    const spikeLine = result.spikeReason
-      ? result.spikeReason
-      : result.spikeRecovered
-        ? `Разовый скачок пинга (${result.spikePeakMs || result.latencyMs}ms) сглажен автоперепроверкой.`
-        : `Обнаружен скачок пинга (+${result.spikeDeltaMs || 0}ms, пик ${result.spikePeakMs || result.latencyMs}ms).`
-    lines.push(`Скачок пинга: ${spikeLine}`)
-  }
-
-  if (result.protocolTested && result.health) {
-    lines.push(`Статус: ${result.health}${result.successRatePct > 0 ? ` · успешность ${Math.round(result.successRatePct)}%` : ''}`)
+    lines.push(`Скачок пинга: ${result.spikeReason || `+${result.spikeDeltaMs || 0}ms`}`)
   }
   if (isStale) {
-    lines.push('Последний замер был более 30 мин назад. Нажмите обновить для свежего замера.')
+    lines.push('Замер старше 30 минут. Нажмите кнопку обновления рядом.')
   }
   if (protoFallbackWarn) {
     lines.push(`Внимание: ${code} не отвечает, доступен только TCP.`)
   }
-  if (isLoopback) {
-    lines.push('Локальный адрес 127.0.0.1 (loopback).')
-  }
-  if (isSuspicious) {
-    lines.push('Внимание: обнаружен локальный TUN/прокси SYN-ACK (<1ms) на внешний IP.')
-  }
+  if (isLoopback) lines.push('Локальный адрес 127.0.0.1 (loopback).')
+  if (isSuspicious) lines.push('Внимание: подозрительно быстрый TCP SYN-ACK (<2ms) на внешний IP.')
   return lines.join('\n')
+}
+
+const LatencyBars: React.FC<{ latencyMs: number }> = ({ latencyMs }) => {
+  const level = latencyMs < 85 ? 4 : latencyMs < 170 ? 3 : latencyMs < 320 ? 2 : 1
+  const activeColor =
+    level >= 4 ? '#22C55E' : level === 3 ? '#34D399' : level === 2 ? '#F59E0B' : '#EF4444'
+  const heights = [4, 7, 10, 13]
+  return (
+    <svg
+      width="16"
+      height="14"
+      viewBox="0 0 16 14"
+      className="shrink-0"
+      aria-label={`Уровень задержки ${level} из 4`}
+    >
+      {heights.map((h, i) => (
+        <rect
+          key={i}
+          x={i * 4}
+          y={14 - h}
+          width="2.6"
+          height={h}
+          rx="0.8"
+          fill={i < level ? activeColor : '#2B313B'}
+        />
+      ))}
+    </svg>
+  )
+}
+
+function qualityTier(latencyMs: number): { label: string; cls: string } {
+  if (latencyMs < 85) {
+    return { label: 'Отлично', cls: 'bg-[#22C55E]/15 border-[#22C55E]/35 text-[#4ADE80]' }
+  }
+  if (latencyMs < 190) {
+    return { label: 'Норм', cls: 'bg-[#00FFFF]/10 border-[#00FFFF]/30 text-[#67E8F9]' }
+  }
+  if (latencyMs < 380) {
+    return { label: 'Средне', cls: 'bg-[#F59E0B]/15 border-[#F59E0B]/35 text-[#FBBF24]' }
+  }
+  return { label: 'Медленно', cls: 'bg-[#EF4444]/15 border-[#EF4444]/35 text-[#FCA5A5]' }
 }
 
 export const PingTest: React.FC<PingTestProps> = ({
   result,
   protocol,
+  displayStyle = 'exact_source',
+  errorStyle = 'question',
+  hideIp = false,
+  disableRefresh = false,
   quickRunning,
   refreshing,
   nowMs,
@@ -193,16 +542,19 @@ export const PingTest: React.FC<PingTestProps> = ({
   onClick,
   onRefresh,
 }) => {
-  // Never display bench-sourced results in live UI
   const liveResult = result && result.cacheSource !== CacheSource.CacheSourceBench ? result : undefined
   const code = shortProtocolCode(liveResult?.protocol || protocol)
   const isFullActive = Boolean(fullProgress?.active)
   const isSkeletonLoading = Boolean(refreshing || (quickRunning && !liveResult))
+  const style: PingDisplayStyle = (
+    ['exact_source', 'signal_ms', 'quality_ms', 'detailed', 'minimal', 'availability'].includes(displayStyle)
+      ? displayStyle
+      : 'exact_source'
+  ) as PingDisplayStyle
 
-  // Skeleton loading on fresh run (never show stale cached numbers while refreshing)
   if (isSkeletonLoading && !isFullActive) {
     return (
-      <Tooltip content="Выполняется свежая проверка (кэш сброшен)..." side="left">
+      <Tooltip content="Выполняется свежая проверка задержки..." side="left">
         <button
           type="button"
           aria-label="Выполняется проверка задержки"
@@ -223,12 +575,12 @@ export const PingTest: React.FC<PingTestProps> = ({
   if (isFullActive) {
     return (
       <Tooltip
-        content={`Full probe: слой ${(fullProgress?.step || 0) + 1}/${fullProgress?.totalSteps || 4} (${fullProgress?.currentLayer || 'TCP'})`}
+        content={`Диагностика слоев: ${(fullProgress?.step || 0) + 1}/${fullProgress?.totalSteps || 4} (${fullProgress?.currentLayer || 'TCP'})`}
         side="left"
       >
         <button
           type="button"
-          aria-label="Идет полная проверка локации"
+          aria-label="Идет диагностика локации"
           aria-busy="true"
           onClick={(e) => {
             e.stopPropagation()
@@ -259,7 +611,7 @@ export const PingTest: React.FC<PingTestProps> = ({
         ? liveResult.protocolWorking
         : liveResult.quickStatus === QuickStatus.QuickStatusOK || liveResult.quickStatus === QuickStatus.QuickStatusDegraded),
   )
-  const isTimeout = Boolean(
+  const isFailed = Boolean(
     liveResult &&
       !isOK &&
       (liveResult.quickStatus === QuickStatus.QuickStatusTimeout ||
@@ -267,30 +619,15 @@ export const PingTest: React.FC<PingTestProps> = ({
         (liveResult.protocolTested && !liveResult.protocolWorking)),
   )
   const isUnknown = liveResult?.quickStatus === QuickStatus.QuickStatusUnknown
-
+  const isTCPOnlyOK = Boolean(isOK && liveResult?.quickMode === 'tcp_only')
   const isTCPDegraded = Boolean(liveResult?.tcpFallbackOk && !isOK)
-  const rawReason = (liveResult?.healthReason || '').toLowerCase()
-  const isHardDead = Boolean(
-    isTimeout &&
-      !isTCPDegraded &&
-      (rawReason.includes('refused') ||
-        rawReason.includes('tls_handshake_fail') ||
-        rawReason.includes('config_invalid') ||
-        rawReason.includes('unsupported_transport') ||
-        rawReason.includes('xray_missing')),
-  )
-  const isMeasureTimeout = Boolean(isTimeout && !isTCPDegraded && !isHardDead)
   const isAvailOnly = Boolean(liveResult?.availabilityOnly)
   const isSlow = Boolean(isOK && !isAvailOnly && (liveResult?.slow || (liveResult && liveResult.latencyMs >= 1000)))
-  const cfColo = liveResult?.cloudflareColo || ''
-  const compactEndpointTag = (() => {
-    const raw = (liveResult?.endpointLabel || '').toLowerCase()
-    if (!raw || raw === 'native') return ''
-    if (raw === 'cloudflare' || raw === 'trace') return 'CF'
-    if (raw === 'gstatic' || raw === 'google') return 'Google'
-    if (raw === 'custom' || raw === 'worker') return 'Worker'
-    return liveResult?.endpointLabel || ''
-  })()
+  const compactSource = formatCompactEndpoint(liveResult)
+  const failInfo = describeFailure(liveResult)
+  const isHardDead = Boolean(isFailed && !isTCPDegraded && failInfo.severity === 'hard')
+  const isPolicyBlock = Boolean(isFailed && !isTCPDegraded && failInfo.severity === 'policy')
+
   const hasActiveSpike = Boolean(isOK && !isAvailOnly && liveResult?.spikeDetected && !liveResult?.spikeRecovered)
   const hasSmoothedSpike = Boolean(isOK && !isAvailOnly && liveResult?.spikeDetected && liveResult?.spikeRecovered)
   const spikeInfoBody = liveResult?.spikeDetected
@@ -302,128 +639,212 @@ export const PingTest: React.FC<PingTestProps> = ({
       'Настроить реакцию на скачки и пороги (+мс / множитель) можно в Настройки -> Пинг и пробы.'
     : ''
 
-  const hardDeadTag = (() => {
-    if (!isHardDead) return ''
-    if (rawReason.includes('refused')) return 'отказ'
-    if (rawReason.includes('tls_handshake_fail')) return 'TLS'
-    if (rawReason.includes('config_invalid') || rawReason.includes('unsupported_transport')) return 'конфиг'
-    if (rawReason.includes('xray_missing')) return 'Xray'
-    return 'недоступно'
-  })()
-
-  const statusInfoHeading = isTCPDegraded
-    ? 'TCP доступен, но VPN-пинг н/д'
-    : isMeasureTimeout
-      ? isAvailOnly
-        ? 'Н/Д (недоступно за 2.0с)'
-        : 'Н/Д · таймаут замера (не значит, что не работает)'
-      : isHardDead
-        ? 'Н/Д (локация недоступна)'
-        : ''
-
-  const statusInfoBody = isTCPDegraded
-    ? 'Сервер отвечает по TCP/TLS (хост в сети), но тестовый HTTP-запрос через VPN-туннель не успел вернуться.\n\n' +
-      'Это НЕ означает, что локация не работает: обычно такое бывает при включённом VPN, временной нагрузке или фильтрации тестового адреса (Cloudflare) на узле.\n\n' +
-      'Попробуйте подключиться или перепроверить локацию.'
-    : isMeasureTimeout
-      ? 'Не удалось измерить пинг за отведённое время.\n\n' +
-        'Важно: таймаут замера НЕ гарантирует, что локация не работает! При включённом VPN, смене сети (Wi-Fi/LTE) или фильтрации провайдера проверочный запрос может не дойти.\n\n' +
-        'Попробуйте подключиться к локации напрямую или нажмите обновить.' +
-        (liveResult?.tunActive ? '\n\nСейчас активен VPN/TUN: замер пинга может тормозиться активным туннелем.' : '')
-      : isHardDead
-        ? `Сервер отклонил подключение или содержит ошибку конфигурации.\n\nПричина: ${liveResult?.healthReason || 'недоступна'}`
-        : ''
-
-  // NEVER turn working green/yellow servers grey just because time passed; keep real latency health colors always clear.
   const latencyColor = isOK
-    ? isAvailOnly
-      ? 'text-[#22C55E]'
-      : liveResult!.latencyMs > 300
-        ? 'text-[#EF4444]'
-        : liveResult!.latencyMs < 100
-          ? 'text-[#22C55E]'
-          : 'text-[#F59E0B]'
+    ? isTCPOnlyOK
+      ? 'text-[#94A3B8]'
+      : isAvailOnly
+        ? 'text-[#22C55E]'
+        : liveResult!.latencyMs > 300
+          ? 'text-[#EF4444]'
+          : liveResult!.latencyMs < 100
+            ? 'text-[#22C55E]'
+            : 'text-[#F59E0B]'
     : isTCPDegraded
       ? 'text-[#F59E0B]'
-      : isMeasureTimeout
-        ? 'text-[#F59E0B]'
+      : isPolicyBlock
+        ? 'text-[#94A3B8]'
         : isHardDead
           ? 'text-[#EF4444]'
-          : 'text-[#5A5A5A]'
+          : isFailed
+            ? 'text-[#F59E0B]'
+            : 'text-[#5A5A5A]'
 
   const healthDotColor = !liveResult
     ? 'bg-[#262626]'
-    : isTCPDegraded
-      ? 'bg-[#F59E0B]'
-      : isMeasureTimeout
+    : isTCPOnlyOK
+      ? 'bg-[#64748B]'
+      : isTCPDegraded
         ? 'bg-[#F59E0B]'
-        : liveResult.health === Health.HealthGreen || (isOK && liveResult.latencyMs < 100)
-          ? 'bg-[#22C55E]'
-          : liveResult.health === Health.HealthYellow || (isOK && liveResult.latencyMs <= 300)
-            ? 'bg-[#F59E0B]'
-            : isHardDead || liveResult.health === Health.HealthRed
-              ? 'bg-[#EF4444]'
-              : 'bg-[#5A5A5A]'
+        : isPolicyBlock
+          ? 'bg-[#64748B]'
+          : isHardDead
+            ? 'bg-[#EF4444]'
+            : isFailed
+              ? 'bg-[#F59E0B]'
+              : isAvailOnly || liveResult.latencyMs < 100
+                ? 'bg-[#22C55E]'
+                : liveResult.latencyMs <= 300
+                  ? 'bg-[#F59E0B]'
+                  : 'bg-[#EF4444]'
 
-  const tooltip = buildProbeTooltip(liveResult, methodLabel, isStale, isLoopback, isSuspicious, protoFallbackWarn, code)
+  const tooltip = buildProbeTooltip(
+    liveResult,
+    methodLabel,
+    isStale,
+    isLoopback,
+    isSuspicious,
+    protoFallbackWarn,
+    code,
+    failInfo,
+    hideIp,
+  )
+  const useQuestionBadge = errorStyle !== 'na'
+  const effectiveTooltip =
+    (isFailed || isTCPDegraded) && onRefresh && !disableRefresh
+      ? `${tooltip}\n\nНажмите на «${useQuestionBadge && !isHardDead ? '?' : 'Н/Д'}», чтобы перепроверить пинг этой локации сейчас, или на (i) для подробной причины.`
+      : tooltip
 
-  const healthTooltip = !liveResult
-    ? 'Проверка не выполнялась'
-    : isTCPDegraded
-      ? `TCP доступен · VPN-пинг н/д · ${code}`
-      : isMeasureTimeout
-        ? `Таймаут замера пинга (не значит, что не работает) · ${code}`
-        : isHardDead
-          ? `Локация не работает · ${code}`
-          : `${liveResult.health === Health.HealthGreen || liveResult.latencyMs < 100 ? 'Работает · низкая задержка' : liveResult.latencyMs <= 300 ? 'Работает · средняя задержка' : 'Работает · высокая задержка'} · ${formatLatencyText(liveResult)} · ${code}`
+  const renderMainOK = () => {
+    const r = liveResult!
+    if (isAvailOnly || style === 'availability') {
+      if (isTCPOnlyOK) {
+        return (
+          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-500/15 border border-slate-400/30 text-[10px] text-slate-300">
+            Порт ОК
+          </span>
+        )
+      }
+      if (isSlow && !isAvailOnly) {
+        return (
+          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#F59E0B]/15 border border-[#F59E0B]/35 text-[10px] text-[#FBBF24]">
+            Медленно
+          </span>
+        )
+      }
+      return (
+        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#22C55E]/15 border border-[#22C55E]/35 text-[10px] text-[#4ADE80]">
+          Работает
+        </span>
+      )
+    }
+
+    switch (style) {
+      case 'signal_ms':
+        return (
+          <span className="inline-flex items-center gap-1.5">
+            <LatencyBars latencyMs={r.latencyMs} />
+            <span>{formatLatencyText(r)}</span>
+          </span>
+        )
+      case 'quality_ms': {
+        const tier = qualityTier(r.latencyMs)
+        return (
+          <span className="inline-flex items-center gap-1.5">
+            <span className={`px-1.5 py-0.5 rounded border text-[9px] font-sans font-semibold ${tier.cls}`}>
+              {isTCPOnlyOK ? 'Порт' : tier.label}
+            </span>
+            <span>{formatLatencyText(r)}</span>
+          </span>
+        )
+      }
+      case 'detailed': {
+        const hasRealJitter = Boolean(r.rawProbes && r.rawProbes.length >= 2 && (r.jitterMs || 0) > 0)
+        const connTag = r.connectionReused ? 'warm' : r.responseKind?.endsWith('_cold') ? 'cold' : ''
+        return (
+          <span className="inline-flex items-center gap-1">
+            <span>{formatLatencyText(r)}</span>
+            {hasRealJitter && <span className="text-[10px] font-normal text-[#94A3B8]">±{r.jitterMs}</span>}
+            {(r.httpStatus || 0) > 0 && (
+              <span className="text-[9px] px-1 py-0.5 rounded bg-white/[0.05] border border-white/10 text-[#94A3B8]">
+                {r.httpStatus}
+              </span>
+            )}
+            {connTag && (
+              <span className="text-[9px] text-[#64748B] font-normal">{connTag}</span>
+            )}
+            {r.cloudflareColo && (
+              <span className="text-[9px] text-[#38BDF8] font-normal">{r.cloudflareColo}</span>
+            )}
+          </span>
+        )
+      }
+      case 'minimal':
+        return <span>{formatLatencyText(r)}</span>
+      default: // exact_source
+        return (
+          <>
+            {formatLatencyText(r)}{' '}
+            {isSlow && <span className="text-[10px] text-[#F59E0B]">(slow) </span>}
+            <span className="text-[10px] font-normal text-[#8A8A8A]">
+              ({compactSource || methodLabel})
+            </span>
+          </>
+        )
+    }
+  }
 
   return (
     <div className="inline-flex items-center gap-1.5 shrink-0">
-      <Tooltip content={tooltip} side="left">
+      <Tooltip content={effectiveTooltip} side="left">
         <button
           type="button"
           aria-label={`Задержка и диагностика (${methodLabel})`}
           onClick={(e) => {
             e.stopPropagation()
+            // Per user preference (2A): clicking '?' on an unmeasured/errored location triggers fast single re-ping;
+            // info button (i) next to it or RMB -> Full Probe opens layer diagnostics.
+            if ((isFailed || isTCPDegraded) && onRefresh && !disableRefresh) {
+              onRefresh()
+              return
+            }
             onClick()
           }}
           className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-transparent hover:bg-[#1E1E1E] border border-transparent hover:border-[#262626] transition-all duration-200 text-[11px] font-mono tabular-nums"
         >
           <span className={`font-medium transition-opacity duration-200 ${latencyColor}`}>
             {isOK ? (
-              isAvailOnly ? (
-                <>
-                  <span>Работает</span>{' '}
-                  <span className="text-[10px] font-normal text-[#8A8A8A]">(OK)</span>
-                </>
+              renderMainOK()
+            ) : isTCPDegraded ? (
+              <>
+                <span className="inline-flex items-center justify-center px-1.5 py-0.2 rounded bg-[#F59E0B]/15 border border-[#F59E0B]/40 text-[#FBBF24] font-bold">
+                  {useQuestionBadge ? '?' : 'TCP ОК'}
+                </span>{' '}
+                <span className="text-[10px] font-normal text-[#8A8A8A]">(пинг не проверен)</span>
+              </>
+            ) : isFailed ? (
+              style === 'availability' ? (
+                <span
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] ${
+                    isHardDead
+                      ? 'bg-[#EF4444]/15 border-[#EF4444]/35 text-[#FCA5A5]'
+                      : isPolicyBlock
+                        ? 'bg-slate-500/15 border-slate-500/35 text-slate-300'
+                        : 'bg-[#F59E0B]/15 border-[#F59E0B]/35 text-[#FBBF24]'
+                  }`}
+                >
+                  {useQuestionBadge && !isHardDead ? `? ${failInfo.shortLabel}` : failInfo.shortLabel}
+                </span>
+              ) : useQuestionBadge && !isHardDead ? (
+                <span className="inline-flex items-center gap-1">
+                  <span
+                    className={`inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded border text-[11px] font-bold leading-none ${
+                      isPolicyBlock
+                        ? 'bg-slate-500/15 border-slate-400/40 text-slate-200'
+                        : 'bg-[#F59E0B]/15 border-[#F59E0B]/45 text-[#FBBF24]'
+                    }`}
+                  >
+                    ?
+                  </span>
+                  <span
+                    className={`text-[10px] font-normal ${
+                      isPolicyBlock ? 'text-[#94A3B8]' : 'text-[#F59E0B]/90'
+                    }`}
+                  >
+                    ({failInfo.shortLabel})
+                  </span>
+                </span>
               ) : (
                 <>
-                  {formatLatencyText(liveResult!)}{' '}
-                  {isSlow && <span className="text-[10px] text-[#F59E0B]">(slow) </span>}
-                  <span className="text-[10px] font-normal text-[#8A8A8A]">
-                    ({cfColo ? `CF:${cfColo}` : compactEndpointTag || methodLabel})
+                  <span>{useQuestionBadge ? '?' : 'Н/Д'}</span>{' '}
+                  <span
+                    className={`text-[10px] font-normal ${
+                      isHardDead ? 'text-[#EF4444]/85' : isPolicyBlock ? 'text-[#94A3B8]' : 'text-[#F59E0B]/85'
+                    }`}
+                  >
+                    ({failInfo.shortLabel})
                   </span>
                 </>
               )
-            ) : isTCPDegraded ? (
-              <>
-                <span>TCP ОК</span>{' '}
-                <span className="text-[10px] font-normal text-[#8A8A8A]">(пинг н/д)</span>
-              </>
-            ) : isMeasureTimeout ? (
-              <>
-                <span>Н/Д</span>{' '}
-                <span className="text-[10px] font-normal text-[#F59E0B]/80">
-                  ({isAvailOnly ? 'недоступно' : 'таймаут'})
-                </span>
-              </>
-            ) : isHardDead ? (
-              <>
-                <span>Н/Д</span>{' '}
-                <span className="text-[10px] font-normal text-[#EF4444]/85">
-                  ({hardDeadTag === 'недоступно' ? 'недоступно' : `недоступно · ${hardDeadTag}`})
-                </span>
-              </>
             ) : isUnknown ? (
               <span className="text-[#5A5A5A]">отменено</span>
             ) : (
@@ -457,16 +878,22 @@ export const PingTest: React.FC<PingTestProps> = ({
             <AlertTriangle className="w-3 h-3 text-[#F59E0B] shrink-0" strokeWidth={1.5} />
           )}
 
-          <span aria-label={healthTooltip} className={`w-2 h-2 rounded-full shrink-0 ${healthDotColor}`} />
+          {style !== 'signal_ms' && style !== 'availability' && (
+            <span aria-hidden="true" className={`w-2 h-2 rounded-full shrink-0 ${healthDotColor}`} />
+          )}
         </button>
       </Tooltip>
 
-      {(isTCPDegraded || isMeasureTimeout || isHardDead) && (
+      {(isTCPDegraded || isFailed) && (
         <span onClick={(e) => e.stopPropagation()}>
           <InfoButton
             tone={isHardDead ? 'warn' : 'default'}
-            heading={statusInfoHeading}
-            body={statusInfoBody}
+            heading={isTCPDegraded ? 'TCP доступен, но VPN-пинг н/д' : failInfo.heading}
+            body={
+              isTCPDegraded
+                ? 'Сервер отвечает по TCP/TLS, но HTTP-запрос через VPN-туннель не успел вернуться. Попробуйте подключиться напрямую или перепроверить узел.'
+                : failInfo.body
+            }
             side="left"
           />
         </span>
@@ -483,11 +910,11 @@ export const PingTest: React.FC<PingTestProps> = ({
         </span>
       )}
 
-      {isStale && (
-        <Tooltip content="Обновить пинг сейчас (сбросить устаревший кэш)" side="top">
+      {isStale && !disableRefresh && (
+        <Tooltip content="Обновить пинг этой локации сейчас" side="top">
           <button
             type="button"
-            aria-label="Обновить пинг сейчас"
+            aria-label="Обновить пинг этой локации сейчас"
             onClick={(e) => {
               e.stopPropagation()
               if (onRefresh) {

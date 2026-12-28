@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -70,7 +71,8 @@ func (s *CoreService) GetSplitTunnel() SplitTunnelState {
 	return cp
 }
 
-// UpdateSplitTunnel validates, persists split_tunnel.json, syncs settings, and hot-reloads sing-box.
+// UpdateSplitTunnel validates, enforces owner/provider routing locks, persists split_tunnel.json,
+// syncs settings, and hot-reloads sing-box with rollback on failure.
 func (s *CoreService) UpdateSplitTunnel(next SplitTunnelState) (SplitTunnelState, error) {
 	s.mu.Lock()
 	s.ensureSplitTunnelLocked()
@@ -80,6 +82,38 @@ func (s *CoreService) UpdateSplitTunnel(next SplitTunnelState) (SplitTunnelState
 		s.mu.Unlock()
 		return cp, errors.New("split_tunnel: locked by provider policy")
 	}
+	if s.isMaxAnonymityActiveLocked() && strings.ToLower(strings.TrimSpace(next.Mode)) != "off" {
+		cp := s.splitState
+		cp.Processes = append([]string(nil), s.splitState.Processes...)
+		s.mu.Unlock()
+		return cp, errors.New("Split Tunneling отключен в режиме Максимальной анонимности (обход VPN может раскрыть ваш IP). Переключите режим в Настройках -> Безопасность.")
+	}
+	// Check if active/running subscription has OwnerPolicy.LockRouting or OwnerPolicy.LockSplitTunneling!
+	targetProfID := strings.TrimSpace(s.runningProfileID)
+	if targetProfID == "" {
+		targetProfID = strings.TrimSpace(s.activeProfileID)
+	}
+	for _, pr := range s.profiles {
+		if pr.ID == targetProfID && pr.SubID != "" {
+			for _, sub := range s.subscriptions {
+				if sub.ID == pr.SubID && sub.OwnerPolicy != nil && (sub.OwnerPolicy.LockRouting || sub.OwnerPolicy.LockSplitTunneling) {
+					reason := sub.OwnerPolicy.LockSplitTunnelingReason
+					if reason == "" {
+						reason = sub.OwnerPolicy.LockRoutingReason
+					}
+					if reason == "" {
+						reason = "Владелец ключа «" + subOwnerDisplayName(sub) + "» запретил изменение маршрутизации и Split Tunneling."
+					}
+					cp := s.splitState
+					cp.Processes = append([]string(nil), s.splitState.Processes...)
+					s.mu.Unlock()
+					return cp, errors.New(reason)
+				}
+			}
+			break
+		}
+	}
+
 	mode := strings.ToLower(strings.TrimSpace(next.Mode))
 	if mode != "off" && mode != "on" && mode != "bypass" {
 		mode = "off"
@@ -99,6 +133,11 @@ func (s *CoreService) UpdateSplitTunnel(next SplitTunnelState) (SplitTunnelState
 		clean = append(clean, p)
 	}
 	slices.Sort(clean)
+
+	prevState := s.splitState
+	prevState.Processes = append([]string(nil), s.splitState.Processes...)
+	prevProcs := append([]string(nil), s.settings.SplitProcesses...)
+
 	s.splitState = SplitTunnelState{
 		Mode:      mode,
 		Processes: clean,
@@ -107,15 +146,37 @@ func (s *CoreService) UpdateSplitTunnel(next SplitTunnelState) (SplitTunnelState
 	s.settings.SplitProcesses = append([]string(nil), clean...)
 	if path := s.splitTunnelPathLocked(); path != "" {
 		if data, err := json.MarshalIndent(s.splitState, "", "  "); err == nil {
-			_ = WriteFileAtomic(path, data, 0o600)
+			if werr := WriteFileAtomic(path, data, 0o600); werr != nil {
+				s.splitState = prevState
+				s.settings.SplitProcesses = prevProcs
+				s.mu.Unlock()
+				return prevState, fmt.Errorf("split_tunnel: failed writing split_tunnel.json: %w", werr)
+			}
 		}
 	}
-	s.saveToDiskLocked()
+	if serr := s.saveToDiskLockedErr(); serr != nil {
+		s.splitState = prevState
+		s.settings.SplitProcesses = prevProcs
+		s.mu.Unlock()
+		return prevState, serr
+	}
 	cp := s.splitState
 	cp.Processes = append([]string(nil), s.splitState.Processes...)
 	s.mu.Unlock()
 
-	s.hotReloadIfConnected()
+	if rerr := s.reloadActiveProfile(); rerr != nil {
+		s.mu.Lock()
+		s.splitState = prevState
+		s.settings.SplitProcesses = prevProcs
+		if path := s.splitTunnelPathLocked(); path != "" {
+			if data, err := json.MarshalIndent(s.splitState, "", "  "); err == nil {
+				_ = WriteFileAtomic(path, data, 0o600)
+			}
+		}
+		s.saveToDiskLocked()
+		s.mu.Unlock()
+		return prevState, rerr
+	}
 	return cp, nil
 }
 

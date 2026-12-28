@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react'
-import { Bookmark, Check, Download, Layout, Lock, Palette, RotateCcw, Save, ShieldCheck, Trash2, Upload } from 'lucide-react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Bookmark, Check, Download, FolderHeart, Image as ImageIcon, Layout, Lock, Palette, RotateCcw, Save, Search, ShieldCheck, Sparkles, Trash2, Upload } from 'lucide-react'
 import {
   ApplyUserPreset,
   DeleteUserPreset,
   ExportLocationOverridesJSON,
+  GetCustomWallpaperThumbDataURLByID,
   GetCustomizationMode,
   GetSubscriptions,
   GetUserPresets,
@@ -11,13 +12,27 @@ import {
   ResetToSafeDefaults,
   SaveUserPreset,
   SetCustomizationMode,
+  SetLocationClickAction,
 } from '../../wailsjs/valtis-next/backend/core/coreservice'
 import type { PresetApplyReport, Subscription, UserPreset } from '../../wailsjs/valtis-next/backend/core/models'
 import type { ModeState } from '../../wailsjs/valtis-next/backend/custom/models'
-import { useAppearanceStore } from '../stores/useAppearanceStore'
+import { resolveEffectiveTheme, useAppearanceStore } from '../stores/useAppearanceStore'
+import { useNotificationsStore } from '../stores/useNotificationsStore'
 import { useServersStore } from '../stores/useServersStore'
+import { useSettingsStore } from '../stores/useSettingsStore'
 import { pushToast } from '../stores/useToastStore'
+import {
+  getWallpaperThumbUrl,
+  isCustomWallpaperId,
+  WALLPAPER_CATEGORIES,
+  WALLPAPER_COUNT_2D,
+  WALLPAPER_COUNT_3D,
+  WALLPAPER_PRESETS,
+  type WallpaperCategory,
+} from '../data/wallpapers'
+import { getProceduralThumbDataURL } from '../utils/proceduralWallpapers'
 import { ToggleSwitch } from './ui/Controls'
+import { PING_DISPLAY_STYLE_OPTIONS } from './PingTest'
 
 const ACCENT_PRESETS = [
   { hex: '#00FFFF', label: 'Cyan (VALTIS)' },
@@ -25,6 +40,49 @@ const ACCENT_PRESETS = [
   { hex: '#8B5CF6', label: 'Violet' },
   { hex: '#F59E0B', label: 'Amber' },
   { hex: '#F43F5E', label: 'Rose' },
+]
+
+const THEME_PRESETS = [
+  { id: 'obsidian', label: 'Obsidian', swatch: '#090B0E', desc: 'Классический глубокий темный' },
+  { id: 'midnight', label: 'Midnight', swatch: '#08101C', desc: 'Холодный синий графит' },
+  { id: 'carbon', label: 'Carbon', swatch: '#111214', desc: 'Нейтральный матовый карбон' },
+  { id: 'slate', label: 'Slate', swatch: '#0F172A', desc: 'Мягкий контрастный сланец' },
+  { id: 'amoled', label: 'AMOLED', swatch: '#000000', desc: 'Абсолютный черный для OLED' },
+]
+
+const CORNER_RADIUS_OPTIONS = [
+  { id: 'sharp', label: 'Строгие (Sharp)', desc: 'Минимальные скругления' },
+  { id: 'rounded', label: 'Стандарт (Rounded)', desc: 'Сбалансированные углы' },
+  { id: 'soft', label: 'Мягкие (Soft)', desc: 'Плавные карточки и кнопки' },
+]
+
+const CLICK_ACTION_OPTIONS = [
+  {
+    id: 'always_connect',
+    label: '1 клик подключает / переключает (по умолчанию)',
+    desc: 'Клик по серверу сразу запускает VPN или переключает активный туннель без двойного клика.',
+  },
+  {
+    id: 'switch_when_connected',
+    label: '1 клик переключает только при вкл. VPN',
+    desc: 'Когда VPN выключен, клик просто выбирает локацию; когда включен, сразу переключает сервер.',
+  },
+  {
+    id: 'select_only',
+    label: '1 клик только выбирает (2 клика подключают)',
+    desc: 'Классический режим: клик выделяет локацию, подключение по двойному клику или кнопке «Подключить».',
+  },
+]
+
+const PING_ERROR_STYLES = [
+  { id: 'question', label: 'Значок «?» (по умолчанию)', desc: 'Компактный «?» · клик сразу перепроверяет узел' },
+  { id: 'na', label: 'Текст «Н/Д»', desc: 'Классическая подпись недоступности' },
+]
+
+const BELL_BADGE_STYLES = [
+  { id: 'exclamation', label: 'Знак «!» (по умолчанию)', desc: 'Заметный значок «!» на колокольчике' },
+  { id: 'count', label: 'Счетчик (1, 2...)', desc: 'Количество объявлений от владельца' },
+  { id: 'dot', label: 'Компактная точка', desc: 'Аккуратный пульсирующий индикатор' },
 ]
 
 const DENSITY_OPTIONS = [
@@ -71,9 +129,150 @@ export const CustomizationTab: React.FC = () => {
   const [applyReport, setApplyReport] = useState<PresetApplyReport | null>(null)
 
   const appearance = useAppearanceStore((s) => s.appearance)
+  const customWallpapers = useAppearanceStore((s) => s.customWallpapers)
+  const syncCustomWallpapers = useAppearanceStore((s) => s.syncCustomWallpapers)
   const updateAppearance = useAppearanceStore((s) => s.update)
   const syncAppearance = useAppearanceStore((s) => s.sync)
   const resetAppearance = useAppearanceStore((s) => s.reset)
+  const uploadCustomWallpaper = useAppearanceStore((s) => s.uploadCustomWallpaper)
+  const deleteCustomWallpaperById = useAppearanceStore((s) => s.deleteCustomWallpaperById)
+  const clientSettings = useSettingsStore((s) => s.settings)
+  const syncClientSettings = useSettingsStore((s) => s.sync)
+  const [accentDraft, setAccentDraft] = useState(appearance.accentColor || '#00FFFF')
+  const [expiryLabelDraft, setExpiryLabelDraft] = useState(appearance.expiryLabel || '')
+  const [expiryWarnDraft, setExpiryWarnDraft] = useState(appearance.expiryWarnDays || 7)
+  const [wpView, setWpView] = useState<'all' | '3d' | '2d' | 'custom'>('all')
+  const [wpCategory, setWpCategory] = useState<WallpaperCategory>('all')
+  const [wpSearch, setWpSearch] = useState('')
+  const [customThumbMap, setCustomThumbMap] = useState<Record<string, string>>({})
+  const [wpDimmingDraft, setWpDimmingDraft] = useState<number>(appearance.wallpaperDimming ?? 56)
+  const [wpGlassDraft, setWpGlassDraft] = useState<number>(appearance.wallpaperGlassOpacity ?? 78)
+  const [wpBlurDraft, setWpBlurDraft] = useState<number>(appearance.wallpaperBlur ?? 2)
+  const [uploadingWp, setUploadingWp] = useState(false)
+  const wpFileInputRef = useRef<HTMLInputElement | null>(null)
+  const debounceRef = useRef<number | null>(null)
+  const pendingPatchRef = useRef<Partial<typeof appearance>>({})
+  const inflightThumbsRef = useRef<Set<string>>(new Set())
+
+  useEffect(() => {
+    void syncCustomWallpapers()
+  }, [syncCustomWallpapers])
+
+  // Codex #12: Fetch ONLY lightweight ~6-12 KB Go JPEG thumbnails while on "Кастомные",
+  // deduplicate requests, and release references immediately when leaving the tab!
+  useEffect(() => {
+    if (wpView !== 'custom') {
+      setCustomThumbMap((prev) => (Object.keys(prev).length > 0 ? {} : prev))
+      inflightThumbsRef.current.clear()
+      return
+    }
+    if (customWallpapers.length === 0) return
+    let cancelled = false
+    void (async () => {
+      for (const item of customWallpapers) {
+        if (cancelled) return
+        if (inflightThumbsRef.current.has(item.id)) continue
+        inflightThumbsRef.current.add(item.id)
+        const url = await GetCustomWallpaperThumbDataURLByID(item.id).catch(() => '')
+        if (!cancelled && url) {
+          setCustomThumbMap((prev) => (prev[item.id] === url ? prev : { ...prev, [item.id]: url }))
+        }
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [wpView, customWallpapers])
+
+  useEffect(() => {
+    setWpDimmingDraft(appearance.wallpaperDimming ?? 56)
+    setWpGlassDraft(appearance.wallpaperGlassOpacity ?? 78)
+    setWpBlurDraft(appearance.wallpaperBlur ?? 2)
+  }, [appearance.wallpaperDimming, appearance.wallpaperGlassOpacity, appearance.wallpaperBlur])
+
+  const handleUploadWallpaperFile = async (file: File | null) => {
+    if (!file) return
+    if (file.size > 12 * 1024 * 1024) {
+      pushToast({ kind: 'error', message: 'Размер обоев превышает лимит 12 МБ' })
+      return
+    }
+    setUploadingWp(true)
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result || ''))
+        reader.onerror = () => reject(new Error('Не удалось прочитать файл'))
+        reader.readAsDataURL(file)
+      })
+      const res = await uploadCustomWallpaper(file.name, dataUrl)
+      if (!res.ok) {
+        pushToast({ kind: 'error', message: res.error || 'Не удалось загрузить обои' })
+      } else {
+        setWpView('custom')
+        pushToast({ kind: 'success', message: `Загружен свой фон «${file.name}»` })
+      }
+    } catch (e: unknown) {
+      pushToast({ kind: 'error', message: e instanceof Error ? e.message : String(e) })
+    } finally {
+      setUploadingWp(false)
+    }
+  }
+
+  useEffect(() => {
+    setAccentDraft(appearance.accentColor || '#00FFFF')
+  }, [appearance.accentColor])
+
+  useEffect(() => {
+    setExpiryLabelDraft(appearance.expiryLabel || '')
+  }, [appearance.expiryLabel])
+
+  useEffect(() => {
+    setExpiryWarnDraft(appearance.expiryWarnDays || 7)
+  }, [appearance.expiryWarnDays])
+
+  const flushPendingAppearancePatch = useCallback(() => {
+    if (debounceRef.current !== null) {
+      window.clearTimeout(debounceRef.current)
+      debounceRef.current = null
+    }
+    const patch = pendingPatchRef.current
+    if (Object.keys(patch).length > 0) {
+      pendingPatchRef.current = {}
+      void updateAppearance(patch)
+    }
+  }, [updateAppearance])
+
+  const cancelPendingAppearancePatch = useCallback(() => {
+    if (debounceRef.current !== null) {
+      window.clearTimeout(debounceRef.current)
+      debounceRef.current = null
+    }
+    pendingPatchRef.current = {}
+  }, [])
+
+  // Codex #16: Flush any pending merged slider patches on unmount so leaving the tab never discards preferences
+  useEffect(() => {
+    return () => {
+      flushPendingAppearancePatch()
+    }
+  }, [flushPendingAppearancePatch])
+
+  const scheduleAppearancePatch = (patch: Partial<typeof appearance>) => {
+    pendingPatchRef.current = { ...pendingPatchRef.current, ...patch }
+    if (debounceRef.current !== null) window.clearTimeout(debounceRef.current)
+    debounceRef.current = window.setTimeout(() => {
+      flushPendingAppearancePatch()
+    }, 240)
+  }
+
+  const syncAllClientStores = async () => {
+    await Promise.all([
+      syncAppearance(),
+      useServersStore.getState().sync(),
+      useSettingsStore.getState().sync(),
+      useNotificationsStore.getState().sync(),
+    ])
+  }
 
   const load = useCallback(async () => {
     try {
@@ -108,7 +307,7 @@ export const CustomizationTab: React.FC = () => {
     try {
       const rep = await ApplyUserPreset(id, presetTargetSub)
       setApplyReport(rep)
-      await Promise.all([syncAppearance(), useServersStore.getState().sync()])
+      await syncAllClientStores()
       pushToast({
         kind: rep.skippedLocked?.length ? 'warn' : 'info',
         message: rep.skippedLocked?.length
@@ -148,6 +347,8 @@ export const CustomizationTab: React.FC = () => {
     setMsg('')
     try {
       await ResetToSafeDefaults()
+      await syncAllClientStores()
+      await load()
       setMsg('Применены безопасные дефолты: Smart routing, DoH+AdBlock, Auto-Switch, Kill Switch OFF (для Smart/RU-Direct), Split OFF, Sub 12ч.')
     } catch (e: unknown) {
       setMsg(e instanceof Error ? e.message : String(e))
@@ -168,14 +369,531 @@ export const CustomizationTab: React.FC = () => {
     if (!jsonDraft.trim()) return
     try {
       await ImportLocationOverridesJSON(jsonDraft)
+      await syncAllClientStores()
       setMsg('Переименования, теги, группы и порядок успешно импортированы.')
     } catch (e: unknown) {
       setMsg(e instanceof Error ? e.message : String(e))
     }
   }
 
+  const wallpaperEnabled = Boolean(appearance.wallpaperEnabled)
+  const activeWpId = appearance.wallpaperId || 'valtis-obsidian-peaks'
+  const isWallpaperOn = wallpaperEnabled && activeWpId !== 'none'
+  const syncThemeOn = appearance.wallpaperSyncTheme !== false
+  const effectiveThemeInfo = resolveEffectiveTheme(appearance)
+  const effectiveSyncActive = effectiveThemeInfo.syncActive
+  const dimensionPool = useMemo(() => {
+    if (wpView === '3d') return WALLPAPER_PRESETS.filter((w) => w.dimension === '3d')
+    if (wpView === '2d') return WALLPAPER_PRESETS.filter((w) => w.dimension === '2d')
+    return WALLPAPER_PRESETS
+  }, [wpView])
+
+  const visibleCategories = useMemo(() => {
+    return WALLPAPER_CATEGORIES.filter((cat) => {
+      if (cat.id === 'all') return true
+      if (wpView === '3d') return cat.dimension === '3d'
+      if (wpView === '2d') return cat.dimension === '2d'
+      return true
+    }).map((cat) => ({
+      ...cat,
+      count: cat.id === 'all' ? dimensionPool.length : dimensionPool.filter((w) => w.category === cat.id).length,
+    }))
+  }, [wpView, dimensionPool])
+
+  const filteredWallpapers = useMemo(() => {
+    const q = wpSearch.trim().toLowerCase()
+    return dimensionPool.filter((w) => {
+      if (wpCategory !== 'all' && w.category !== wpCategory) return false
+      if (!q) return true
+      return w.name.toLowerCase().includes(q) || w.subtitle.toLowerCase().includes(q)
+    })
+  }, [dimensionPool, wpCategory, wpSearch])
+
   return (
     <div className="space-y-5 text-xs">
+      {/* Curated 58 VALTIS Wallpapers (3D: 43, 2D 8K: 15) + Dedicated Custom Tab */}
+      <section className="vt-panel rounded-xl p-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-sm font-semibold text-[#F8FAFC]">
+            <ImageIcon className="w-4 h-4 text-[var(--valtis-primary)]" strokeWidth={1.7} />
+            <span>Фоны и пейзажи VALTIS ({WALLPAPER_PRESETS.length})</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {/* Top-level All / 3D / 2D / Custom Switcher */}
+            <div className="inline-flex flex-wrap rounded-lg bg-[#0B0E13] border border-white/10 p-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setWpView('all')
+                  setWpCategory('all')
+                }}
+                className={`px-2.5 py-1 rounded-md text-[11px] transition-colors ${
+                  wpView === 'all'
+                    ? 'bg-[rgb(var(--valtis-primary-rgb)/0.20)] text-[#F8FAFC] font-medium'
+                    : 'text-[#B8C6D8] hover:text-[#F8FAFC]'
+                }`}
+              >
+                Все ({WALLPAPER_PRESETS.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setWpView('3d')
+                  setWpCategory('all')
+                }}
+                className={`px-2.5 py-1 rounded-md text-[11px] transition-colors ${
+                  wpView === '3d'
+                    ? 'bg-[rgb(var(--valtis-primary-rgb)/0.20)] text-[#F8FAFC] font-medium'
+                    : 'text-[#B8C6D8] hover:text-[#F8FAFC]'
+                }`}
+              >
+                3D ({WALLPAPER_COUNT_3D})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setWpView('2d')
+                  setWpCategory('all')
+                }}
+                className={`px-2.5 py-1 rounded-md text-[11px] transition-colors ${
+                  wpView === '2d'
+                    ? 'bg-[rgb(var(--valtis-primary-rgb)/0.20)] text-[#F8FAFC] font-medium'
+                    : 'text-[#B8C6D8] hover:text-[#F8FAFC]'
+                }`}
+              >
+                2D ({WALLPAPER_COUNT_2D})
+              </button>
+              <button
+                type="button"
+                onClick={() => setWpView('custom')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] transition-colors ${
+                  wpView === 'custom'
+                    ? 'bg-[rgb(var(--valtis-primary-rgb)/0.20)] text-[#F8FAFC] font-medium'
+                    : 'text-[#B8C6D8] hover:text-[#F8FAFC]'
+                }`}
+              >
+                <FolderHeart className="w-3.5 h-3.5" strokeWidth={1.7} />
+                <span>Кастомные ({customWallpapers.length}/10)</span>
+              </button>
+            </div>
+            <button
+              type="button"
+              disabled={uploadingWp || customWallpapers.length >= 10}
+              onClick={() => wpFileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[rgb(var(--valtis-primary-rgb)/0.16)] hover:bg-[rgb(var(--valtis-primary-rgb)/0.25)] border border-[rgb(var(--valtis-primary-rgb)/0.45)] text-[11px] font-medium text-[#F8FAFC] disabled:opacity-45"
+            >
+              <Upload className="w-3.5 h-3.5 text-[var(--valtis-primary)]" strokeWidth={1.7} />
+              <span>{uploadingWp ? 'Загрузка...' : 'Загрузить'}</span>
+            </button>
+            <input
+              ref={wpFileInputRef}
+              type="file"
+              accept=".webp,.jpg,.jpeg,.png,image/webp,image/jpeg,image/png"
+              tabIndex={-1}
+              aria-hidden="true"
+              className="sr-only"
+              onChange={(e) => {
+                const f = e.target.files?.[0] || null
+                e.target.value = ''
+                void handleUploadWallpaperFile(f)
+              }}
+            />
+          </div>
+        </div>
+
+        {/* Master Wallpaper On/Off + Auto-Theme Sync + GPU Performance Controls */}
+        <div className="divide-y divide-white/[0.06] rounded-lg border border-white/[0.08] vt-panel-inset">
+          <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-[#F1F5F9] font-medium flex items-center gap-1.5">
+                <ImageIcon className="w-3.5 h-3.5 text-[var(--valtis-primary)] shrink-0" strokeWidth={1.7} />
+                <span>Показывать фон интерфейса</span>
+              </div>
+              <div className="text-[10px] text-[#B8C6D8] mt-0.5">
+                По умолчанию выключено (строгий однотонный интерфейс с нулевой нагрузкой на GPU). Включите или выберите любой фон ниже: последний выбор сохраняется.
+              </div>
+            </div>
+            <ToggleSwitch
+              checked={isWallpaperOn}
+              ariaLabel="Показывать фон интерфейса"
+              onChange={(v) => {
+                cancelPendingAppearancePatch()
+                if (v) {
+                  void updateAppearance({
+                    wallpaperEnabled: true,
+                    wallpaperId: activeWpId === 'none' ? 'valtis-obsidian-peaks' : activeWpId,
+                  })
+                } else {
+                  void updateAppearance({ wallpaperEnabled: false })
+                }
+              }}
+            />
+          </div>
+          <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-[#F1F5F9] font-medium flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-[var(--valtis-primary)] shrink-0" strokeWidth={1.7} />
+                <span>Подстраивать тему и акцент под фон</span>
+              </div>
+              <div className="text-[10px] text-[#B8C6D8] mt-0.5">
+                Каждый из {WALLPAPER_PRESETS.length} фонов (3D: {WALLPAPER_COUNT_3D}, 2D: {WALLPAPER_COUNT_2D}) автоматически подбирает гармоничную палитру и акцент (ручные настройки темы сохраняются и вернутся после отключения).
+              </div>
+            </div>
+            <ToggleSwitch
+              checked={syncThemeOn}
+              ariaLabel="Подстраивать тему и акцент под фон"
+              onChange={(v) => void updateAppearance({ wallpaperSyncTheme: v })}
+            />
+          </div>
+          <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-[#F1F5F9] font-medium">Режим экономии GPU (без размытия blur)</div>
+              <div className="text-[10px] text-[#B8C6D8] mt-0.5">
+                Отключает backdrop-filter на панелях для максимальной плавности на слабых ПК; в RAM всегда хранится только 1 активный фон.
+              </div>
+            </div>
+            <ToggleSwitch
+              checked={Boolean(appearance.wallpaperPerformanceMode)}
+              ariaLabel="Режим экономии GPU"
+              onChange={(v) => void updateAppearance({ wallpaperPerformanceMode: v })}
+            />
+          </div>
+        </div>
+
+        {wpView !== 'custom' ? (
+          <>
+            {/* Category Filter Bar + Compact Search */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {visibleCategories.length > 2 &&
+                  visibleCategories.map((cat) => {
+                    const active = wpCategory === cat.id
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => setWpCategory(cat.id)}
+                        className={`px-2.5 py-1 rounded-md border text-[11px] transition-colors ${
+                          active
+                            ? 'bg-[rgb(var(--valtis-primary-rgb)/0.16)] border-[rgb(var(--valtis-primary-rgb)/0.50)] text-[#F8FAFC] font-medium'
+                            : 'bg-[#0B0E13] border-white/10 text-[#B8C6D8] hover:text-[#F8FAFC]'
+                        }`}
+                      >
+                        {cat.label} ({cat.count})
+                      </button>
+                    )
+                  })}
+                {wpView === '2d' && (
+                  <span className="text-[11px] text-[#B8C6D8]">
+                    2D Минимал 8K: {WALLPAPER_COUNT_2D} легких векторных фонов без нагрузки на диск и RAM
+                  </span>
+                )}
+              </div>
+              <div className="relative w-full sm:w-44">
+                <Search className="w-3.5 h-3.5 text-[#94A3B8] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={wpSearch}
+                  onChange={(e) => setWpSearch(e.target.value)}
+                  placeholder="Поиск фона..."
+                  aria-label="Поиск фона"
+                  className="w-full pl-8 pr-2.5 py-1 rounded-md bg-[#0B0E13] border border-white/10 text-[11px] text-[#F1F5F9] placeholder:text-[#94A3B8] focus:outline-none focus:border-[rgb(var(--valtis-primary-rgb)/0.65)]"
+                />
+              </div>
+            </div>
+
+            {/* Wallpaper Cards Grid (scrollable cleanly so 58 cards stay ergonomic) */}
+            <div className="max-h-[430px] overflow-y-auto pr-1 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+              {/* No Wallpaper (Solid Theme): shown in default "Все" view */}
+              {wpView === 'all' && wpCategory === 'all' && !wpSearch.trim() && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    cancelPendingAppearancePatch()
+                    void updateAppearance({ wallpaperEnabled: false })
+                  }}
+                  className={`group relative rounded-lg overflow-hidden border text-left transition-all ${
+                    !isWallpaperOn
+                      ? 'border-[var(--valtis-primary)] ring-1 ring-[rgb(var(--valtis-primary-rgb)/0.50)]'
+                      : 'border-white/10 hover:border-white/25'
+                  }`}
+                >
+                  <div className="h-20 w-full bg-gradient-to-br from-[#090B0E] via-[#11151B] to-[#171C24] flex items-center justify-center">
+                    <span className="text-[10px] font-mono text-[#B8C6D8]">Чистый цвет</span>
+                  </div>
+                  <div className="p-2 bg-[#0B0E13]/95">
+                    <div className="text-[11px] font-medium text-[#F1F5F9] truncate">Без фона (выкл)</div>
+                    <div className="text-[9px] text-[#94A3B8] truncate">По умолчанию · строгий UI</div>
+                  </div>
+                  {!isWallpaperOn && (
+                    <span className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-[var(--valtis-primary)] text-[#061014] flex items-center justify-center">
+                      <Check className="w-3 h-3" strokeWidth={2.5} />
+                    </span>
+                  )}
+                </button>
+              )}
+
+              {/* Curated VALTIS 3D & 2D Wallpapers */}
+              {filteredWallpapers.map((wp) => {
+                const active = isWallpaperOn && activeWpId === wp.id
+                const thumb = wp.kind === 'procedural' ? getProceduralThumbDataURL(wp.id) : getWallpaperThumbUrl(wp.id)
+                return (
+                <button
+                  key={wp.id}
+                  type="button"
+                  onClick={() => {
+                    cancelPendingAppearancePatch()
+                    void updateAppearance({
+                      wallpaperEnabled: true,
+                      wallpaperId: wp.id,
+                      wallpaperDimming: wp.defaultDimming,
+                    })
+                  }}
+                  className={`group relative rounded-lg overflow-hidden border text-left transition-all ${
+                    active
+                      ? 'border-[var(--valtis-primary)] ring-1 ring-[rgb(var(--valtis-primary-rgb)/0.50)]'
+                      : 'border-white/10 hover:border-white/25'
+                  }`}
+                >
+                    <div className="relative h-20 w-full overflow-hidden bg-[#090B0E]">
+                      {thumb && (
+                        <img
+                          src={thumb}
+                          alt={wp.name}
+                          loading="lazy"
+                          decoding="async"
+                          className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                          style={{ objectPosition: wp.position }}
+                        />
+                      )}
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/55 via-transparent to-transparent" />
+                      {wp.badge && (
+                        <span
+                          className={`absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/75 border text-[8px] font-mono font-semibold ${
+                            wp.flagship
+                              ? 'border-[#63E6EA]/60 text-[#63E6EA]'
+                              : wp.dimension === '2d'
+                                ? 'border-[#C4B5FD]/50 text-[#E9D5FF]'
+                                : wp.badge === '3D'
+                                  ? 'border-[#5EEAD4]/50 text-[#99F6E4]'
+                                  : 'border-white/25 text-[#CBD5E1]'
+                          }`}
+                        >
+                          {wp.badge}
+                        </span>
+                      )}
+                      <span
+                        className="absolute bottom-1.5 right-1.5 w-2.5 h-2.5 rounded-full border border-white/50"
+                        style={{ backgroundColor: wp.accentColor }}
+                      />
+                    </div>
+                    <div className="p-2 bg-[#0B0E13]/95">
+                      <div className="text-[11px] font-medium text-[#F1F5F9] truncate">{wp.name}</div>
+                      <div className="text-[9px] text-[#B8C6D8] truncate">{wp.subtitle}</div>
+                    </div>
+                    {active && (
+                      <span className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-[var(--valtis-primary)] text-[#061014] flex items-center justify-center shadow">
+                        <Check className="w-3 h-3" strokeWidth={2.5} />
+                      </span>
+                    )}
+                  </button>
+                )
+              })}
+
+              {filteredWallpapers.length === 0 && (
+                <div className="col-span-full py-8 text-center text-[#94A3B8]">
+                  По запросу «{wpSearch}» ничего не найдено.
+                </div>
+              )}
+            </div>
+          </>
+        ) : (
+          /* Dedicated Separate Section: Custom User Wallpapers (up to 10 slots, max 12 MB each) */
+          <div className="space-y-3">
+            <div className="rounded-lg border border-dashed border-white/15 bg-[#0B0E13]/70 p-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-medium text-[#F1F5F9]">
+                  Ваши кастомные фоны ({customWallpapers.length} из 10 слотов)
+                </div>
+                <div className="text-[10px] text-[#B8C6D8] mt-0.5">
+                  Поддерживаются PNG, JPG и WebP до 12 МБ (включая 4K/8K фото). Хранятся локально на вашем ПК и не замедляют запуск приложения.
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={uploadingWp || customWallpapers.length >= 10}
+                onClick={() => wpFileInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[rgb(var(--valtis-primary-rgb)/0.16)] hover:bg-[rgb(var(--valtis-primary-rgb)/0.25)] border border-[rgb(var(--valtis-primary-rgb)/0.45)] text-[11px] font-medium text-[#F8FAFC] disabled:opacity-45"
+              >
+                <Upload className="w-3.5 h-3.5 text-[var(--valtis-primary)]" strokeWidth={1.7} />
+                <span>{uploadingWp ? 'Загрузка...' : 'Добавить свой фон'}</span>
+              </button>
+            </div>
+
+            {customWallpapers.length === 0 ? (
+              <div className="py-8 text-center text-[#94A3B8] rounded-lg border border-white/[0.06] bg-[#0B0E13]/50">
+                Пока нет загруженных фонов. Нажмите «Добавить свой фон», чтобы выбрать изображение с ПК.
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+                {customWallpapers.map((item) => {
+                  const active = isWallpaperOn && (activeWpId === item.id || (isCustomWallpaperId(activeWpId) && item.id === 'custom' && activeWpId === 'custom'))
+                  const previewUrl = customThumbMap[item.id]
+                  const sizeLabel =
+                    item.sizeBytes >= 1048576
+                      ? `${(item.sizeBytes / 1048576).toFixed(1)} МБ`
+                      : `${Math.max(1, Math.round(item.sizeBytes / 1024))} КБ`
+                  return (
+                    <div
+                      key={item.id}
+                      className={`group relative rounded-lg overflow-hidden border transition-all ${
+                        active
+                          ? 'border-[var(--valtis-primary)] ring-1 ring-[rgb(var(--valtis-primary-rgb)/0.50)]'
+                          : 'border-white/10 hover:border-white/25'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          cancelPendingAppearancePatch()
+                          void updateAppearance({
+                            wallpaperEnabled: true,
+                            wallpaperId: item.id,
+                            customWallpaperName: item.name,
+                          })
+                        }}
+                        className="w-full text-left block"
+                      >
+                        <div className="relative h-20 w-full overflow-hidden bg-[#090B0E] flex items-center justify-center">
+                          {previewUrl ? (
+                            <img
+                              src={previewUrl}
+                              alt={item.name}
+                              loading="lazy"
+                              decoding="async"
+                              className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                            />
+                          ) : (
+                            <span className="text-[10px] font-mono text-[#94A3B8] px-2 truncate">{item.name}</span>
+                          )}
+                          <div className="absolute inset-0 bg-gradient-to-t from-black/55 via-transparent to-transparent" />
+                          <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/75 border border-white/20 text-[8px] font-mono text-[#CBD5E1]">
+                            {sizeLabel}
+                          </span>
+                        </div>
+                        <div className="p-2 bg-[#0B0E13]/95 pr-8">
+                          <div className="text-[11px] font-medium text-[#F1F5F9] truncate">{item.name}</div>
+                          <div className="text-[9px] text-[#94A3B8] truncate">Свой фон ({item.ext.replace('.', '').toUpperCase()})</div>
+                        </div>
+                      </button>
+
+                      {active && (
+                        <span className="pointer-events-none absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-[var(--valtis-primary)] text-[#061014] flex items-center justify-center shadow">
+                          <Check className="w-3 h-3" strokeWidth={2.5} />
+                        </span>
+                      )}
+
+                      <button
+                        type="button"
+                        aria-label={`Удалить кастомный фон ${item.name}`}
+                        onClick={async () => {
+                          const ok = await deleteCustomWallpaperById(item.id)
+                          if (ok) {
+                            setCustomThumbMap((prev) => {
+                              const next = { ...prev }
+                              delete next[item.id]
+                              return next
+                            })
+                            pushToast({ kind: 'info', message: `Фон «${item.name}» удален` })
+                          }
+                        }}
+                        className="absolute bottom-2 right-2 p-1 rounded bg-red-500/15 hover:bg-red-500/30 border border-red-500/30 text-red-300 transition-colors"
+                      >
+                        <Trash2 className="w-3 h-3" strokeWidth={1.7} />
+                      </button>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Optical Fine-Tuning Sliders */}
+        {isWallpaperOn && (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[10px]">
+                <span className="text-[#B8C6D8]">Затемнение фона</span>
+                <span className="font-mono text-[#F1F5F9]">{wpDimmingDraft}%</span>
+              </div>
+              <input
+                type="range"
+                min={20}
+                max={90}
+                step={1}
+                aria-label="Затемнение фона"
+                value={wpDimmingDraft}
+                onChange={(e) => {
+                  const v = Number(e.target.value)
+                  setWpDimmingDraft(v)
+                  scheduleAppearancePatch({ wallpaperDimming: v })
+                }}
+                onPointerUp={flushPendingAppearancePatch}
+                className="w-full accent-[var(--valtis-primary)]"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[10px]">
+                <span className="text-[#B8C6D8]">Плотность панелей</span>
+                <span className="font-mono text-[#F1F5F9]">{wpGlassDraft}%</span>
+              </div>
+              <input
+                type="range"
+                min={45}
+                max={95}
+                step={1}
+                aria-label="Плотность стеклянных панелей"
+                value={wpGlassDraft}
+                onChange={(e) => {
+                  const v = Number(e.target.value)
+                  setWpGlassDraft(v)
+                  scheduleAppearancePatch({ wallpaperGlassOpacity: v })
+                }}
+                onPointerUp={flushPendingAppearancePatch}
+                className="w-full accent-[var(--valtis-primary)]"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[10px]">
+                <span className="text-[#B8C6D8]">Размытие фона</span>
+                <span className="font-mono text-[#F1F5F9]">
+                  {appearance.wallpaperPerformanceMode ? 'Выкл (GPU)' : `${wpBlurDraft}px`}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={20}
+                step={1}
+                disabled={Boolean(appearance.wallpaperPerformanceMode)}
+                aria-label="Размытие фона"
+                value={wpBlurDraft}
+                onChange={(e) => {
+                  const v = Number(e.target.value)
+                  setWpBlurDraft(v)
+                  scheduleAppearancePatch({ wallpaperBlur: v })
+                }}
+                onPointerUp={flushPendingAppearancePatch}
+                className="w-full accent-[var(--valtis-primary)] disabled:opacity-40"
+              />
+            </div>
+          </div>
+        )}
+      </section>
+
       {/* Premium UI Appearance Customization */}
       <section className="vt-panel rounded-xl p-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -186,6 +904,7 @@ export const CustomizationTab: React.FC = () => {
           <button
             type="button"
             onClick={async () => {
+              cancelPendingAppearancePatch()
               const ok = await resetAppearance()
               if (ok) {
                 pushToast({ kind: 'info', message: 'Оформление сброшено к стандартному' })
@@ -202,15 +921,22 @@ export const CustomizationTab: React.FC = () => {
 
         {/* Accent Color */}
         <div className="space-y-2">
-          <div className="text-[11px] text-[#94A3B8]">Акцентный цвет интерфейса</div>
+          <div className="flex items-center justify-between gap-2 text-[11px] text-[#94A3B8]">
+            <span>Акцентный цвет интерфейса</span>
+            {effectiveSyncActive && (
+              <span className="text-[10px] font-mono text-[var(--valtis-primary)]">
+                Авто от фона (ручной выбор выключит авто-подстройку)
+              </span>
+            )}
+          </div>
           <div className="flex flex-wrap items-center gap-2">
             {ACCENT_PRESETS.map((c) => {
-              const active = (appearance.accentColor || '#00FFFF').toUpperCase() === c.hex
+              const active = !effectiveSyncActive && (appearance.accentColor || '#00FFFF').toUpperCase() === c.hex
               return (
                 <button
                   key={c.hex}
                   type="button"
-                  onClick={() => void updateAppearance({ accentColor: c.hex })}
+                  onClick={() => void updateAppearance({ accentColor: c.hex, wallpaperSyncTheme: false })}
                   className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-[11px] transition-colors ${
                     active
                       ? 'bg-white/[0.08] border-white/35 text-[#F8FAFC] font-medium'
@@ -226,12 +952,156 @@ export const CustomizationTab: React.FC = () => {
               <span>Свой HEX:</span>
               <input
                 type="color"
-                value={appearance.accentColor || '#00FFFF'}
-                onChange={(e) => void updateAppearance({ accentColor: e.target.value.toUpperCase() })}
+                value={accentDraft}
+                onChange={(e) => {
+                  const hex = e.target.value.toUpperCase()
+                  setAccentDraft(hex)
+                  scheduleAppearancePatch({ accentColor: hex, wallpaperSyncTheme: false })
+                }}
                 className="w-5 h-5 rounded cursor-pointer bg-transparent border-0 p-0"
               />
-              <span className="font-mono text-[#E2E8F0]">{appearance.accentColor || '#00FFFF'}</span>
+              <span className="font-mono text-[#E2E8F0]">{accentDraft}</span>
             </label>
+          </div>
+        </div>
+
+        {/* Surface Theme Preset */}
+        <div className="space-y-2">
+          <div className="text-[11px] text-[#94A3B8]">Палитра фона (Surface Theme)</div>
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+            {THEME_PRESETS.map((th) => {
+              const active = !effectiveSyncActive && (appearance.themePreset || 'obsidian') === th.id
+              return (
+                <button
+                  key={th.id}
+                  type="button"
+                  onClick={() => void updateAppearance({ themePreset: th.id, wallpaperSyncTheme: false })}
+                  className={`p-2 rounded-lg border text-left transition-colors ${
+                    active
+                      ? 'bg-[rgb(var(--valtis-primary-rgb)/0.16)] border-[rgb(var(--valtis-primary-rgb)/0.50)] text-[#F8FAFC]'
+                      : 'bg-[#0B0E13] border-white/10 text-[#94A3B8] hover:text-[#F8FAFC]'
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    <span
+                      className="w-3.5 h-3.5 rounded-sm border border-white/25 shrink-0"
+                      style={{ backgroundColor: th.swatch }}
+                    />
+                    <span className="font-medium text-[11px] truncate">{th.label}</span>
+                  </div>
+                  <div className="text-[10px] text-[#94A3B8] mt-1 line-clamp-1">{th.desc}</div>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        {/* Corner Radius */}
+        <div className="space-y-2">
+          <div className="text-[11px] text-[#94A3B8]">Форма углов и карточек</div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            {CORNER_RADIUS_OPTIONS.map((cr) => {
+              const active = (appearance.cornerRadius || 'rounded') === cr.id
+              return (
+                <button
+                  key={cr.id}
+                  type="button"
+                  onClick={() => void updateAppearance({ cornerRadius: cr.id })}
+                  className={`p-2 rounded-lg border text-left transition-colors ${
+                    active
+                      ? 'bg-[rgb(var(--valtis-primary-rgb)/0.16)] border-[rgb(var(--valtis-primary-rgb)/0.50)] text-[#F8FAFC]'
+                      : 'bg-[#0B0E13] border-white/10 text-[#94A3B8] hover:text-[#F8FAFC]'
+                  }`}
+                >
+                  <div className="font-medium text-[11px]">{cr.label}</div>
+                  <div className="text-[10px] text-[#64748B] mt-0.5">{cr.desc}</div>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        {/* 1-Click Location Behavior */}
+        <div className="space-y-2">
+          <div className="text-[11px] text-[#94A3B8]">Поведение клика по локации в списке серверов</div>
+          <div className="grid grid-cols-1 gap-2">
+            {CLICK_ACTION_OPTIONS.map((opt) => {
+              const active = (clientSettings?.locationClickAction || 'always_connect') === opt.id
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await SetLocationClickAction(opt.id)
+                      await syncClientSettings()
+                      pushToast({ kind: 'info', message: `Клик по локации: ${opt.label}` })
+                    } catch (e: unknown) {
+                      pushToast({ kind: 'error', message: e instanceof Error ? e.message : String(e) })
+                    }
+                  }}
+                  className={`p-2.5 rounded-lg border text-left transition-colors ${
+                    active
+                      ? 'bg-[rgb(var(--valtis-primary-rgb)/0.16)] border-[rgb(var(--valtis-primary-rgb)/0.50)] text-[#F8FAFC]'
+                      : 'bg-[#0B0E13] border-white/10 text-[#94A3B8] hover:text-[#F8FAFC]'
+                  }`}
+                >
+                  <div className="font-medium text-xs">{opt.label}</div>
+                  <div className="text-[10px] text-[#64748B] mt-0.5">{opt.desc}</div>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        {/* Ping Error Badge + Announcement Bell Badge */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div className="space-y-1.5">
+            <div className="text-[11px] text-[#94A3B8]">Значок ошибки замера пинга</div>
+            <div className="grid grid-cols-1 gap-1.5">
+              {PING_ERROR_STYLES.map((st) => {
+                const active = (appearance.pingErrorStyle || 'question') === st.id
+                return (
+                  <button
+                    key={st.id}
+                    type="button"
+                    onClick={() => void updateAppearance({ pingErrorStyle: st.id })}
+                    className={`p-2 rounded-lg border text-left transition-colors ${
+                      active
+                        ? 'bg-[rgb(var(--valtis-primary-rgb)/0.16)] border-[rgb(var(--valtis-primary-rgb)/0.50)] text-[#F8FAFC]'
+                        : 'bg-[#0B0E13] border-white/10 text-[#94A3B8] hover:text-[#F8FAFC]'
+                    }`}
+                  >
+                    <div className="font-medium text-[11px]">{st.label}</div>
+                    <div className="text-[10px] text-[#64748B]">{st.desc}</div>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="text-[11px] text-[#94A3B8]">Индикатор колокольчика объявлений ключа</div>
+            <div className="grid grid-cols-1 gap-1.5">
+              {BELL_BADGE_STYLES.map((st) => {
+                const active = (appearance.announcementBadgeStyle || 'exclamation') === st.id
+                return (
+                  <button
+                    key={st.id}
+                    type="button"
+                    onClick={() => void updateAppearance({ announcementBadgeStyle: st.id })}
+                    className={`p-2 rounded-lg border text-left transition-colors ${
+                      active
+                        ? 'bg-[rgb(var(--valtis-primary-rgb)/0.16)] border-[rgb(var(--valtis-primary-rgb)/0.50)] text-[#F8FAFC]'
+                        : 'bg-[#0B0E13] border-white/10 text-[#94A3B8] hover:text-[#F8FAFC]'
+                    }`}
+                  >
+                    <div className="font-medium text-[11px]">{st.label}</div>
+                    <div className="text-[10px] text-[#64748B]">{st.desc}</div>
+                  </button>
+                )
+              })}
+            </div>
           </div>
         </div>
 
@@ -248,12 +1118,40 @@ export const CustomizationTab: React.FC = () => {
                   onClick={() => void updateAppearance({ listDensity: d.id })}
                   className={`p-2.5 rounded-lg border text-left transition-colors ${
                     active
-                      ? 'bg-[var(--valtis-primary)]/15 border-[var(--valtis-primary)]/50 text-[#F8FAFC]'
+                      ? 'bg-[rgb(var(--valtis-primary-rgb)/0.16)] border-[rgb(var(--valtis-primary-rgb)/0.50)] text-[#F8FAFC]'
                       : 'bg-[#0B0E13] border-white/10 text-[#94A3B8] hover:text-[#F8FAFC]'
                   }`}
                 >
                   <div className="font-medium text-xs">{d.label}</div>
                   <div className="text-[10px] text-[#64748B] mt-0.5">{d.desc}</div>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        {/* Ping Display Style */}
+        <div className="space-y-2">
+          <div className="text-[11px] text-[#94A3B8]">Вид отображения отклика пинга в списке локаций</div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+            {PING_DISPLAY_STYLE_OPTIONS.map((opt) => {
+              const active = (appearance.pingDisplayStyle || 'exact_source') === opt.id
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => void updateAppearance({ pingDisplayStyle: opt.id })}
+                  className={`p-2.5 rounded-lg border text-left transition-colors ${
+                    active
+                      ? 'bg-[rgb(var(--valtis-primary-rgb)/0.16)] border-[rgb(var(--valtis-primary-rgb)/0.50)] text-[#F8FAFC]'
+                      : 'bg-[#0B0E13] border-white/10 text-[#94A3B8] hover:text-[#F8FAFC]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-xs truncate">{opt.shortLabel}</span>
+                    <span className="text-[10px] font-mono text-[#00FFFF] whitespace-nowrap shrink-0">{opt.preview}</span>
+                  </div>
+                  <div className="text-[10px] text-[#64748B] mt-0.5">{opt.desc}</div>
                 </button>
               )
             })}
@@ -273,7 +1171,7 @@ export const CustomizationTab: React.FC = () => {
                   onClick={() => void updateAppearance({ fontScale: fs.id })}
                   className={`px-3 py-1.5 rounded-lg border text-[11px] transition-colors ${
                     active
-                      ? 'bg-[var(--valtis-primary)]/15 border-[var(--valtis-primary)]/50 text-[#F8FAFC] font-medium'
+                      ? 'bg-[rgb(var(--valtis-primary-rgb)/0.16)] border-[rgb(var(--valtis-primary-rgb)/0.50)] text-[#F8FAFC] font-medium'
                       : 'bg-[#0B0E13] border-white/10 text-[#94A3B8] hover:text-[#F8FAFC]'
                   }`}
                 >
@@ -306,6 +1204,28 @@ export const CustomizationTab: React.FC = () => {
               checked={appearance.showTrafficBar !== false}
               ariaLabel="Показывать панель трафика"
               onChange={(v) => void updateAppearance({ showTrafficBar: v })}
+            />
+          </div>
+          <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+            <div>
+              <div className="text-[#EDEDED] font-medium">Показывать колонку протоколов</div>
+              <div className="text-[10px] text-[#64748B]">Отключение расширяет названия локаций на компактных экранах.</div>
+            </div>
+            <ToggleSwitch
+              checked={appearance.showProtocolColumn !== false}
+              ariaLabel="Показывать колонку протоколов"
+              onChange={(v) => void updateAppearance({ showProtocolColumn: v })}
+            />
+          </div>
+          <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+            <div>
+              <div className="text-[#EDEDED] font-medium">Показывать флаги и иконки стран</div>
+              <div className="text-[10px] text-[#64748B]">Отображение флагов и пользовательских иконок рядом с локациями.</div>
+            </div>
+            <ToggleSwitch
+              checked={appearance.showFlags !== false}
+              ariaLabel="Показывать флаги и иконки стран"
+              onChange={(v) => void updateAppearance({ showFlags: v })}
             />
           </div>
           <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
@@ -356,7 +1276,7 @@ export const CustomizationTab: React.FC = () => {
                   onClick={() => void updateAppearance({ expiryFormat: ef.id })}
                   className={`px-2.5 py-1 rounded-lg border text-[11px] transition-colors ${
                     active
-                      ? 'bg-[var(--valtis-primary)]/15 border-[var(--valtis-primary)]/50 text-[#F8FAFC] font-medium'
+                      ? 'bg-[rgb(var(--valtis-primary-rgb)/0.16)] border-[rgb(var(--valtis-primary-rgb)/0.50)] text-[#F8FAFC] font-medium'
                       : 'bg-[#11161F] border-white/10 text-[#94A3B8] hover:text-[#F8FAFC]'
                   }`}
                 >
@@ -379,7 +1299,7 @@ export const CustomizationTab: React.FC = () => {
                       onClick={() => void updateAppearance({ expiryBadgeStyle: st.id })}
                       className={`flex-1 px-2 py-1 rounded-md border text-[10px] transition-colors ${
                         active
-                          ? 'bg-[var(--valtis-primary)]/15 border-[var(--valtis-primary)]/50 text-[#F8FAFC]'
+                          ? 'bg-[rgb(var(--valtis-primary-rgb)/0.16)] border-[rgb(var(--valtis-primary-rgb)/0.50)] text-[#F8FAFC]'
                           : 'bg-[#11161F] border-white/10 text-[#94A3B8]'
                       }`}
                     >
@@ -395,21 +1315,29 @@ export const CustomizationTab: React.FC = () => {
               <input
                 type="text"
                 maxLength={24}
-                value={appearance.expiryLabel || ''}
-                onChange={(e) => void updateAppearance({ expiryLabel: e.target.value })}
+                value={expiryLabelDraft}
+                onChange={(e) => {
+                  const v = e.target.value
+                  setExpiryLabelDraft(v)
+                  scheduleAppearancePatch({ expiryLabel: v })
+                }}
                 placeholder="Напр.: Ключ / Активен"
-                className="w-full px-2.5 py-1 rounded-md bg-[#11161F] border border-white/10 text-[11px] text-[#F8FAFC] placeholder:text-[#475569]"
+                className="w-full px-2.5 py-1 rounded-md bg-[#11161F] border border-white/10 text-[11px] text-[#F8FAFC] placeholder:text-[#94A3B8]"
               />
             </div>
 
             <div className="space-y-1">
-              <div className="text-[10px] text-[#94A3B8]">Желтое предупреждение (дней: {appearance.expiryWarnDays || 7})</div>
+              <div className="text-[10px] text-[#94A3B8]">Желтое предупреждение (дней: {expiryWarnDraft})</div>
               <input
                 type="range"
                 min={1}
                 max={30}
-                value={appearance.expiryWarnDays || 7}
-                onChange={(e) => void updateAppearance({ expiryWarnDays: Number(e.target.value) })}
+                value={expiryWarnDraft}
+                onChange={(e) => {
+                  const n = Number(e.target.value)
+                  setExpiryWarnDraft(n)
+                  scheduleAppearancePatch({ expiryWarnDays: n })
+                }}
                 className="w-full accent-[var(--valtis-primary)]"
               />
             </div>
@@ -512,7 +1440,11 @@ export const CustomizationTab: React.FC = () => {
           />
           <button
             type="button"
-            disabled={!presetName.trim() || presets.length >= 10}
+            disabled={
+              !presetName.trim() ||
+              (presets.length >= 10 &&
+                !presets.some((p) => p.name.trim().toLowerCase() === presetName.trim().toLowerCase()))
+            }
             onClick={() => void handleSavePreset()}
             className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-valtis-cyan/20 hover:bg-valtis-cyan/30 border border-valtis-cyan/40 text-valtis-cyan font-medium disabled:opacity-40"
           >
@@ -547,7 +1479,7 @@ export const CustomizationTab: React.FC = () => {
                   <div className="min-w-0">
                     <div className="font-medium text-white truncate">{pr.name}</div>
                     <div className="text-[10px] text-slate-400 truncate">
-                      {pr.description || `Карта: ${(pr.appearance?.routeMapMode || '3d').toUpperCase()} · Пинг: ${pr.quickPingMode || 'smart'} · Маршрут: ${pr.routingProfile || 'smart'}`}
+                      {pr.description || `Карта: ${(pr.appearance?.routeMapMode || '3d').toUpperCase()} · Пинг: ${pr.quickPingMode || 'clash_unified'} · Маршрут: ${pr.routingProfile || 'smart'}`}
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">

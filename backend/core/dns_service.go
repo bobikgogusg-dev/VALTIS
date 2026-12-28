@@ -28,17 +28,39 @@ func (s *CoreService) GetDNSConfig() dnsconfig.Config {
 }
 
 // UpdateDNSConfig validates, saves DNS configuration (enforcing provider lock), and hot-reloads sing-box.
+// Serialized under dnsOpMu so concurrent updates from Settings/Presets never race or clobber newer changes.
 func (s *CoreService) UpdateDNSConfig(cfg dnsconfig.Config) (dnsconfig.Config, error) {
+	s.dnsOpMu.Lock()
+	defer s.dnsOpMu.Unlock()
+
 	s.ensureDNSManager()
+	prev := s.dnsMgr.Config()
 	updated, err := s.dnsMgr.Update(cfg)
 	if err != nil {
 		return updated, err
 	}
 	s.mu.Lock()
+	prevMode := s.settings.DNSMode
+	prevCustom := s.settings.CustomDNS
 	s.settings.DNSMode = string(updated.Mode)
 	s.settings.CustomDNS = updated.ResolvedEndpoint()
-	s.saveToDiskLocked()
+	saveErr := s.saveToDiskLockedErr()
+	if saveErr != nil {
+		s.settings.DNSMode = prevMode
+		s.settings.CustomDNS = prevCustom
+		s.mu.Unlock()
+		_, _ = s.dnsMgr.Update(prev)
+		return prev, saveErr
+	}
 	s.mu.Unlock()
-	s.hotReloadIfConnected()
+	if rerr := s.reloadActiveProfile(); rerr != nil {
+		_, _ = s.dnsMgr.Update(prev)
+		s.mu.Lock()
+		s.settings.DNSMode = prevMode
+		s.settings.CustomDNS = prevCustom
+		s.saveToDiskLocked()
+		s.mu.Unlock()
+		return prev, rerr
+	}
 	return updated, nil
 }

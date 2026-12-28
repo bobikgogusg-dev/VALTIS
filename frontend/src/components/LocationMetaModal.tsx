@@ -28,6 +28,8 @@ export const LocationMetaModal: React.FC<LocationMetaModalProps> = ({
   const [tags, setTags] = useState<string[]>([])
   const [customTag, setCustomTag] = useState('')
   const [group, setGroup] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [err, setErr] = useState('')
 
   useEffect(() => {
     if (!open || !profile) return
@@ -35,7 +37,13 @@ export const LocationMetaModal: React.FC<LocationMetaModalProps> = ({
     setTags(current?.tags || [])
     setGroup(current?.group || '')
     setCustomTag('')
-  }, [open, profile, current])
+    setErr('')
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open, profile, current, onClose])
 
   if (!open || !profile) return null
 
@@ -51,12 +59,21 @@ export const LocationMetaModal: React.FC<LocationMetaModalProps> = ({
   }
 
   const handleSave = async () => {
-    await onSave(profile.id, {
-      customName: customName.trim(),
-      tags,
-      group: group.trim(),
-    })
-    onClose()
+    if (saving) return
+    setSaving(true)
+    setErr('')
+    try {
+      await onSave(profile.id, {
+        customName: customName.trim(),
+        tags,
+        group: group.trim(),
+      })
+      onClose()
+    } catch (e: unknown) {
+      setErr(e instanceof Error ? e.message : String(e))
+    } finally {
+      setSaving(false)
+    }
   }
 
   return (
@@ -126,6 +143,12 @@ export const LocationMetaModal: React.FC<LocationMetaModalProps> = ({
               <input
                 value={customTag}
                 onChange={(e) => setCustomTag(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    addCustomTag()
+                  }
+                }}
                 placeholder="Свой тег..."
                 className="flex-1 p-2 rounded-xl bg-valtis-bg border border-white/10 text-white"
               />
@@ -158,17 +181,24 @@ export const LocationMetaModal: React.FC<LocationMetaModalProps> = ({
             </datalist>
           </label>
 
+          {err && (
+            <div className="p-2 rounded-lg bg-rose-500/10 border border-rose-500/40 font-mono text-[11px] text-rose-300">
+              {err}
+            </div>
+          )}
+
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={onClose} className="px-3 py-1.5 rounded-lg text-slate-400 hover:text-white">
               Отмена
             </button>
             <button
               type="button"
+              disabled={saving}
               onClick={() => void handleSave()}
-              className="vt-btn vt-btn-primary px-4 py-1.5"
+              className="vt-btn vt-btn-primary px-4 py-1.5 disabled:opacity-45"
             >
               <Save className="w-3.5 h-3.5" />
-              <span>Сохранить</span>
+              <span>{saving ? 'Сохранение...' : 'Сохранить'}</span>
             </button>
           </div>
         </div>

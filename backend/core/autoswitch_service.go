@@ -2,8 +2,10 @@ package core
 
 import (
 	"errors"
+	"strings"
 	"time"
 
+	"valtis-next/backend/adapt"
 	"valtis-next/backend/autoswitch"
 	"valtis-next/backend/probe"
 	"valtis-next/backend/state"
@@ -26,6 +28,9 @@ func (s *CoreService) ensureAutoSwitch() {
 			cfg = *s.loadedAutoSwitch
 		}
 		s.autoSwitch = autoswitch.NewController(cfg)
+		if s.loadedManualSelected != nil && *s.loadedManualSelected {
+			s.autoSwitch.SetManualSelection(true)
+		}
 	}
 }
 
@@ -61,6 +66,16 @@ func (s *CoreService) SelectAutoBestServer() (string, error) {
 
 // SelectAutoBestServerForSub picks the best healthy non-LTE server strictly inside targetSubID.
 func (s *CoreService) SelectAutoBestServerForSub(targetSubID string) (string, error) {
+	s.mu.RLock()
+	if s.isMaxAnonymityActiveLocked() {
+		s.mu.RUnlock()
+		return "", errors.New("Автовыбор заблокирован в режиме Максимальной анонимности. Чтобы вернуть авто-режимы, перейдите: Настройки -> Безопасность -> Режим приватности: Стандартный.")
+	}
+	if locked, reason := s.isSubAutoSwitchLockedLocked(targetSubID); locked {
+		s.mu.RUnlock()
+		return "", errors.New(reason)
+	}
+	s.mu.RUnlock()
 	s.ensureAutoSwitch()
 	s.ensureProbeEngine()
 	cands, skippedLTE := s.buildSwitchCandidatesForSub(targetSubID)
@@ -76,8 +91,51 @@ func (s *CoreService) SelectAutoBestServerForSub(targetSubID string) (string, er
 	s.activeProfileID = best.ID
 	s.saveToDiskLocked()
 	s.mu.Unlock()
-	s.hotReloadIfConnected()
+	_ = s.switchRunningProfileIfConnected(best.ID)
 	return best.ID, nil
+}
+
+// switchRunningProfileIfConnected switches an active VPN session directly to targetID
+// (unlike reloadActiveProfile which restarts the existing runningProfileID for settings updates).
+func (s *CoreService) switchRunningProfileIfConnected(targetID string) error {
+	id := strings.TrimSpace(targetID)
+	if id == "" || s.engine == nil || s.engine.Status().State != state.StateConnected {
+		return nil
+	}
+	s.connectMu.Lock()
+	defer s.connectMu.Unlock()
+	if s.engine.Status().State != state.StateConnected {
+		return nil
+	}
+	_, err := s.startProfileLocked(id, true)
+	return err
+}
+
+// GetAutoConnectProfileID picks a safe startup auto-connect profile ID, NEVER auto-selecting
+// an LTE / mobile-quota / whitelist-only location on app startup (LTE is manual-only).
+func (s *CoreService) GetAutoConnectProfileID() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	activeID := strings.TrimSpace(s.activeProfileID)
+	activeSubID := ""
+	for _, p := range s.profiles {
+		if p.ID == activeID {
+			if !autoswitch.IsLTELocationName(p.Name) {
+				return p.ID
+			}
+			activeSubID = p.SubID
+			break
+		}
+	}
+	// If activeProfileID was LTE (from previous manual session), fall back to first non-LTE in the same subscription.
+	if activeSubID != "" {
+		for _, p := range s.profiles {
+			if p.SubID == activeSubID && !autoswitch.IsLTELocationName(p.Name) {
+				return p.ID
+			}
+		}
+	}
+	return pickFirstNonLTEProfileID(s.profiles)
 }
 
 // GetSwitchCount returns total automatic failovers executed this session.
@@ -128,24 +186,47 @@ func (s *CoreService) buildSwitchCandidatesForSub(targetSubID string) ([]autoswi
 			skippedLTE++
 			continue
 		}
+		// Respect provider protocol allowlist so Auto-Select/Auto-Switch never picks a disallowed protocol.
+		if !s.IsProtocolAllowedByProvider(p.Protocol) {
+			continue
+		}
+		health := probe.HealthGreen
+		sr := 0.0
+		if p.LatencyMs < 0 {
+			health = probe.HealthRed
+		} else if p.LatencyMs > 0 {
+			sr = 100.0
+		}
 		cand := autoswitch.Candidate{
 			ID:             p.ID,
 			SubID:          p.SubID,
 			Name:           p.Name,
 			Protocol:       p.Protocol,
 			IsLTE:          false,
-			Health:         probe.HealthGreen,
+			Health:         health,
 			LatencyMs:      p.LatencyMs,
-			SuccessRatePct: 100,
+			SuccessRatePct: sr,
 		}
 		if pr, ok := probes[p.ID]; ok {
-			if pr.ProtocolTested {
+			isNonTransportErr := probe.IsNonTransportProbeError(pr.HealthReason)
+			if pr.ProtocolTested && !isNonTransportErr {
 				cand.Health = pr.Health
 				cand.SuccessRatePct = pr.SuccessRatePct
 				cand.AutoDisabled = pr.AutoDisabled
 			}
 			if pr.LatencyMs > 0 {
 				cand.LatencyMs = pr.LatencyMs
+				if cand.SuccessRatePct <= 0 {
+					cand.SuccessRatePct = 100.0
+				}
+			} else if pr.LatencyMs < 0 && !isNonTransportErr {
+				if pr.AvailabilityOnly && pr.LastGoodLatencyMs > 0 && pr.QuickStatus == probe.QuickStatusTimeout {
+					// Transient Availability timeout must NOT mark a previously working server RED in autoswitch!
+					cand.LatencyMs = pr.LastGoodLatencyMs
+				} else {
+					cand.LatencyMs = -1
+					cand.Health = probe.HealthRed
+				}
 			}
 			cand.JitterMs = pr.JitterMs
 		}
@@ -155,28 +236,39 @@ func (s *CoreService) buildSwitchCandidatesForSub(targetSubID string) ([]autoswi
 }
 
 func (s *CoreService) handleActiveDegradation(ev probe.HealthTransitionEvent) {
+	// Only evaluate automatic failover while a VPN session is actually connected!
+	if s.engine == nil || s.engine.Status().State != state.StateConnected {
+		return
+	}
 	s.ensureAutoSwitch()
 	s.mu.RLock()
-	activeID := s.activeProfileID
+	runID := strings.TrimSpace(s.runningProfileID)
+	if runID == "" {
+		runID = strings.TrimSpace(s.activeProfileID)
+	}
 	activeSubID := ""
 	activeName := ""
 	for _, p := range s.profiles {
-		if p.ID == activeID {
+		if p.ID == runID {
 			activeSubID = p.SubID
 			activeName = p.Name
 			break
 		}
 	}
 	s.mu.RUnlock()
-	if ev.LocationID != activeID {
+	if runID == "" || ev.LocationID != runID {
 		return
 	}
 	// If the user explicitly chose an LTE node manually, never auto-switch it away unexpectedly.
 	if autoswitch.IsLTELocationName(activeName) {
 		return
 	}
+	netType := string(adapt.CollectFingerprint("").NetworkType)
+	if netType == "" {
+		netType = "wifi"
+	}
 	cands, _ := s.buildSwitchCandidatesForSub(activeSubID)
-	dec := s.autoSwitch.EvaluateDegradation(activeID, ev.ToHealth, cands, "wifi")
+	dec := s.autoSwitch.EvaluateDegradation(runID, ev.ToHealth, cands, netType)
 	if dec.ShouldNotify && dec.Message != "" {
 		s.emitProbeEvent("valtis:notification", NotificationEvent{
 			Kind:      "autoswitch",
@@ -188,8 +280,12 @@ func (s *CoreService) handleActiveDegradation(ev probe.HealthTransitionEvent) {
 	if dec.ShouldSwitch && dec.TargetID != "" {
 		committed := false
 		s.mu.Lock()
-		// Revalidate active profile & target eligibility under lock so we never clobber a concurrent manual selection!
-		if s.activeProfileID == activeID {
+		// Revalidate running profile & target eligibility under lock so we never clobber a concurrent manual switch!
+		curRun := strings.TrimSpace(s.runningProfileID)
+		if curRun == "" {
+			curRun = strings.TrimSpace(s.activeProfileID)
+		}
+		if curRun == runID {
 			for _, p := range s.profiles {
 				if p.ID == dec.TargetID && p.SubID == activeSubID && !autoswitch.IsLTELocationName(p.Name) {
 					s.activeProfileID = dec.TargetID
@@ -201,7 +297,7 @@ func (s *CoreService) handleActiveDegradation(ev probe.HealthTransitionEvent) {
 		}
 		s.mu.Unlock()
 		if committed && s.engine != nil && s.engine.Status().State == state.StateConnected {
-			s.hotReloadIfConnected()
+			_ = s.switchRunningProfileIfConnected(dec.TargetID)
 		}
 	}
 }

@@ -139,7 +139,7 @@ export function CancelAllProbes(): $CancellablePromise<boolean> {
 }
 
 /**
- * CancelFullProbe cancels an in-flight Full probe for one location (< 100ms).
+ * CancelFullProbe cancels an in-flight Full probe for one location (< 100ms) with its exact RunToken.
  */
 export function CancelFullProbe(profileID: string): $CancellablePromise<boolean> {
     return $Call.ByID(2545207200, profileID);
@@ -154,6 +154,7 @@ export function CancelFullSpeedTest(): $CancellablePromise<boolean> {
 
 /**
  * CancelQuickPing cancels any active Quick ping immediately (< 100ms); unfinished locations remain unknown.
+ * Includes exact BatchID and RunToken so a delayed cancel event can NEVER abort a newer batch!
  */
 export function CancelQuickPing(): $CancellablePromise<boolean> {
     return $Call.ByID(3530083246);
@@ -185,6 +186,13 @@ export function CheckWhitelistCascade(serverIP: string, tcpOK: boolean): $Cancel
     return $Call.ByID(131221250, serverIP, tcpOK).then(($result: any) => {
         return $$createType6($result);
     });
+}
+
+/**
+ * CleanupTunnelAfterCrash safely cleans up OS System Proxy ONLY if no newer VPN session has already connected.
+ */
+export function CleanupTunnelAfterCrash(): $CancellablePromise<void> {
+    return $Call.ByID(1387484348);
 }
 
 /**
@@ -282,6 +290,25 @@ export function DeleteCustomTrafficCounter(id: string): $CancellablePromise<$mod
 }
 
 /**
+ * DeleteCustomWallpaper removes the active custom wallpaper (legacy compatibility helper).
+ */
+export function DeleteCustomWallpaper(): $CancellablePromise<$models.AppearanceSettings> {
+    return $Call.ByID(3067114501).then(($result: any) => {
+        return $$createType15($result);
+    });
+}
+
+/**
+ * DeleteCustomWallpaperByID deletes strictly one explicit custom wallpaper ("custom" or validated "custom:<hex>").
+ * Any invalid or empty ID is rejected before touching disk so legacy files can never be deleted accidentally.
+ */
+export function DeleteCustomWallpaperByID(id: string): $CancellablePromise<$models.AppearanceSettings> {
+    return $Call.ByID(2013591033, id).then(($result: any) => {
+        return $$createType15($result);
+    });
+}
+
+/**
  * DeleteProfile removes a profile by ID and archives it into 7-day deleted_cache.json (Invariant #17).
  */
 export function DeleteProfile(id: string): $CancellablePromise<$models.Profile[]> {
@@ -304,7 +331,7 @@ export function DeleteSubscription(subID: string): $CancellablePromise<$models.P
  */
 export function DeleteUserPreset(id: string): $CancellablePromise<$models.UserPreset[]> {
     return $Call.ByID(2543966574, id).then(($result: any) => {
-        return $$createType16($result);
+        return $$createType17($result);
     });
 }
 
@@ -313,7 +340,7 @@ export function DeleteUserPreset(id: string): $CancellablePromise<$models.UserPr
  */
 export function DismissSubscriptionRefreshDiff(subID: string): $CancellablePromise<$models.Subscription[]> {
     return $Call.ByID(432648426, subID).then(($result: any) => {
-        return $$createType18($result);
+        return $$createType19($result);
     });
 }
 
@@ -341,7 +368,7 @@ export function EncryptSubscriptionLink(rawURL: string, hwidLock: string, title:
  */
 export function Engine(): $CancellablePromise<$models.SingBoxEngine | null> {
     return $Call.ByID(3667671843).then(($result: any) => {
-        return $$createType20($result);
+        return $$createType21($result);
     });
 }
 
@@ -350,7 +377,7 @@ export function Engine(): $CancellablePromise<$models.SingBoxEngine | null> {
  */
 export function EvaluateRoute(domain: string, ip: string, process: string, port: number): $CancellablePromise<routing$0.Decision> {
     return $Call.ByID(1824711571, domain, ip, process, port).then(($result: any) => {
-        return $$createType21($result);
+        return $$createType22($result);
     });
 }
 
@@ -360,7 +387,7 @@ export function EvaluateRoute(domain: string, ip: string, process: string, port:
  */
 export function ExportAegisCompatBundle(cfg: aegis$0.Config): $CancellablePromise<aegis$0.CompatExportBundle> {
     return $Call.ByID(1043302144, cfg).then(($result: any) => {
-        return $$createType22($result);
+        return $$createType23($result);
     });
 }
 
@@ -399,7 +426,7 @@ export function ExportProfileStyledURI(profileID: string): $CancellablePromise<s
  */
 export function GenerateAegisKeyPair(): $CancellablePromise<$models.AegisKeyPairBundle> {
     return $Call.ByID(1653510908).then(($result: any) => {
-        return $$createType23($result);
+        return $$createType24($result);
     });
 }
 
@@ -422,7 +449,7 @@ export function GetActiveProfileID(): $CancellablePromise<string> {
  */
 export function GetAegisAutopilotStatus(): $CancellablePromise<$models.AegisAutopilotStatus> {
     return $Call.ByID(239895451).then(($result: any) => {
-        return $$createType24($result);
+        return $$createType25($result);
     });
 }
 
@@ -436,12 +463,12 @@ export function GetAegisConfig(): $CancellablePromise<aegis$0.Config> {
 }
 
 /**
- * GetAllProbeResults returns all cached ProbeResults keyed by Profile ID, redacting Target IPs
- * for any subscription whose owner enforced hide-server-ip.
+ * GetAllProbeResults returns all cached ProbeResults keyed by Profile ID, redacting Target IPs,
+ * Names, Layer details, and ProtocolDetail for any subscription whose owner enforced hide-server-ip.
  */
 export function GetAllProbeResults(): $CancellablePromise<{ [_ in string]?: probe$0.ProbeResult }> {
     return $Call.ByID(101485978).then(($result: any) => {
-        return $$createType26($result);
+        return $$createType27($result);
     });
 }
 
@@ -450,8 +477,16 @@ export function GetAllProbeResults(): $CancellablePromise<{ [_ in string]?: prob
  */
 export function GetAppearanceSettings(): $CancellablePromise<$models.AppearanceSettings> {
     return $Call.ByID(1518321272).then(($result: any) => {
-        return $$createType27($result);
+        return $$createType15($result);
     });
+}
+
+/**
+ * GetAutoConnectProfileID picks a safe startup auto-connect profile ID, NEVER auto-selecting
+ * an LTE / mobile-quota / whitelist-only location on app startup (LTE is manual-only).
+ */
+export function GetAutoConnectProfileID(): $CancellablePromise<string> {
+    return $Call.ByID(2449768754);
 }
 
 /**
@@ -540,6 +575,29 @@ export function GetCustomRuleSets(): $CancellablePromise<routing$0.CustomRuleSet
  */
 export function GetCustomSoundDataURL(event: string): $CancellablePromise<string> {
     return $Call.ByID(391930348, event);
+}
+
+/**
+ * GetCustomWallpaperDataURL returns the active custom wallpaper as a data URL.
+ */
+export function GetCustomWallpaperDataURL(): $CancellablePromise<string> {
+    return $Call.ByID(1578621123);
+}
+
+/**
+ * GetCustomWallpaperDataURLByID returns one specific custom wallpaper ("custom" or "custom:<hex>") as a bounded data URL.
+ * Missing numbered IDs return an explicit error and NEVER fall back to the legacy slot.
+ */
+export function GetCustomWallpaperDataURLByID(id: string): $CancellablePromise<string> {
+    return $Call.ByID(3049290083, id);
+}
+
+/**
+ * GetCustomWallpaperThumbDataURLByID returns a lightweight (~6-12 KB) 320x180 JPEG preview for gallery cards
+ * so opening the Custom tab never retains full 12 MB originals in WebView2 RAM.
+ */
+export function GetCustomWallpaperThumbDataURLByID(id: string): $CancellablePromise<string> {
+    return $Call.ByID(1873466323, id);
 }
 
 /**
@@ -694,7 +752,7 @@ export function GetNotificationSettings(): $CancellablePromise<$models.Notificat
 }
 
 /**
- * GetPacketTuning returns effective packet tuning with provider constraints and warnings.
+ * GetPacketTuning returns effective packet tuning with deep-copied provider constraints and warnings.
  */
 export function GetPacketTuning(): $CancellablePromise<$models.PacketTuningSnapshot> {
     return $Call.ByID(900270974).then(($result: any) => {
@@ -739,7 +797,7 @@ export function GetPingOrderCatalog(): $CancellablePromise<probe$0.PingOrderInfo
 }
 
 /**
- * GetPingStats returns 5-minute median / p95 / p99 sparkline metrics.
+ * GetPingStats returns 5-minute median / p95 / p99 sparkline metrics with hidden-IP redaction.
  */
 export function GetPingStats(): $CancellablePromise<ping$0.Stats> {
     return $Call.ByID(1210166078).then(($result: any) => {
@@ -784,6 +842,16 @@ export function GetProbeSettings(): $CancellablePromise<probe$0.Settings> {
 }
 
 /**
+ * GetProfileAnonymityMap evaluates all stored profiles against Maximum Anonymity criteria
+ * (uses raw unredacted profile attributes internally so hide-server-ip subscriptions are classified accurately).
+ */
+export function GetProfileAnonymityMap(): $CancellablePromise<{ [_ in string]?: $models.ProfileAnonymityCheck }> {
+    return $Call.ByID(3418192838).then(($result: any) => {
+        return $$createType67($result);
+    });
+}
+
+/**
  * GetProfileOutboundJSON returns pretty-printed sing-box outbound JSON for the requested profile ID.
  */
 export function GetProfileOutboundJSON(profileID: string): $CancellablePromise<string> {
@@ -791,8 +859,9 @@ export function GetProfileOutboundJSON(profileID: string): $CancellablePromise<s
 }
 
 /**
- * GetProfiles returns a snapshot copy of all stored profiles, strictly redacting raw server IP,
- * port, RawURI, IP-bearing fallback names, and outbound secrets for subscriptions whose owner enforced hide-server-ip.
+ * GetProfiles returns a deep-copied snapshot of all stored profiles, strictly redacting raw server IP,
+ * port, RawURI, IP-bearing fallback names, and outbound secrets for subscriptions with hide-server-ip=1,
+ * and hiding visible IP/port when the user opted into per-subscription UserHideServerIP.
  */
 export function GetProfiles(): $CancellablePromise<$models.Profile[]> {
     return $Call.ByID(575699161).then(($result: any) => {
@@ -814,7 +883,7 @@ export function GetProviderState(): $CancellablePromise<provider$0.ActiveState> 
  */
 export function GetRoutingState(): $CancellablePromise<$models.RoutingSnapshot> {
     return $Call.ByID(1233432984).then(($result: any) => {
-        return $$createType66($result);
+        return $$createType68($result);
     });
 }
 
@@ -823,16 +892,17 @@ export function GetRoutingState(): $CancellablePromise<$models.RoutingSnapshot> 
  */
 export function GetRuleSetSnapshot(): $CancellablePromise<$models.SRSSyncSnapshot> {
     return $Call.ByID(52112031).then(($result: any) => {
-        return $$createType67($result);
+        return $$createType69($result);
     });
 }
 
 /**
- * GetServerPool returns pool nodes with live latency, success rate, and BestNow indicator.
+ * GetServerPool returns pool nodes with live latency, success rate, and BestNow indicator
+ * (redacting locked-IP addresses/URIs on output while allowing internal health checks to reach real targets).
  */
 export function GetServerPool(): $CancellablePromise<pool$0.Node[]> {
     return $Call.ByID(675381546).then(($result: any) => {
-        return $$createType69($result);
+        return $$createType71($result);
     });
 }
 
@@ -841,7 +911,7 @@ export function GetServerPool(): $CancellablePromise<pool$0.Node[]> {
  */
 export function GetSettings(): $CancellablePromise<$models.ClientSettings> {
     return $Call.ByID(938370226).then(($result: any) => {
-        return $$createType70($result);
+        return $$createType72($result);
     });
 }
 
@@ -850,7 +920,7 @@ export function GetSettings(): $CancellablePromise<$models.ClientSettings> {
  */
 export function GetShieldSummary(): $CancellablePromise<$models.ShieldSummary> {
     return $Call.ByID(3408861242).then(($result: any) => {
-        return $$createType71($result);
+        return $$createType73($result);
     });
 }
 
@@ -859,7 +929,7 @@ export function GetShieldSummary(): $CancellablePromise<$models.ShieldSummary> {
  */
 export function GetSpeedTestHistory(): $CancellablePromise<speedtest$0.Result[]> {
     return $Call.ByID(2333010474).then(($result: any) => {
-        return $$createType73($result);
+        return $$createType75($result);
     });
 }
 
@@ -868,7 +938,7 @@ export function GetSpeedTestHistory(): $CancellablePromise<speedtest$0.Result[]>
  */
 export function GetSpikeActionCatalog(): $CancellablePromise<probe$0.SpikeActionInfo[]> {
     return $Call.ByID(4235926340).then(($result: any) => {
-        return $$createType75($result);
+        return $$createType77($result);
     });
 }
 
@@ -877,7 +947,7 @@ export function GetSpikeActionCatalog(): $CancellablePromise<probe$0.SpikeAction
  */
 export function GetSplitTunnel(): $CancellablePromise<$models.SplitTunnelState> {
     return $Call.ByID(3855648895).then(($result: any) => {
-        return $$createType76($result);
+        return $$createType78($result);
     });
 }
 
@@ -886,8 +956,15 @@ export function GetSplitTunnel(): $CancellablePromise<$models.SplitTunnelState> 
  */
 export function GetState(): $CancellablePromise<state$0.Status> {
     return $Call.ByID(64148336).then(($result: any) => {
-        return $$createType77($result);
+        return $$createType79($result);
     });
+}
+
+/**
+ * GetStorageWarning returns any active storage read-only / decryption error so the UI can warn the user honestly.
+ */
+export function GetStorageWarning(): $CancellablePromise<string> {
+    return $Call.ByID(1366888008);
 }
 
 /**
@@ -895,7 +972,7 @@ export function GetState(): $CancellablePromise<state$0.Status> {
  */
 export function GetSubscriptionHealth(): $CancellablePromise<subscription$0.Status> {
     return $Call.ByID(3395452104).then(($result: any) => {
-        return $$createType78($result);
+        return $$createType80($result);
     });
 }
 
@@ -904,7 +981,7 @@ export function GetSubscriptionHealth(): $CancellablePromise<subscription$0.Stat
  */
 export function GetSubscriptionPolicyView(selectedSubID: string): $CancellablePromise<$models.SubscriptionPolicyView> {
     return $Call.ByID(3846422845, selectedSubID).then(($result: any) => {
-        return $$createType79($result);
+        return $$createType81($result);
     });
 }
 
@@ -913,7 +990,7 @@ export function GetSubscriptionPolicyView(selectedSubID: string): $CancellablePr
  */
 export function GetSubscriptions(): $CancellablePromise<$models.Subscription[]> {
     return $Call.ByID(3126101091).then(($result: any) => {
-        return $$createType18($result);
+        return $$createType19($result);
     });
 }
 
@@ -931,16 +1008,16 @@ export function GetSwitchCount(): $CancellablePromise<number> {
  */
 export function GetTSPUGovernance(subID: string): $CancellablePromise<$models.TSPUGovernanceView> {
     return $Call.ByID(2404641289, subID).then(($result: any) => {
-        return $$createType80($result);
+        return $$createType82($result);
     });
 }
 
 /**
- * GetTUNServiceStatus reports whether ValtisNext Windows Service (LocalSystem) is running and ready to create valtis-tun0.
+ * GetTUNServiceStatus reports whether TUN is ready (ValtisNext service or elevation on Windows; root/capabilities on Linux/macOS).
  */
 export function GetTUNServiceStatus(): $CancellablePromise<$models.TUNServiceInfo> {
     return $Call.ByID(1188186119).then(($result: any) => {
-        return $$createType81($result);
+        return $$createType83($result);
     });
 }
 
@@ -966,10 +1043,11 @@ export function GetTrafficCounters(): $CancellablePromise<$models.TrafficCounter
 
 /**
  * GetTrafficSnapshot returns live throughput (bytes/sec), total session bytes, and active connections for UI.
+ * Redacts internal Xray sidecar / hidden VPN server endpoints when the active subscription enforces hide-server-ip=1.
  */
 export function GetTrafficSnapshot(): $CancellablePromise<$models.TrafficSnapshot> {
     return $Call.ByID(3696116376).then(($result: any) => {
-        return $$createType82($result);
+        return $$createType84($result);
     });
 }
 
@@ -988,7 +1066,7 @@ export function GetTunnelStatus(): $CancellablePromise<tunnel$0.TunnelStatus> {
  */
 export function GetUserPresets(): $CancellablePromise<$models.UserPreset[]> {
     return $Call.ByID(3137555904).then(($result: any) => {
-        return $$createType16($result);
+        return $$createType17($result);
     });
 }
 
@@ -997,7 +1075,7 @@ export function GetUserPresets(): $CancellablePromise<$models.UserPreset[]> {
  */
 export function ImportBackupJSON(raw: string): $CancellablePromise<$models.BackupImportSummary> {
     return $Call.ByID(1411613500, raw).then(($result: any) => {
-        return $$createType83($result);
+        return $$createType85($result);
     });
 }
 
@@ -1037,7 +1115,7 @@ export function ImportProfiles(raw: string): $CancellablePromise<$models.Profile
  */
 export function InstallTUNService(): $CancellablePromise<$models.TUNServiceInfo> {
     return $Call.ByID(3378015786).then(($result: any) => {
-        return $$createType81($result);
+        return $$createType83($result);
     });
 }
 
@@ -1064,6 +1142,13 @@ export function IsCloseToTrayEnabled(): $CancellablePromise<boolean> {
 }
 
 /**
+ * IsMaxAnonymityActive reports whether Maximum Anonymity Mode is currently active.
+ */
+export function IsMaxAnonymityActive(): $CancellablePromise<boolean> {
+    return $Call.ByID(2863141809);
+}
+
+/**
  * IsProtocolAllowedByProvider checks whether protocol is permitted when Provider Mode defines allowed_protocols.
  */
 export function IsProtocolAllowedByProvider(protocol: string): $CancellablePromise<boolean> {
@@ -1071,11 +1156,20 @@ export function IsProtocolAllowedByProvider(protocol: string): $CancellablePromi
 }
 
 /**
+ * ListCustomWallpapers returns all locally saved user custom wallpapers (including legacy single slot).
+ */
+export function ListCustomWallpapers(): $CancellablePromise<$models.CustomWallpaperMeta[]> {
+    return $Call.ByID(1277521997).then(($result: any) => {
+        return $$createType87($result);
+    });
+}
+
+/**
  * ListRunningProcesses returns currently running desktop processes for the Split Tunneling picker.
  */
 export function ListRunningProcesses(): $CancellablePromise<$models.RunningProcess[]> {
     return $Call.ByID(1969252945).then(($result: any) => {
-        return $$createType85($result);
+        return $$createType89($result);
     });
 }
 
@@ -1108,7 +1202,7 @@ export function NotifyUser(kind: string, title: string, message: string): $Cance
  */
 export function ObserveAegisWave(sample: aegis$0.TelemetrySample): $CancellablePromise<aegis$0.ShiftDecision> {
     return $Call.ByID(1897732587, sample).then(($result: any) => {
-        return $$createType86($result);
+        return $$createType90($result);
     });
 }
 
@@ -1126,6 +1220,16 @@ export function OnNetworkChange(networkType: string): $CancellablePromise<netsel
  */
 export function OpenExternalURL(rawURL: string): $CancellablePromise<void> {
     return $Call.ByID(1947292191, rawURL);
+}
+
+/**
+ * PersistWindowSizeOnly persists user-customized desktop window dimensions (clamped to safe bounds)
+ * WITHOUT invoking live window resize (safe inside WindowClosing hooks).
+ */
+export function PersistWindowSizeOnly(width: number, height: number): $CancellablePromise<$models.ClientSettings> {
+    return $Call.ByID(3993672004, width, height).then(($result: any) => {
+        return $$createType72($result);
+    });
 }
 
 /**
@@ -1156,7 +1260,7 @@ export function PreviewProfileFullSingBoxJSON(profileID: string): $CancellablePr
  */
 export function ProbeAllLocations(bypassCache: boolean): $CancellablePromise<probe$0.ProbeResult[]> {
     return $Call.ByID(212874700, bypassCache).then(($result: any) => {
-        return $$createType87($result);
+        return $$createType91($result);
     });
 }
 
@@ -1165,13 +1269,13 @@ export function ProbeAllLocations(bypassCache: boolean): $CancellablePromise<pro
  */
 export function ProbeLocation(profileID: string, bypassCache: boolean): $CancellablePromise<probe$0.ProbeResult> {
     return $Call.ByID(2643099826, profileID, bypassCache).then(($result: any) => {
-        return $$createType25($result);
+        return $$createType26($result);
     });
 }
 
 /**
- * QuickAddRoutingRule adds a domain or process rule directly from the live Connections Monitor
- * and hot-reloads the routing engine cleanly.
+ * QuickAddRoutingRule adds a domain, IP/CIDR, or process rule directly from the live Connections Monitor
+ * while enforcing OwnerPolicy.LockRouting on the active subscription.
  */
 export function QuickAddRoutingRule(ruleType: string, match: string, outbound: string): $CancellablePromise<void> {
     return $Call.ByID(411051305, ruleType, match, outbound);
@@ -1191,7 +1295,7 @@ export function RefreshCustomRuleSet(id: string): $CancellablePromise<routing$0.
  */
 export function RefreshServerPoolHealth(): $CancellablePromise<pool$0.Node[]> {
     return $Call.ByID(389774415).then(($result: any) => {
-        return $$createType69($result);
+        return $$createType71($result);
     });
 }
 
@@ -1244,7 +1348,7 @@ export function ResetAegisDefaults(): $CancellablePromise<aegis$0.Config> {
  */
 export function ResetAppearanceSettings(): $CancellablePromise<$models.AppearanceSettings> {
     return $Call.ByID(726396303).then(($result: any) => {
-        return $$createType27($result);
+        return $$createType15($result);
     });
 }
 
@@ -1258,7 +1362,7 @@ export function ResetProfileOrder(): $CancellablePromise<$models.Profile[]> {
 }
 
 /**
- * ResetProviderConfig clears Provider Mode and restores vanilla VALTIS_NEXT.
+ * ResetProviderConfig clears Provider Mode, revokes provider-registered custom protocols, and restores vanilla VALTIS_NEXT.
  */
 export function ResetProviderConfig(): $CancellablePromise<provider$0.ActiveState> {
     return $Call.ByID(3017690759).then(($result: any) => {
@@ -1281,7 +1385,7 @@ export function ResetSubscriptionCustomizations(subID: string): $CancellableProm
  */
 export function ResetSubscriptionPolicy(subID: string): $CancellablePromise<$models.SubscriptionPolicyView> {
     return $Call.ByID(2553283947, subID).then(($result: any) => {
-        return $$createType79($result);
+        return $$createType81($result);
     });
 }
 
@@ -1290,7 +1394,7 @@ export function ResetSubscriptionPolicy(subID: string): $CancellablePromise<$mod
  */
 export function ResetSubscriptionTSPU(subID: string): $CancellablePromise<$models.TSPUGovernanceView> {
     return $Call.ByID(2077747947, subID).then(($result: any) => {
-        return $$createType80($result);
+        return $$createType82($result);
     });
 }
 
@@ -1315,7 +1419,7 @@ export function ResetTrafficCounter(id: string): $CancellablePromise<$models.Tra
  */
 export function ResetWindowSize(): $CancellablePromise<$models.ClientSettings> {
     return $Call.ByID(2748765997).then(($result: any) => {
-        return $$createType70($result);
+        return $$createType72($result);
     });
 }
 
@@ -1330,6 +1434,8 @@ export function ResolveProviderSubscription(uuid: string): $CancellablePromise<$
 
 /**
  * RestoreDeletedLocations restores archived locations from deleted_cache.json back into active profiles.
+ * Security: archived locations from a hide-server-ip=1 subscription CANNOT be restored as unlocked standalone
+ * profiles after their owning subscription was deleted; when their subscription still exists, SubID is preserved!
  */
 export function RestoreDeletedLocations(ids: string[]): $CancellablePromise<$models.Profile[]> {
     return $Call.ByID(820040114, ids).then(($result: any) => {
@@ -1342,7 +1448,7 @@ export function RestoreDeletedLocations(ids: string[]): $CancellablePromise<$mod
  */
 export function RunConnectionDiagnostics(): $CancellablePromise<diagnostics$0.DiagReport> {
     return $Call.ByID(933545518).then(($result: any) => {
-        return $$createType88($result);
+        return $$createType92($result);
     });
 }
 
@@ -1351,7 +1457,7 @@ export function RunConnectionDiagnostics(): $CancellablePromise<diagnostics$0.Di
  */
 export function RunFullSpeedTest(): $CancellablePromise<speedtest$0.Result> {
     return $Call.ByID(3816188494).then(($result: any) => {
-        return $$createType72($result);
+        return $$createType74($result);
     });
 }
 
@@ -1360,16 +1466,17 @@ export function RunFullSpeedTest(): $CancellablePromise<speedtest$0.Result> {
  */
 export function RunLeakCheck(): $CancellablePromise<leaks$0.Report> {
     return $Call.ByID(1868356351).then(($result: any) => {
-        return $$createType89($result);
+        return $$createType93($result);
     });
 }
 
 /**
  * RunPingProbe executes an immediate ICMP/TCP/TLS/protocol/throughput probe and records it in the 5-min window.
+ * Strictly masks hidden server IPs/URIs when the target profile belongs to an owner hide-server-ip=1 subscription.
  */
 export function RunPingProbe(probeType: string, target: string, sni: string): $CancellablePromise<ping$0.Sample> {
     return $Call.ByID(3147305732, probeType, target, sni).then(($result: any) => {
-        return $$createType90($result);
+        return $$createType94($result);
     });
 }
 
@@ -1379,7 +1486,7 @@ export function RunPingProbe(probeType: string, target: string, sni: string): $C
  */
 export function RunSpeedTest(profileID: string): $CancellablePromise<probe$0.LayerResult> {
     return $Call.ByID(275823221, profileID).then(($result: any) => {
-        return $$createType91($result);
+        return $$createType95($result);
     });
 }
 
@@ -1388,7 +1495,7 @@ export function RunSpeedTest(profileID: string): $CancellablePromise<probe$0.Lay
  */
 export function RunVPN9StepDiagnostics(): $CancellablePromise<$models.VPN9StepReport> {
     return $Call.ByID(949320901).then(($result: any) => {
-        return $$createType92($result);
+        return $$createType96($result);
     });
 }
 
@@ -1408,16 +1515,16 @@ export function SaveProfileOutboundJSON(profileID: string, rawJSON: string): $Ca
  */
 export function SaveUserPreset(name: string, description: string): $CancellablePromise<$models.UserPreset[]> {
     return $Call.ByID(363259620, name, description).then(($result: any) => {
-        return $$createType16($result);
+        return $$createType17($result);
     });
 }
 
 /**
- * SaveUserRoutingRules validates, persists user-rules.json, and hot-reloads sing-box.
+ * SaveUserRoutingRules validates, persists user-rules.json, and hot-reloads sing-box, rolling back on error.
  */
 export function SaveUserRoutingRules(rules: routing$0.Rule[]): $CancellablePromise<$models.RoutingSnapshot> {
     return $Call.ByID(3526266674, rules).then(($result: any) => {
-        return $$createType66($result);
+        return $$createType68($result);
     });
 }
 
@@ -1427,16 +1534,17 @@ export function SaveUserRoutingRules(rules: routing$0.Rule[]): $CancellablePromi
  */
 export function SaveWindowSize(width: number, height: number): $CancellablePromise<$models.ClientSettings> {
     return $Call.ByID(511150037, width, height).then(($result: any) => {
-        return $$createType70($result);
+        return $$createType72($result);
     });
 }
 
 /**
  * ScanQRFromBase64Image decodes a QR-code from a user-uploaded PNG/JPEG data URL or base64 payload and imports it.
+ * Strictly bounds payload size (<= 12 MB) and image dimensions (<= 4096x4096) to prevent OOM DoS (12m4).
  */
 export function ScanQRFromBase64Image(dataURL: string): $CancellablePromise<$models.QRScanResult> {
     return $Call.ByID(1677012277, dataURL).then(($result: any) => {
-        return $$createType93($result);
+        return $$createType97($result);
     });
 }
 
@@ -1445,7 +1553,7 @@ export function ScanQRFromBase64Image(dataURL: string): $CancellablePromise<$mod
  */
 export function ScanQRFromScreen(): $CancellablePromise<$models.QRScanResult> {
     return $Call.ByID(175171011).then(($result: any) => {
-        return $$createType93($result);
+        return $$createType97($result);
     });
 }
 
@@ -1478,7 +1586,7 @@ export function SelectProfile(id: string): $CancellablePromise<void> {
  */
 export function SelfHealRefreshSubscriptions(force: boolean): $CancellablePromise<subscription$0.Status> {
     return $Call.ByID(3535687986, force).then(($result: any) => {
-        return $$createType78($result);
+        return $$createType80($result);
     });
 }
 
@@ -1494,7 +1602,7 @@ export function SendCrashReport(endpointURL: string): $CancellablePromise<void> 
  */
 export function SetAegisAutopilotEnabled(enabled: boolean): $CancellablePromise<$models.AegisAutopilotStatus> {
     return $Call.ByID(205355742, enabled).then(($result: any) => {
-        return $$createType24($result);
+        return $$createType25($result);
     });
 }
 
@@ -1503,7 +1611,7 @@ export function SetAegisAutopilotEnabled(enabled: boolean): $CancellablePromise<
  */
 export function SetAllSubscriptionsCollapsed(collapsed: boolean): $CancellablePromise<$models.Subscription[]> {
     return $Call.ByID(3923065385, collapsed).then(($result: any) => {
-        return $$createType18($result);
+        return $$createType19($result);
     });
 }
 
@@ -1522,7 +1630,7 @@ export function SetAllowLANSharing(enabled: boolean): $CancellablePromise<$model
  */
 export function SetAnimationsEnabled(enabled: boolean): $CancellablePromise<$models.ClientSettings> {
     return $Call.ByID(2644170529, enabled).then(($result: any) => {
-        return $$createType70($result);
+        return $$createType72($result);
     });
 }
 
@@ -1532,7 +1640,7 @@ export function SetAnimationsEnabled(enabled: boolean): $CancellablePromise<$mod
  */
 export function SetAntiTSPUShield(handshakeShield: boolean, anti16KB: boolean, fragmentMode: string): $CancellablePromise<$models.ShieldSummary> {
     return $Call.ByID(1415755232, handshakeShield, anti16KB, fragmentMode).then(($result: any) => {
-        return $$createType71($result);
+        return $$createType73($result);
     });
 }
 
@@ -1550,7 +1658,7 @@ export function SetAutoProtocolPolicy(policy: string): $CancellablePromise<netse
  */
 export function SetClientIdentity(mode: string, customName: string): $CancellablePromise<$models.ClientSettings> {
     return $Call.ByID(39773958, mode, customName).then(($result: any) => {
-        return $$createType70($result);
+        return $$createType72($result);
     });
 }
 
@@ -1559,7 +1667,7 @@ export function SetClientIdentity(mode: string, customName: string): $Cancellabl
  */
 export function SetCloseToTray(enabled: boolean): $CancellablePromise<$models.ClientSettings> {
     return $Call.ByID(3663502856, enabled).then(($result: any) => {
-        return $$createType70($result);
+        return $$createType72($result);
     });
 }
 
@@ -1586,7 +1694,7 @@ export function SetCustomizationMode(mode: string): $CancellablePromise<custom$0
  */
 export function SetDefaultChainEntry(entryProfileID: string): $CancellablePromise<$models.ClientSettings> {
     return $Call.ByID(839990195, entryProfileID).then(($result: any) => {
-        return $$createType70($result);
+        return $$createType72($result);
     });
 }
 
@@ -1596,7 +1704,7 @@ export function SetDefaultChainEntry(entryProfileID: string): $CancellablePromis
  */
 export function SetHideServerIPs(hidden: boolean): $CancellablePromise<$models.ClientSettings> {
     return $Call.ByID(4228350638, hidden).then(($result: any) => {
-        return $$createType70($result);
+        return $$createType72($result);
     });
 }
 
@@ -1615,6 +1723,18 @@ export function SetLanguage(lang: string): $CancellablePromise<string> {
 }
 
 /**
+ * SetLocationClickAction configures what happens on single click on a location in the list:
+ *   - "always_connect" (default): 1 click connects (if VPN off) or switches server immediately (if VPN on)
+ *   - "switch_when_connected": 1 click switches server when VPN is on; when off only highlights
+ *   - "select_only": 1 click only highlights (double click or Connect button dials)
+ */
+export function SetLocationClickAction(action: string): $CancellablePromise<$models.ClientSettings> {
+    return $Call.ByID(3193382342, action).then(($result: any) => {
+        return $$createType72($result);
+    });
+}
+
+/**
  * SetLocationOrder persists drag-and-drop server ordering into user_order.json and reorders profiles.
  */
 export function SetLocationOrder(ids: string[]): $CancellablePromise<$models.Profile[]> {
@@ -1629,6 +1749,17 @@ export function SetLocationOrder(ids: string[]): $CancellablePromise<$models.Pro
 export function SetLocationOverride(profileID: string, ov: custom$0.LocationOverride): $CancellablePromise<$models.LocationCustomizationSnapshot> {
     return $Call.ByID(2377680244, profileID, ov).then(($result: any) => {
         return $$createType49($result);
+    });
+}
+
+/**
+ * SetPrivacyMode toggles between "standard" and "maximum" anonymity modes cleanly.
+ * Enabling "maximum" activates full zero-leak hardening and disconnects if the running node is unsafe;
+ * switching back to "standard" immediately lifts local anonymity restrictions.
+ */
+export function SetPrivacyMode(mode: string): $CancellablePromise<$models.MaxPrivacySummary> {
+    return $Call.ByID(1893086594, mode).then(($result: any) => {
+        return $$createType0($result);
     });
 }
 
@@ -1673,17 +1804,17 @@ export function SetProfileTunnelMode(profileID: string, mode: string): $Cancella
  */
 export function SetProxyGuardEnabled(enabled: boolean): $CancellablePromise<$models.ClientSettings> {
     return $Call.ByID(2263948683, enabled).then(($result: any) => {
-        return $$createType70($result);
+        return $$createType72($result);
     });
 }
 
 /**
  * SetRoutingProfile switches routing preset (Global / Direct / RU Direct / Smart / Custom / provider)
- * and hot-reloads sing-box without restarting the app.
+ * and hot-reloads sing-box without restarting the app, rolling back on persistence or reload failure.
  */
 export function SetRoutingProfile(profileID: string): $CancellablePromise<$models.RoutingSnapshot> {
     return $Call.ByID(404747676, profileID).then(($result: any) => {
-        return $$createType66($result);
+        return $$createType68($result);
     });
 }
 
@@ -1692,7 +1823,7 @@ export function SetRoutingProfile(profileID: string): $CancellablePromise<$model
  */
 export function SetServiceRoutingToggles(toggles: routing$0.ServiceRoutingToggles): $CancellablePromise<$models.SRSSyncSnapshot> {
     return $Call.ByID(2524032093, toggles).then(($result: any) => {
-        return $$createType67($result);
+        return $$createType69($result);
     });
 }
 
@@ -1702,7 +1833,7 @@ export function SetServiceRoutingToggles(toggles: routing$0.ServiceRoutingToggle
  */
 export function SetSubscriptionExpiryDisplay(subID: string, format: string, label: string, warnDays: number): $CancellablePromise<$models.Subscription[]> {
     return $Call.ByID(2940904085, subID, format, label, warnDays).then(($result: any) => {
-        return $$createType18($result);
+        return $$createType19($result);
     });
 }
 
@@ -1711,7 +1842,7 @@ export function SetSubscriptionExpiryDisplay(subID: string, format: string, labe
  */
 export function SetSubscriptionIcon(subID: string, customIcon: string): $CancellablePromise<$models.Subscription[]> {
     return $Call.ByID(191590859, subID, customIcon).then(($result: any) => {
-        return $$createType18($result);
+        return $$createType19($result);
     });
 }
 
@@ -1720,17 +1851,17 @@ export function SetSubscriptionIcon(subID: string, customIcon: string): $Cancell
  */
 export function SetSubscriptionOrder(orderedSubIDs: string[]): $CancellablePromise<$models.Subscription[]> {
     return $Call.ByID(3208866726, orderedSubIDs).then(($result: any) => {
-        return $$createType18($result);
+        return $$createType19($result);
     });
 }
 
 /**
- * SetSubscriptionRoutingProfile assigns a dedicated routing preset ("", "global", "ru-direct", "smart", "direct")
- * to a specific subscription without altering global routing settings for other subscriptions.
+ * SetSubscriptionRoutingProfile assigns a dedicated user routing override ("", "global", "ru_direct"/"ru-direct", "smart", "direct")
+ * to a specific subscription while enforcing OwnerPolicy.LockRouting and keeping owner sub.RoutingProfile untouched.
  */
 export function SetSubscriptionRoutingProfile(subID: string, routingProfile: string): $CancellablePromise<$models.Subscription[]> {
     return $Call.ByID(3052269973, subID, routingProfile).then(($result: any) => {
-        return $$createType18($result);
+        return $$createType19($result);
     });
 }
 
@@ -1739,17 +1870,18 @@ export function SetSubscriptionRoutingProfile(subID: string, routingProfile: str
  */
 export function SetSubscriptionTags(subID: string, tags: string[]): $CancellablePromise<$models.Subscription[]> {
     return $Call.ByID(826117127, subID, tags).then(($result: any) => {
-        return $$createType18($result);
+        return $$createType19($result);
     });
 }
 
 /**
- * SetSubscriptionUpdatesState toggles visibility and read state of owner-authored update/changelog tabs
+ * SetSubscriptionUpdatesState toggles visibility and read state of owner-authored update/announcement tabs
  * for one subscription and persists it in DPAPI storage.
+ * Mandatory unread updates or LockUpdatesHide cannot be silently hidden without acknowledging (markRead=true).
  */
 export function SetSubscriptionUpdatesState(subID: string, hidden: boolean, markRead: boolean): $CancellablePromise<$models.Subscription[]> {
     return $Call.ByID(2692101361, subID, hidden, markRead).then(($result: any) => {
-        return $$createType18($result);
+        return $$createType19($result);
     });
 }
 
@@ -1772,12 +1904,18 @@ export function StartBackgroundSubRefresh(): $CancellablePromise<void> {
 }
 
 /**
- * StartFullProbe launches a non-blocking, cancellable streaming Full probe for one location:
- * TCP -> TLS -> Protocol -> optional ICMP (never runs Data probe automatically).
- * Manual user actions bypass rate limit; 60s cache is used unless force=true.
+ * StartFullProbe launches a non-blocking, cancellable streaming Full probe for one location.
  */
 export function StartFullProbe(profileID: string, force: boolean): $CancellablePromise<void> {
     return $Call.ByID(4149389772, profileID, force);
+}
+
+/**
+ * StartFullProbeWithToken launches a non-blocking, cancellable streaming Full probe bound to runToken,
+ * honoring configured LayersMask (TCP/TLS/Protocol/ICMP) and redacting locked IPs before logging.
+ */
+export function StartFullProbeWithToken(profileID: string, force: boolean, runToken: string): $CancellablePromise<void> {
+    return $Call.ByID(1998998145, profileID, force, runToken);
 }
 
 /**
@@ -1802,6 +1940,15 @@ export function StartProfile(uriOrID: string): $CancellablePromise<$models.Metri
  */
 export function StartQuickPingAll(force: boolean): $CancellablePromise<$models.ProbeProgress> {
     return $Call.ByID(433974057, force).then(($result: any) => {
+        return $$createType64($result);
+    });
+}
+
+/**
+ * StartQuickPingForProfile re-pings ONE single profile using the active Quick Ping mode (never overwriting with Full Probe).
+ */
+export function StartQuickPingForProfile(profileID: string, modeRaw: string, force: boolean, runToken: string): $CancellablePromise<$models.ProbeProgress> {
+    return $Call.ByID(4134104530, profileID, modeRaw, force, runToken).then(($result: any) => {
         return $$createType64($result);
     });
 }
@@ -1849,11 +1996,11 @@ export function StopHealthMonitor(): $CancellablePromise<void> {
 }
 
 /**
- * SyncGeoDatabases downloads and caches Loyalsoldier geosite.dat + geoip.dat locally.
+ * SyncGeoDatabases downloads and caches Loyalsoldier geosite.dat + geoip.dat locally (via active VPN proxy if connected).
  */
 export function SyncGeoDatabases(): $CancellablePromise<$models.RoutingSnapshot> {
     return $Call.ByID(2026475039).then(($result: any) => {
-        return $$createType66($result);
+        return $$createType68($result);
     });
 }
 
@@ -1862,7 +2009,17 @@ export function SyncGeoDatabases(): $CancellablePromise<$models.RoutingSnapshot>
  */
 export function SyncSingBoxRuleSets(): $CancellablePromise<$models.SRSSyncSnapshot> {
     return $Call.ByID(2573928637).then(($result: any) => {
-        return $$createType67($result);
+        return $$createType69($result);
+    });
+}
+
+/**
+ * TestCustomPingURL tests a draft Custom URL / Worker immediately without overwriting saved settings.
+ * If profileID (or active/first profile) is available, tests through that real VPN tunnel; otherwise tests directly.
+ */
+export function TestCustomPingURL(rawURL: string, profileID: string): $CancellablePromise<$models.CustomPingTestResult> {
+    return $Call.ByID(1507639887, rawURL, profileID).then(($result: any) => {
+        return $$createType98($result);
     });
 }
 
@@ -1898,7 +2055,7 @@ export function ToggleCustomTrafficCounterPause(id: string): $CancellablePromise
  */
 export function ToggleSubscriptionCollapse(subID: string): $CancellablePromise<$models.Subscription[]> {
     return $Call.ByID(2069909699, subID).then(($result: any) => {
-        return $$createType18($result);
+        return $$createType19($result);
     });
 }
 
@@ -1907,7 +2064,7 @@ export function ToggleSubscriptionCollapse(subID: string): $CancellablePromise<$
  */
 export function ToggleSubscriptionPin(subID: string): $CancellablePromise<$models.Subscription[]> {
     return $Call.ByID(1857145323, subID).then(($result: any) => {
-        return $$createType18($result);
+        return $$createType19($result);
     });
 }
 
@@ -1918,7 +2075,17 @@ export function ToggleSubscriptionPin(subID: string): $CancellablePromise<$model
  */
 export function TriggerAegisAutopilotProbeNow(): $CancellablePromise<aegis$0.ShiftDecision> {
     return $Call.ByID(4158903091).then(($result: any) => {
-        return $$createType86($result);
+        return $$createType90($result);
+    });
+}
+
+/**
+ * TriggerAutoRefreshOnOpen refreshes subscriptions on app launch while strictly obeying per-subscription
+ * owner locks (LockAutoRefresh) and per-subscription AutoUpdateEnabled=false overrides.
+ */
+export function TriggerAutoRefreshOnOpen(): $CancellablePromise<$models.BackgroundRefreshStatus> {
+    return $Call.ByID(3634031590).then(($result: any) => {
+        return $$createType31($result);
     });
 }
 
@@ -1945,7 +2112,7 @@ export function UpdateAegisConfig(next: aegis$0.Config): $CancellablePromise<aeg
  */
 export function UpdateAppearanceSettings(cfg: $models.AppearanceSettings): $CancellablePromise<$models.AppearanceSettings> {
     return $Call.ByID(525821331, cfg).then(($result: any) => {
-        return $$createType27($result);
+        return $$createType15($result);
     });
 }
 
@@ -1969,6 +2136,7 @@ export function UpdateAutomationConfig(cfg: automation$0.Config): $CancellablePr
 
 /**
  * UpdateDNSConfig validates, saves DNS configuration (enforcing provider lock), and hot-reloads sing-box.
+ * Serialized under dnsOpMu so concurrent updates from Settings/Presets never race or clobber newer changes.
  */
 export function UpdateDNSConfig(cfg: dnsconfig$0.Config): $CancellablePromise<dnsconfig$0.Config> {
     return $Call.ByID(1232047713, cfg).then(($result: any) => {
@@ -2015,7 +2183,7 @@ export function UpdatePingConfig(cfg: ping$0.Config): $CancellablePromise<ping$0
 
 /**
  * UpdateProbeSettings saves updated probe settings (mode, order, custom Cloudflare URL, interval, layers bitmask, auto-disable)
- * and persists them atomically to DPAPI storage.
+ * and persists them atomically to DPAPI storage WITHOUT silently wiping an existing valid CustomPingURL if the draft is invalid.
  */
 export function UpdateProbeSettings(cfg: probe$0.Settings): $CancellablePromise<probe$0.Settings> {
     return $Call.ByID(4034661819, cfg).then(($result: any) => {
@@ -2028,16 +2196,17 @@ export function UpdateProbeSettings(cfg: probe$0.Settings): $CancellablePromise<
  */
 export function UpdateSettings(next: $models.ClientSettings): $CancellablePromise<$models.ClientSettings> {
     return $Call.ByID(3096756561, next).then(($result: any) => {
-        return $$createType70($result);
+        return $$createType72($result);
     });
 }
 
 /**
- * UpdateSplitTunnel validates, persists split_tunnel.json, syncs settings, and hot-reloads sing-box.
+ * UpdateSplitTunnel validates, enforces owner/provider routing locks, persists split_tunnel.json,
+ * syncs settings, and hot-reloads sing-box with rollback on failure.
  */
 export function UpdateSplitTunnel(next: $models.SplitTunnelState): $CancellablePromise<$models.SplitTunnelState> {
     return $Call.ByID(3653751006, next).then(($result: any) => {
-        return $$createType76($result);
+        return $$createType78($result);
     });
 }
 
@@ -2047,7 +2216,7 @@ export function UpdateSplitTunnel(next: $models.SplitTunnelState): $CancellableP
  */
 export function UpdateSubscriptionPolicy(subID: string, patch: $models.SubscriptionPolicyPatch): $CancellablePromise<$models.SubscriptionPolicyView> {
     return $Call.ByID(3830616911, subID, patch).then(($result: any) => {
-        return $$createType79($result);
+        return $$createType81($result);
     });
 }
 
@@ -2057,12 +2226,13 @@ export function UpdateSubscriptionPolicy(subID: string, patch: $models.Subscript
  */
 export function UpdateSubscriptionTSPU(subID: string, cfg: $models.SubscriptionTSPUConfig): $CancellablePromise<$models.TSPUGovernanceView> {
     return $Call.ByID(1870568351, subID, cfg).then(($result: any) => {
-        return $$createType80($result);
+        return $$createType82($result);
     });
 }
 
 /**
  * UpdateTunnelConfig updates the 6-mode tunnel configuration and hot-reloads sing-box if connected.
+ * Rolls back tunnel config if active reload fails so broken modes never persist.
  */
 export function UpdateTunnelConfig(cfg: tunnel$0.TunnelConfig): $CancellablePromise<tunnel$0.TunnelStatus> {
     return $Call.ByID(614882560, cfg).then(($result: any) => {
@@ -2081,6 +2251,16 @@ export function UploadCustomSound(event: string, filename: string, base64Data: s
 }
 
 /**
+ * UploadCustomWallpaper validates, atomically stores a user wallpaper image (.png/.jpg/.webp, max 12 MB, up to 10 slots
+ * counting any legacy wallpaper) outside DPAPI, generates a lightweight thumbnail, and selects the uploaded wallpaper.
+ */
+export function UploadCustomWallpaper(filename: string, dataURL: string): $CancellablePromise<$models.AppearanceSettings> {
+    return $Call.ByID(3918140071, filename, dataURL).then(($result: any) => {
+        return $$createType15($result);
+    });
+}
+
+/**
  * UpsertAegisFeature creates or updates a custom feature module on top of VALTIS-Aegis after safety validation.
  */
 export function UpsertAegisFeature(feat: aegis$0.CustomFeature): $CancellablePromise<aegis$0.Config> {
@@ -2090,25 +2270,35 @@ export function UpsertAegisFeature(feat: aegis$0.CustomFeature): $CancellablePro
 }
 
 /**
+ * ValidateCustomPingURL checks a draft custom HTTPS probe URL and returns exact validation feedback
+ * (auto-normalizing bare domains like "ping.example.workers.dev/204" -> "https://ping.example.workers.dev/204").
+ */
+export function ValidateCustomPingURL(rawURL: string): $CancellablePromise<$models.CustomPingValidationResult> {
+    return $Call.ByID(4105058201, rawURL).then(($result: any) => {
+        return $$createType99($result);
+    });
+}
+
+/**
  * ValidateURIInput checks a key/subscription string with friendly errors and ignored-param reporting.
  */
 export function ValidateURIInput(raw: string): $CancellablePromise<adapt$0.URIValidationResult> {
     return $Call.ByID(1968477641, raw).then(($result: any) => {
-        return $$createType94($result);
+        return $$createType100($result);
     });
 }
 
 /**
- * WebDAVSyncPull downloads the VALTIS backup archive from WebDAV via HTTP GET and restores it locally.
+ * WebDAVSyncPull downloads the VALTIS backup archive from WebDAV via HTTPS GET and restores it locally.
  */
 export function WebDAVSyncPull(cfg: $models.WebDAVConfig): $CancellablePromise<$models.BackupImportSummary> {
     return $Call.ByID(1133564896, cfg).then(($result: any) => {
-        return $$createType83($result);
+        return $$createType85($result);
     });
 }
 
 /**
- * WebDAVSyncPush uploads the current VALTIS backup archive to a WebDAV endpoint via HTTP PUT.
+ * WebDAVSyncPush uploads the current VALTIS backup archive to a WebDAV endpoint via HTTPS PUT.
  */
 export function WebDAVSyncPush(cfg: $models.WebDAVConfig): $CancellablePromise<string> {
     return $Call.ByID(1103805515, cfg);
@@ -2130,19 +2320,19 @@ const $$createType11 = $models.TrafficCountersState.createFrom;
 const $$createType12 = routing$0.CustomRuleSet.createFrom;
 const $$createType13 = $Create.Array($$createType12);
 const $$createType14 = $models.NotificationSettings.createFrom;
-const $$createType15 = $models.UserPreset.createFrom;
-const $$createType16 = $Create.Array($$createType15);
-const $$createType17 = $models.Subscription.createFrom;
-const $$createType18 = $Create.Array($$createType17);
-const $$createType19 = $models.SingBoxEngine.createFrom;
-const $$createType20 = $Create.Nullable($$createType19);
-const $$createType21 = routing$0.Decision.createFrom;
-const $$createType22 = aegis$0.CompatExportBundle.createFrom;
-const $$createType23 = $models.AegisKeyPairBundle.createFrom;
-const $$createType24 = $models.AegisAutopilotStatus.createFrom;
-const $$createType25 = probe$0.ProbeResult.createFrom;
-const $$createType26 = $Create.Map($Create.Any, $$createType25);
-const $$createType27 = $models.AppearanceSettings.createFrom;
+const $$createType15 = $models.AppearanceSettings.createFrom;
+const $$createType16 = $models.UserPreset.createFrom;
+const $$createType17 = $Create.Array($$createType16);
+const $$createType18 = $models.Subscription.createFrom;
+const $$createType19 = $Create.Array($$createType18);
+const $$createType20 = $models.SingBoxEngine.createFrom;
+const $$createType21 = $Create.Nullable($$createType20);
+const $$createType22 = routing$0.Decision.createFrom;
+const $$createType23 = aegis$0.CompatExportBundle.createFrom;
+const $$createType24 = $models.AegisKeyPairBundle.createFrom;
+const $$createType25 = $models.AegisAutopilotStatus.createFrom;
+const $$createType26 = probe$0.ProbeResult.createFrom;
+const $$createType27 = $Create.Map($Create.Any, $$createType26);
 const $$createType28 = netselect$0.SelectionResult.createFrom;
 const $$createType29 = autoswitch$0.Config.createFrom;
 const $$createType30 = automation$0.Config.createFrom;
@@ -2181,32 +2371,38 @@ const $$createType62 = probe$0.HealthTransitionEvent.createFrom;
 const $$createType63 = $Create.Array($$createType62);
 const $$createType64 = $models.ProbeProgress.createFrom;
 const $$createType65 = probe$0.Settings.createFrom;
-const $$createType66 = $models.RoutingSnapshot.createFrom;
-const $$createType67 = $models.SRSSyncSnapshot.createFrom;
-const $$createType68 = pool$0.Node.createFrom;
-const $$createType69 = $Create.Array($$createType68);
-const $$createType70 = $models.ClientSettings.createFrom;
-const $$createType71 = $models.ShieldSummary.createFrom;
-const $$createType72 = speedtest$0.Result.createFrom;
-const $$createType73 = $Create.Array($$createType72);
-const $$createType74 = probe$0.SpikeActionInfo.createFrom;
+const $$createType66 = $models.ProfileAnonymityCheck.createFrom;
+const $$createType67 = $Create.Map($Create.Any, $$createType66);
+const $$createType68 = $models.RoutingSnapshot.createFrom;
+const $$createType69 = $models.SRSSyncSnapshot.createFrom;
+const $$createType70 = pool$0.Node.createFrom;
+const $$createType71 = $Create.Array($$createType70);
+const $$createType72 = $models.ClientSettings.createFrom;
+const $$createType73 = $models.ShieldSummary.createFrom;
+const $$createType74 = speedtest$0.Result.createFrom;
 const $$createType75 = $Create.Array($$createType74);
-const $$createType76 = $models.SplitTunnelState.createFrom;
-const $$createType77 = state$0.Status.createFrom;
-const $$createType78 = subscription$0.Status.createFrom;
-const $$createType79 = $models.SubscriptionPolicyView.createFrom;
-const $$createType80 = $models.TSPUGovernanceView.createFrom;
-const $$createType81 = $models.TUNServiceInfo.createFrom;
-const $$createType82 = $models.TrafficSnapshot.createFrom;
-const $$createType83 = $models.BackupImportSummary.createFrom;
-const $$createType84 = $models.RunningProcess.createFrom;
-const $$createType85 = $Create.Array($$createType84);
-const $$createType86 = aegis$0.ShiftDecision.createFrom;
-const $$createType87 = $Create.Array($$createType25);
-const $$createType88 = diagnostics$0.DiagReport.createFrom;
-const $$createType89 = leaks$0.Report.createFrom;
-const $$createType90 = ping$0.Sample.createFrom;
-const $$createType91 = probe$0.LayerResult.createFrom;
-const $$createType92 = $models.VPN9StepReport.createFrom;
-const $$createType93 = $models.QRScanResult.createFrom;
-const $$createType94 = adapt$0.URIValidationResult.createFrom;
+const $$createType76 = probe$0.SpikeActionInfo.createFrom;
+const $$createType77 = $Create.Array($$createType76);
+const $$createType78 = $models.SplitTunnelState.createFrom;
+const $$createType79 = state$0.Status.createFrom;
+const $$createType80 = subscription$0.Status.createFrom;
+const $$createType81 = $models.SubscriptionPolicyView.createFrom;
+const $$createType82 = $models.TSPUGovernanceView.createFrom;
+const $$createType83 = $models.TUNServiceInfo.createFrom;
+const $$createType84 = $models.TrafficSnapshot.createFrom;
+const $$createType85 = $models.BackupImportSummary.createFrom;
+const $$createType86 = $models.CustomWallpaperMeta.createFrom;
+const $$createType87 = $Create.Array($$createType86);
+const $$createType88 = $models.RunningProcess.createFrom;
+const $$createType89 = $Create.Array($$createType88);
+const $$createType90 = aegis$0.ShiftDecision.createFrom;
+const $$createType91 = $Create.Array($$createType26);
+const $$createType92 = diagnostics$0.DiagReport.createFrom;
+const $$createType93 = leaks$0.Report.createFrom;
+const $$createType94 = ping$0.Sample.createFrom;
+const $$createType95 = probe$0.LayerResult.createFrom;
+const $$createType96 = $models.VPN9StepReport.createFrom;
+const $$createType97 = $models.QRScanResult.createFrom;
+const $$createType98 = $models.CustomPingTestResult.createFrom;
+const $$createType99 = $models.CustomPingValidationResult.createFrom;
+const $$createType100 = adapt$0.URIValidationResult.createFrom;

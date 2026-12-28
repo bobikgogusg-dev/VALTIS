@@ -11,6 +11,8 @@ param(
     [ValidateSet("amd64", "arm64", "386", "all")]
     [string]$Arch = "all",
     [string]$Version = "1.5.0",
+    [int]$BuildRev = 0,
+    [switch]$SkipTests,
     [string]$OutRoot = "..\VALTIS_Builds"
 )
 
@@ -21,14 +23,17 @@ if (-not [System.IO.Path]::IsPathRooted($OutRoot)) {
 }
 Set-Location $RepoRoot
 
-$tags = "production,with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,wv2runtime.browser,badlinkname"
-$testTags = "with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,badlinkname"
+$tags = "production,with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,with_external_windivert,with_external_usbip_drivers,wv2runtime.browser,badlinkname"
+$testTags = "with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,with_external_windivert,with_external_usbip_drivers,badlinkname"
 $appVersion = $Version
-$buildRev = 2
-try {
-    $cnt = [int](git rev-list --count HEAD 2>$null)
-    if ($cnt -gt 0) { $buildRev = [Math]::Min(65534, $cnt) }
-} catch {}
+$buildRev = $BuildRev
+if ($buildRev -le 0) {
+    $buildRev = 2
+    try {
+        $cnt = [int](git rev-list --count HEAD 2>$null)
+        if ($cnt -gt 0) { $buildRev = [Math]::Min(65534, $cnt) }
+    } catch {}
+}
 $peVersion = "$appVersion.$buildRev"
 $gitCommit = (git rev-parse --short HEAD 2>$null)
 if ([string]::IsNullOrWhiteSpace($gitCommit)) { $gitCommit = "dev" }
@@ -44,7 +49,7 @@ $ldflags = "-H windowsgui -checklinkname=0 -X main.version=$appVersion -X main.c
 
 Write-Host "[1/5] Generating Wails v3 TypeScript bindings..." -ForegroundColor Cyan
 if (Get-Command wails3 -ErrorAction SilentlyContinue) {
-    wails3 generate bindings -ts -d frontend/wailsjs -clean=true
+    wails3 generate bindings -ts -d frontend/wailsjs -clean=true -f "-tags=$testTags"
     if ($LASTEXITCODE -ne 0) { throw "wails3 generate bindings failed" }
 } else {
     Write-Warning "wails3 CLI not in PATH; using existing frontend/wailsjs bindings."
@@ -63,16 +68,20 @@ try {
     Pop-Location
 }
 
-Write-Host "[3/5] Running go vet and backend tests with coverage..." -ForegroundColor Cyan
-go vet -tags $testTags ./backend/...
-if ($LASTEXITCODE -ne 0) { throw "go vet failed" }
+if (-not $SkipTests) {
+    Write-Host "[3/5] Running go vet and backend tests with coverage..." -ForegroundColor Cyan
+    go vet -tags $testTags ./backend/...
+    if ($LASTEXITCODE -ne 0) { throw "go vet failed" }
 
-go test -count=1 -cover -tags $testTags -ldflags "-checklinkname=0" ./backend/...
-if ($LASTEXITCODE -ne 0) { throw "backend tests failed" }
+    go test -p 1 -count=1 -cover -tags $testTags -ldflags "-checklinkname=0" ./backend/...
+    if ($LASTEXITCODE -ne 0) { throw "backend tests failed" }
 
-Write-Host "[4/5] Running 5 test harnesses..." -ForegroundColor Cyan
-& "$RepoRoot\tests\run_all.ps1"
-if ($LASTEXITCODE -ne 0) { throw "test harnesses failed" }
+    Write-Host "[4/5] Running 7 test harnesses..." -ForegroundColor Cyan
+    & "$RepoRoot\tests\run_all.ps1"
+    if ($LASTEXITCODE -ne 0) { throw "test harnesses failed" }
+} else {
+    Write-Host "[3-4/5] Skipping tests (-SkipTests set; verified separately)." -ForegroundColor Yellow
+}
 
 Write-Host "[5/5] Compiling Windows binaries into $OutRoot..." -ForegroundColor Cyan
 $archList = if ($Arch -eq "all") { @("amd64", "arm64", "386") } else { @($Arch) }
@@ -139,13 +148,18 @@ foreach ($a in $archList) {
     # Clean stray backup artifacts (e.g. *.exe~) before generating SHA256SUMS.txt
     Get-ChildItem $dir -Filter "*.exe~" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 
-    # Write combined SHA256SUMS.txt for all .exe files present in the target folder (strictly *.exe only)
-    $lines = Get-ChildItem $dir -File | Where-Object { $_.Extension -eq ".exe" } | Sort-Object Name | ForEach-Object {
-        $h = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant()
-        "$h  $($_.Name)"
+    # Write combined SHA256SUMS.txt covering ValtisNext.exe, wintun.dll, and core/xray.exe
+    $tracked = @()
+    foreach ($rel in @("ValtisNext.exe", "wintun.dll", "core\xray.exe")) {
+        $full = Join-Path $dir $rel
+        if (Test-Path $full) {
+            $h = (Get-FileHash -Algorithm SHA256 $full).Hash.ToLowerInvariant()
+            $normRel = $rel -replace '\\', '/'
+            $tracked += "$h  $normRel"
+        }
     }
     $sumFile = Join-Path $dir "SHA256SUMS.txt"
-    [System.IO.File]::WriteAllText($sumFile, (($lines -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding($false)))
+    [System.IO.File]::WriteAllText($sumFile, (($tracked -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding($false)))
     Write-Host "  [OK] Ready: $exe" -ForegroundColor Green
 }
 
@@ -184,9 +198,16 @@ $instArch = switch ($Arch) {
     default { "all" }
 }
 if ($wixCheck -and (Test-Path "$RepoRoot\scripts\build_msi.ps1")) {
-    Write-Host "[6/7] Building native Windows Installer (.msi) packages..." -ForegroundColor Cyan
-    & "$RepoRoot\scripts\build_msi.ps1" -Arch $instArch -Version $appVersion -BuildsRoot $OutRoot
+    Write-Host "[6/7] Building native Windows Installer (.msi) packages (rev $buildRev)..." -ForegroundColor Cyan
+    & "$RepoRoot\scripts\build_msi.ps1" -Arch $instArch -Version $appVersion -BuildRev $buildRev -BuildsRoot $OutRoot
     if ($LASTEXITCODE -ne 0) { throw "WiX MSI installer build failed" }
+}
+foreach ($instScript in @("install-valtis.ps1", "install-valtis.sh")) {
+    $srcScript = Join-Path $RepoRoot "scripts\$instScript"
+    if (Test-Path $srcScript) {
+        New-Item -ItemType Directory -Force -Path $installerDir | Out-Null
+        Copy-Item $srcScript (Join-Path $installerDir $instScript) -Force
+    }
 }
 
 # Strict SHA-256 verification gate: fail build immediately on any checksum mismatch

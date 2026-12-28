@@ -4,6 +4,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 
 	"valtis-next/backend/state"
 	"valtis-next/backend/tunnel"
@@ -31,6 +33,9 @@ func AttachTUNServiceHooks(s *CoreService, isElevated func() bool, installFn fun
 }
 
 func checkWintunBesideExe() bool {
+	if runtime.GOOS != "windows" {
+		return true
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return false
@@ -38,22 +43,40 @@ func checkWintunBesideExe() bool {
 	// Prefer bundled wintun.dll next to ValtisNext.exe and verify its PE architecture matches GOARCH.
 	bundled := filepath.Join(filepath.Dir(exe), "wintun.dll")
 	if st, serr := os.Stat(bundled); serr == nil && !st.IsDir() && st.Size() > 0 {
-		return VerifyPEArchMatch(bundled) == nil
+		if VerifyPEArchMatch(bundled) == nil {
+			return true
+		}
 	}
-	sysPath := filepath.Join(os.Getenv("SystemRoot"), "System32", "wintun.dll")
-	if st, serr := os.Stat(sysPath); serr == nil && !st.IsDir() && st.Size() > 0 {
-		return VerifyPEArchMatch(sysPath) == nil
+	if sysRoot := strings.TrimSpace(os.Getenv("SystemRoot")); sysRoot != "" {
+		sysPath := filepath.Join(sysRoot, "System32", "wintun.dll")
+		if st, serr := os.Stat(sysPath); serr == nil && !st.IsDir() && st.Size() > 0 {
+			return VerifyPEArchMatch(sysPath) == nil
+		}
 	}
 	return false
 }
 
-// GetTUNServiceStatus reports whether ValtisNext Windows Service (LocalSystem) is running and ready to create valtis-tun0.
+// GetTUNServiceStatus reports whether TUN is ready (ValtisNext service or elevation on Windows; root/capabilities on Linux/macOS).
 func (s *CoreService) GetTUNServiceStatus() TUNServiceInfo {
 	svcRunning, tunAct, tunIface := s.engine.QueryRemoteTUNStatus()
 	s.mu.RLock()
 	elevFn := s.isElevatedFn
 	s.mu.RUnlock()
 	elevated := elevFn != nil && elevFn()
+	if runtime.GOOS != "windows" {
+		msg := "Для режима TUN на Linux/macOS требуются права root (sudo / CAP_NET_ADMIN). Без них используйте Mixed или SOCKS5."
+		if elevated {
+			msg = "Права root активны · TUN-интерфейс доступен напрямую."
+		}
+		return TUNServiceInfo{
+			ServiceRunning: false,
+			TUNActive:      tunAct,
+			TUNInterface:   tunIface,
+			CanUseTUN:      elevated,
+			WintunPresent:  true,
+			Message:        msg,
+		}
+	}
 	wintunOK := checkWintunBesideExe()
 	canTUN := (svcRunning || elevated) && wintunOK
 
@@ -68,7 +91,7 @@ func (s *CoreService) GetTUNServiceStatus() TUNServiceInfo {
 		msg = "Запущено от администратора · TUN-адаптер valtis-tun0 доступен напрямую."
 	}
 	if !wintunOK {
-		msg = "Файл wintun.dll не найден рядом с ValtisNext.exe. Переустановите клиент через VALTIS-Setup."
+		msg = "Файл wintun.dll не найден или не соответствует архитектуре ПК. Переустановите клиент через VALTIS-Setup."
 	}
 
 	return TUNServiceInfo{
@@ -98,7 +121,9 @@ func (s *CoreService) InstallTUNService() (TUNServiceInfo, error) {
 	if !st.CanUseTUN {
 		return st, errors.New("служба ValtisNext установлена, но TUN-адаптер еще не готов (" + st.Message + ")")
 	}
-	_, _ = s.SetTunnelMode(string(tunnel.ModeTUN))
+	if _, err := s.SetTunnelMode(string(tunnel.ModeTUN)); err != nil {
+		return s.GetTUNServiceStatus(), err
+	}
 	return s.GetTUNServiceStatus(), nil
 }
 
@@ -214,7 +239,13 @@ func (s *CoreService) updateTunnelConfigNoReload(cfg tunnel.TunnelConfig) (tunne
 }
 
 // UpdateTunnelConfig updates the 6-mode tunnel configuration and hot-reloads sing-box if connected.
+// Rolls back tunnel config if active reload fails so broken modes never persist.
 func (s *CoreService) UpdateTunnelConfig(cfg tunnel.TunnelConfig) (tunnel.TunnelStatus, error) {
+	s.mu.Lock()
+	s.ensureTunnelEngineLocked()
+	prevCfg := s.tunnelEng.Config()
+	s.mu.Unlock()
+
 	st, err := s.updateTunnelConfigNoReload(cfg)
 	if err != nil {
 		return st, err
@@ -222,6 +253,7 @@ func (s *CoreService) UpdateTunnelConfig(cfg tunnel.TunnelConfig) (tunnel.Tunnel
 	// Hot reload active connection safely through serialized reloadActiveProfile (preserves Kill Switch, zero self-port conflict!)
 	if s.engine != nil && s.engine.Status().State == state.StateConnected {
 		if rerr := s.reloadActiveProfile(); rerr != nil {
+			_, _ = s.updateTunnelConfigNoReload(prevCfg)
 			return s.GetTunnelStatus(), rerr
 		}
 	}
@@ -254,7 +286,13 @@ func (s *CoreService) SetProfileTunnelMode(profileID, mode string) (tunnel.Tunne
 	}
 	s.mu.Lock()
 	s.tunnelConfigured = true
+	isRunning := s.runningProfileID == profileID && s.engine != nil && s.engine.Status().State == state.StateConnected
 	s.mu.Unlock()
+	if isRunning {
+		if rerr := s.reloadActiveProfile(); rerr != nil {
+			return s.GetTunnelStatus(), rerr
+		}
+	}
 	return st, nil
 }
 
@@ -313,4 +351,14 @@ func (s *CoreService) CleanupTunnelOnExit() {
 	if eng != nil {
 		_ = eng.Stop()
 	}
+}
+
+// CleanupTunnelAfterCrash safely cleans up OS System Proxy ONLY if no newer VPN session has already connected.
+func (s *CoreService) CleanupTunnelAfterCrash() {
+	s.connectMu.Lock()
+	defer s.connectMu.Unlock()
+	if s.engine != nil && s.engine.Status().State != state.StateIdle {
+		return
+	}
+	s.CleanupTunnelOnExit()
 }

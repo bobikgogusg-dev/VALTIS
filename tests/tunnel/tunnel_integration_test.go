@@ -236,7 +236,7 @@ func TestProviderRemoteConfigEnforcesTunnelModes(t *testing.T) {
 	}
 	rawJSON, _ := json.Marshal(rc)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(rawJSON)
 	}))
 	defer srv.Close()
@@ -245,6 +245,14 @@ func TestProviderRemoteConfigEnforcesTunnelModes(t *testing.T) {
 	if err := svc.AttachStorage(t.TempDir() + "/valtis.json"); err != nil && !strings.Contains(err.Error(), "cannot find") && !strings.Contains(err.Error(), "no such file") {
 		t.Fatalf("AttachStorage: %v", err)
 	}
+	// Plaintext http:// and unauthorized loopback must be rejected by default production policy
+	if _, err := svc.LoadProviderConfigURL("http://example.com/provider.json", rc.PublicKey); err == nil {
+		t.Fatal("expected plaintext http:// provider config URL to be rejected")
+	}
+	if _, err := svc.LoadProviderConfigURL(srv.URL, rc.PublicKey); err == nil {
+		t.Fatal("expected default provider manager to reject loopback SSRF URL")
+	}
+	core.EnableTestProviderLoopbackTLS(svc, srv.Client())
 	if _, err := svc.LoadProviderConfigURL(srv.URL, rc.PublicKey); err != nil {
 		t.Fatalf("LoadProviderConfigURL: %v", err)
 	}
