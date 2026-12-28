@@ -52,9 +52,9 @@ const (
 
 var (
 	ValidMSSModes      = []string{"auto", "fixed", "off"}
-	ValidFragmentModes = []string{"off", "stealth", "aggressive"}
+	ValidFragmentModes = []string{"auto", "off", "stealth", "aggressive"}
 	ValidPacketsModes  = []string{"auto", "1-3", "tlshello"}
-	ValidUTLSProfiles  = []string{"chrome", "firefox", "safari", "randomized"}
+	ValidUTLSProfiles  = []string{"chrome", "firefox", "safari", "edge", "ios", "android", "360", "qq", "randomized"}
 )
 
 // TuningConfig controls packet-level parameters for TUN, VALTIS-Aegis, AnyTLS, and TLS/Reality outbounds.

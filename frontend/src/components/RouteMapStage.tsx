@@ -1202,6 +1202,7 @@ export const InteractiveMapCanvas = forwardRef<MapCanvasHandle, InteractiveMapCa
       reportedZoomTenths: -1,
       screenMarkers: [] as ScreenMarker[],
       requested50m: Boolean(preferHighRes && cachedAtlas50m),
+      connectAnimStartMs: 0,
       connectBurstUntilMs: 0,
       pendingFrameRedraw: false,
       reducedMotion: readNoAnimPreference(),
@@ -1212,6 +1213,7 @@ export const InteractiveMapCanvas = forwardRef<MapCanvasHandle, InteractiveMapCa
     const rafIdRef = useRef<number>(0)
     const clickTimerRef = useRef<number | null>(null)
     const prevConnectedRef = useRef<boolean>(isConnected)
+    const prevConnectingRef = useRef<boolean>(isConnecting)
     const prevDestKeyRef = useRef<string>(`${destCode}:${dest.lat}:${dest.lon}`)
 
     // Keep latest props accessible inside RAF and event handlers without re-binding listeners
@@ -1354,6 +1356,23 @@ export const InteractiveMapCanvas = forwardRef<MapCanvasHandle, InteractiveMapCa
       const accentHex = cam.accent.hex
       const accentRgb = cam.accent.rgb
       const routeAccent = p.isConnected ? '#10B981' : p.isConnecting ? accentHex : '#38BDF8'
+      const nowPerf = performance.now()
+      const animElapsed =
+        cam.connectAnimStartMs > 0 && p.isConnected && !cam.reducedMotion
+          ? Math.max(0, nowPerf - cam.connectAnimStartMs)
+          : -1
+      const inConnectAnim = animElapsed >= 0 && animElapsed < 2600
+      // Phase 1 (0..850ms): energetic beam shoots from origin -> destination country
+      const beamDrawProgress = inConnectAnim ? Math.min(1, animElapsed / 850) : 1
+      // Phase 2 (760..2550ms): arrival shockwave ripples + country glow flash
+      const arrivalProgress =
+        inConnectAnim && animElapsed >= 760 ? Math.min(1, (animElapsed - 760) / 1790) : -1
+      const destGlowBoost =
+        p.isConnecting && !cam.reducedMotion
+          ? 0.16 * (0.5 + 0.5 * Math.sin(cam.pulsePhase * Math.PI * 4))
+          : arrivalProgress >= 0
+            ? 0.34 * Math.sin(Math.min(1, arrivalProgress * 1.35) * Math.PI)
+            : 0
       const destIsoNum = p.dest.isoNum
       const destFallbackIso = p.dest.fallbackIsoNum
       const activeDestMatch = (id: string) =>
@@ -1473,12 +1492,12 @@ export const InteractiveMapCanvas = forwardRef<MapCanvasHandle, InteractiveMapCa
 
           if (isDest) {
             ctx.fillStyle = p.isConnected
-              ? 'rgba(16, 185, 129, 0.44)'
-              : `rgba(${accentRgb}, 0.34)`
+              ? `rgba(16, 185, 129, ${(0.44 + destGlowBoost).toFixed(3)})`
+              : `rgba(${accentRgb}, ${(0.34 + destGlowBoost).toFixed(3)})`
             ctx.strokeStyle = p.isConnected
-              ? 'rgba(52, 211, 153, 0.92)'
-              : `rgba(${accentRgb}, 0.88)`
-            ctx.lineWidth = p.compact ? 0.8 : 1.05
+              ? `rgba(110, 231, 183, ${Math.min(1, 0.92 + destGlowBoost * 0.4).toFixed(3)})`
+              : `rgba(${accentRgb}, 0.95)`
+            ctx.lineWidth = (p.compact ? 0.8 : 1.05) + destGlowBoost * 1.4
           } else if (isOrigin) {
             ctx.fillStyle = isHovered
               ? 'rgba(56, 189, 248, 0.28)'
@@ -1689,10 +1708,11 @@ export const InteractiveMapCanvas = forwardRef<MapCanvasHandle, InteractiveMapCa
             arcPts.push({ x: cx + px * radius, y: cy - py * radius, visible, t: s.t })
           }
 
-          const traceArcPath = () => {
+          const traceArcPath = (progress = 1) => {
+            const maxIdx = Math.max(1, Math.floor((arcPts.length - 1) * progress))
             ctx.beginPath()
             let open = false
-            for (let i = 0; i < arcPts.length; i++) {
+            for (let i = 0; i <= maxIdx; i++) {
               const pt = arcPts[i]
               if (pt.visible) {
                 if (!open) ctx.moveTo(pt.x, pt.y)
@@ -1710,39 +1730,71 @@ export const InteractiveMapCanvas = forwardRef<MapCanvasHandle, InteractiveMapCa
           arcGrad.addColorStop(0, '#38BDF8')
           arcGrad.addColorStop(1, routeAccent)
 
+          // Guide track during beam draw-in so full route stays legible
+          if (beamDrawProgress < 1) {
+            traceArcPath(1)
+            ctx.strokeStyle = `rgba(${accentRgb}, 0.16)`
+            ctx.lineWidth = p.compact ? 1.1 : 1.5
+            ctx.setLineDash(p.compact ? [3, 3] : [5, 4])
+            ctx.stroke()
+            ctx.setLineDash([])
+          }
+
           // Glow under-stroke
-          traceArcPath()
+          traceArcPath(beamDrawProgress)
           ctx.strokeStyle = p.isConnected
-            ? 'rgba(16, 185, 129, 0.25)'
-            : `rgba(${accentRgb}, 0.22)`
-          ctx.lineWidth = p.compact ? 4.2 : 6.0
+            ? 'rgba(16, 185, 129, 0.30)'
+            : `rgba(${accentRgb}, 0.26)`
+          ctx.lineWidth = p.compact ? 4.4 : 6.4
           ctx.lineCap = 'round'
           ctx.setLineDash([])
           ctx.stroke()
 
           // Main arc line
-          traceArcPath()
+          traceArcPath(beamDrawProgress)
           ctx.strokeStyle = arcGrad
           ctx.lineWidth = p.isConnected
             ? p.compact
-              ? 1.9
-              : 2.5
+              ? 2.0
+              : 2.6
             : p.compact
-              ? 1.45
-              : 1.9
+              ? 1.5
+              : 2.0
           ctx.lineCap = 'round'
           if (!p.isConnected) {
             ctx.setLineDash(p.compact ? [4, 3] : [6, 4])
-            if (p.isConnecting) ctx.lineDashOffset = -cam.pulsePhase * 42
+            if (p.isConnecting) ctx.lineDashOffset = -cam.pulsePhase * 48
           } else {
             ctx.setLineDash([])
           }
           ctx.stroke()
           ctx.setLineDash([])
 
+          // Bright comet head while tunnel beam draws into destination country
+          if (beamDrawProgress < 1 && !cam.reducedMotion) {
+            const headF = beamDrawProgress * (arcPts.length - 1)
+            const hi0 = Math.floor(headF)
+            const hi1 = Math.min(arcPts.length - 1, hi0 + 1)
+            const hf = headF - hi0
+            const h0 = arcPts[hi0]
+            const h1 = arcPts[hi1]
+            if (h0.visible && h1.visible) {
+              const hx = h0.x + (h1.x - h0.x) * hf
+              const hy = h0.y + (h1.y - h0.y) * hf
+              ctx.fillStyle = 'rgba(52, 211, 153, 0.45)'
+              ctx.beginPath()
+              ctx.arc(hx, hy, p.compact ? 6.8 : 10.2, 0, Math.PI * 2)
+              ctx.fill()
+              ctx.fillStyle = '#FFFFFF'
+              ctx.beginPath()
+              ctx.arc(hx, hy, p.compact ? 2.4 : 3.5, 0, Math.PI * 2)
+              ctx.fill()
+            }
+          }
+
           // Moving data signal pulse particles when connected or connecting
-          if ((p.isConnected || p.isConnecting) && !cam.reducedMotion) {
-            const particleCount = 2
+          if ((p.isConnecting || (p.isConnected && inConnectAnim && beamDrawProgress >= 0.9)) && !cam.reducedMotion) {
+            const particleCount = p.isConnecting ? 3 : 2
             for (let k = 0; k < particleCount; k++) {
               const ptT = (cam.pulsePhase + k / particleCount) % 1
               const idxF = ptT * (arcPts.length - 1)
@@ -1755,21 +1807,29 @@ export const InteractiveMapCanvas = forwardRef<MapCanvasHandle, InteractiveMapCa
                 const px = a0.x + (a1.x - a0.x) * frac
                 const py = a0.y + (a1.y - a0.y) * frac
                 ctx.fillStyle = p.isConnected
-                  ? 'rgba(52, 211, 153, 0.38)'
-                  : `rgba(${accentRgb}, 0.38)`
+                  ? 'rgba(52, 211, 153, 0.44)'
+                  : `rgba(${accentRgb}, 0.44)`
                 ctx.beginPath()
-                ctx.arc(px, py, p.compact ? 4.4 : 6.2, 0, Math.PI * 2)
+                ctx.arc(px, py, p.compact ? 4.8 : 6.8, 0, Math.PI * 2)
                 ctx.fill()
                 ctx.fillStyle = '#F8FAFC'
                 ctx.beginPath()
-                ctx.arc(px, py, p.compact ? 1.6 : 2.3, 0, Math.PI * 2)
+                ctx.arc(px, py, p.compact ? 1.8 : 2.5, 0, Math.PI * 2)
                 ctx.fill()
               }
             }
           }
 
-          // Origin anchor (Moscow)
+          // Origin anchor (Moscow) + subtle launch ripple when connecting
           if (firstPt.visible) {
+            if (p.isConnecting && !cam.reducedMotion) {
+              const oPhase = (cam.pulsePhase * 1.4) % 1
+              ctx.strokeStyle = `rgba(56, 189, 248, ${(1 - oPhase) * 0.65})`
+              ctx.lineWidth = p.compact ? 1.2 : 1.6
+              ctx.beginPath()
+              ctx.arc(firstPt.x, firstPt.y, (p.compact ? 4 : 6) + oPhase * (p.compact ? 11 : 17), 0, Math.PI * 2)
+              ctx.stroke()
+            }
             ctx.fillStyle = '#0F172A'
             ctx.beginPath()
             ctx.arc(firstPt.x, firstPt.y, p.compact ? 2.5 : 3.6, 0, Math.PI * 2)
@@ -1779,20 +1839,42 @@ export const InteractiveMapCanvas = forwardRef<MapCanvasHandle, InteractiveMapCa
             ctx.stroke()
           }
 
-          // Active destination beacon
+          // Active destination beacon + sonar rings during connecting & arrival shockwave on connect
           if (lastPt.visible) {
+            if (p.isConnecting && !cam.reducedMotion) {
+              for (let r = 0; r < 2; r++) {
+                const rp = (cam.pulsePhase * 1.25 + r * 0.5) % 1
+                ctx.strokeStyle = `rgba(${accentRgb}, ${((1 - rp) * 0.78).toFixed(3)})`
+                ctx.lineWidth = p.compact ? 1.4 : 1.9
+                ctx.beginPath()
+                ctx.arc(lastPt.x, lastPt.y, (p.compact ? 4.5 : 6.5) + rp * (p.compact ? 16 : 26), 0, Math.PI * 2)
+                ctx.stroke()
+              }
+            } else if (arrivalProgress >= 0 && !cam.reducedMotion) {
+              for (let r = 0; r < 3; r++) {
+                const localT = arrivalProgress * 1.35 - r * 0.18
+                if (localT > 0 && localT < 1) {
+                  const easeOut = 1 - (1 - localT) ** 2
+                  ctx.strokeStyle = `rgba(52, 211, 153, ${((1 - localT) * 0.85).toFixed(3)})`
+                  ctx.lineWidth = (p.compact ? 1.6 : 2.2) * (1 - localT * 0.45)
+                  ctx.beginPath()
+                  ctx.arc(lastPt.x, lastPt.y, (p.compact ? 5 : 7) + easeOut * (p.compact ? 20 : 34), 0, Math.PI * 2)
+                  ctx.stroke()
+                }
+              }
+            }
             const pulseExpand =
-              (p.isConnected || p.isConnecting) && !cam.reducedMotion
-                ? 1 + Math.sin(cam.pulsePhase * Math.PI * 2) * 0.25
+              (p.isConnecting || inConnectAnim) && !cam.reducedMotion
+                ? 1 + Math.sin(cam.pulsePhase * Math.PI * 2) * 0.28
                 : 1
             ctx.fillStyle = p.isConnected
-              ? 'rgba(16, 185, 129, 0.24)'
-              : `rgba(${accentRgb}, 0.24)`
+              ? 'rgba(16, 185, 129, 0.28)'
+              : `rgba(${accentRgb}, 0.26)`
             ctx.beginPath()
             ctx.arc(
               lastPt.x,
               lastPt.y,
-              (p.compact ? 7.0 : 10.5) * pulseExpand,
+              (p.compact ? 7.2 : 10.8) * pulseExpand,
               0,
               Math.PI * 2,
             )
@@ -1800,7 +1882,7 @@ export const InteractiveMapCanvas = forwardRef<MapCanvasHandle, InteractiveMapCa
 
             ctx.fillStyle = routeAccent
             ctx.beginPath()
-            ctx.arc(lastPt.x, lastPt.y, p.compact ? 3.0 : 4.4, 0, Math.PI * 2)
+            ctx.arc(lastPt.x, lastPt.y, p.compact ? 3.1 : 4.5, 0, Math.PI * 2)
             ctx.fill()
             ctx.strokeStyle = '#090B0E'
             ctx.lineWidth = 1.2
@@ -1885,12 +1967,12 @@ export const InteractiveMapCanvas = forwardRef<MapCanvasHandle, InteractiveMapCa
 
           if (isDest) {
             ctx.fillStyle = p.isConnected
-              ? 'rgba(16, 185, 129, 0.42)'
-              : `rgba(${accentRgb}, 0.34)`
+              ? `rgba(16, 185, 129, ${(0.42 + destGlowBoost).toFixed(3)})`
+              : `rgba(${accentRgb}, ${(0.34 + destGlowBoost).toFixed(3)})`
             ctx.strokeStyle = p.isConnected
-              ? 'rgba(52, 211, 153, 0.92)'
-              : `rgba(${accentRgb}, 0.88)`
-            ctx.lineWidth = (p.compact ? 0.95 : 1.25) / scale
+              ? `rgba(110, 231, 183, ${Math.min(1, 0.92 + destGlowBoost * 0.4).toFixed(3)})`
+              : `rgba(${accentRgb}, 0.95)`
+            ctx.lineWidth = ((p.compact ? 0.95 : 1.25) + destGlowBoost * 1.4) / scale
           } else if (isOrigin) {
             ctx.fillStyle = isHovered
               ? 'rgba(56, 189, 248, 0.26)'
@@ -2059,9 +2141,10 @@ export const InteractiveMapCanvas = forwardRef<MapCanvasHandle, InteractiveMapCa
             return { x: sx, y: sy, lon: s.lon }
           })
 
-          const traceArc2D = () => {
+          const traceArc2D = (progress = 1) => {
+            const maxIdx = Math.max(1, Math.floor((pts2D.length - 1) * progress))
             ctx.beginPath()
-            for (let i = 0; i < pts2D.length; i++) {
+            for (let i = 0; i <= maxIdx; i++) {
               const jump = i > 0 && Math.abs(pts2D[i].lon - pts2D[i - 1].lon) > 170
               if (i === 0 || jump) ctx.moveTo(pts2D[i].x, pts2D[i].y)
               else ctx.lineTo(pts2D[i].x, pts2D[i].y)
@@ -2074,36 +2157,66 @@ export const InteractiveMapCanvas = forwardRef<MapCanvasHandle, InteractiveMapCa
           arcGrad.addColorStop(0, '#38BDF8')
           arcGrad.addColorStop(1, routeAccent)
 
-          traceArc2D()
+          if (beamDrawProgress < 1) {
+            traceArc2D(1)
+            ctx.strokeStyle = `rgba(${accentRgb}, 0.16)`
+            ctx.lineWidth = p.compact ? 1.1 : 1.5
+            ctx.setLineDash(p.compact ? [3, 3] : [5, 4])
+            ctx.stroke()
+            ctx.setLineDash([])
+          }
+
+          traceArc2D(beamDrawProgress)
           ctx.strokeStyle = p.isConnected
-            ? 'rgba(16, 185, 129, 0.24)'
-            : `rgba(${accentRgb}, 0.22)`
-          ctx.lineWidth = p.compact ? 4.0 : 5.8
+            ? 'rgba(16, 185, 129, 0.28)'
+            : `rgba(${accentRgb}, 0.26)`
+          ctx.lineWidth = p.compact ? 4.2 : 6.2
           ctx.lineCap = 'round'
           ctx.setLineDash([])
           ctx.stroke()
 
-          traceArc2D()
+          traceArc2D(beamDrawProgress)
           ctx.strokeStyle = arcGrad
           ctx.lineWidth = p.isConnected
             ? p.compact
-              ? 1.9
-              : 2.5
+              ? 2.0
+              : 2.6
             : p.compact
-              ? 1.45
-              : 1.9
+              ? 1.5
+              : 2.0
           ctx.lineCap = 'round'
           if (!p.isConnected) {
             ctx.setLineDash(p.compact ? [4, 3] : [6, 4])
-            if (p.isConnecting) ctx.lineDashOffset = -cam.pulsePhase * 42
+            if (p.isConnecting) ctx.lineDashOffset = -cam.pulsePhase * 48
           } else {
             ctx.setLineDash([])
           }
           ctx.stroke()
           ctx.setLineDash([])
 
-          if ((p.isConnected || p.isConnecting) && !cam.reducedMotion) {
-            const particleCount = 2
+          if (beamDrawProgress < 1 && !cam.reducedMotion) {
+            const headF = beamDrawProgress * (pts2D.length - 1)
+            const hi0 = Math.floor(headF)
+            const hi1 = Math.min(pts2D.length - 1, hi0 + 1)
+            const hf = headF - hi0
+            const h0 = pts2D[hi0]
+            const h1 = pts2D[hi1]
+            if (Math.abs(h1.lon - h0.lon) <= 170) {
+              const hx = h0.x + (h1.x - h0.x) * hf
+              const hy = h0.y + (h1.y - h0.y) * hf
+              ctx.fillStyle = 'rgba(52, 211, 153, 0.45)'
+              ctx.beginPath()
+              ctx.arc(hx, hy, p.compact ? 6.6 : 9.8, 0, Math.PI * 2)
+              ctx.fill()
+              ctx.fillStyle = '#FFFFFF'
+              ctx.beginPath()
+              ctx.arc(hx, hy, p.compact ? 2.3 : 3.4, 0, Math.PI * 2)
+              ctx.fill()
+            }
+          }
+
+          if ((p.isConnecting || (p.isConnected && inConnectAnim && beamDrawProgress >= 0.9)) && !cam.reducedMotion) {
+            const particleCount = p.isConnecting ? 3 : 2
             for (let k = 0; k < particleCount; k++) {
               const ptT = (cam.pulsePhase + k / particleCount) % 1
               const idxF = ptT * (pts2D.length - 1)
@@ -2116,20 +2229,28 @@ export const InteractiveMapCanvas = forwardRef<MapCanvasHandle, InteractiveMapCa
                 const px = a0.x + (a1.x - a0.x) * frac
                 const py = a0.y + (a1.y - a0.y) * frac
                 ctx.fillStyle = p.isConnected
-                  ? 'rgba(52, 211, 153, 0.38)'
-                  : `rgba(${accentRgb}, 0.38)`
+                  ? 'rgba(52, 211, 153, 0.44)'
+                  : `rgba(${accentRgb}, 0.44)`
                 ctx.beginPath()
-                ctx.arc(px, py, p.compact ? 4.2 : 6.0, 0, Math.PI * 2)
+                ctx.arc(px, py, p.compact ? 4.6 : 6.6, 0, Math.PI * 2)
                 ctx.fill()
                 ctx.fillStyle = '#F8FAFC'
                 ctx.beginPath()
-                ctx.arc(px, py, p.compact ? 1.5 : 2.2, 0, Math.PI * 2)
+                ctx.arc(px, py, p.compact ? 1.7 : 2.4, 0, Math.PI * 2)
                 ctx.fill()
               }
             }
           }
 
-          // Origin anchor
+          // Origin anchor + connecting launch pulse
+          if (p.isConnecting && !cam.reducedMotion) {
+            const oPhase = (cam.pulsePhase * 1.4) % 1
+            ctx.strokeStyle = `rgba(56, 189, 248, ${(1 - oPhase) * 0.65})`
+            ctx.lineWidth = p.compact ? 1.2 : 1.6
+            ctx.beginPath()
+            ctx.arc(firstPt.x, firstPt.y, (p.compact ? 4 : 6) + oPhase * (p.compact ? 11 : 17), 0, Math.PI * 2)
+            ctx.stroke()
+          }
           ctx.fillStyle = '#0F172A'
           ctx.beginPath()
           ctx.arc(firstPt.x, firstPt.y, p.compact ? 2.5 : 3.6, 0, Math.PI * 2)
@@ -2138,19 +2259,41 @@ export const InteractiveMapCanvas = forwardRef<MapCanvasHandle, InteractiveMapCa
           ctx.lineWidth = p.compact ? 1.3 : 1.7
           ctx.stroke()
 
-          // Active destination beacon
+          // Active destination beacon + connecting sonar & arrival shockwave rings
+          if (p.isConnecting && !cam.reducedMotion) {
+            for (let r = 0; r < 2; r++) {
+              const rp = (cam.pulsePhase * 1.25 + r * 0.5) % 1
+              ctx.strokeStyle = `rgba(${accentRgb}, ${((1 - rp) * 0.78).toFixed(3)})`
+              ctx.lineWidth = p.compact ? 1.4 : 1.9
+              ctx.beginPath()
+              ctx.arc(lastPt.x, lastPt.y, (p.compact ? 4.5 : 6.5) + rp * (p.compact ? 16 : 26), 0, Math.PI * 2)
+              ctx.stroke()
+            }
+          } else if (arrivalProgress >= 0 && !cam.reducedMotion) {
+            for (let r = 0; r < 3; r++) {
+              const localT = arrivalProgress * 1.35 - r * 0.18
+              if (localT > 0 && localT < 1) {
+                const easeOut = 1 - (1 - localT) ** 2
+                ctx.strokeStyle = `rgba(52, 211, 153, ${((1 - localT) * 0.85).toFixed(3)})`
+                ctx.lineWidth = (p.compact ? 1.6 : 2.2) * (1 - localT * 0.45)
+                ctx.beginPath()
+                ctx.arc(lastPt.x, lastPt.y, (p.compact ? 5 : 7) + easeOut * (p.compact ? 20 : 34), 0, Math.PI * 2)
+                ctx.stroke()
+              }
+            }
+          }
           const pulseExpand =
-            (p.isConnected || p.isConnecting) && !cam.reducedMotion
-              ? 1 + Math.sin(cam.pulsePhase * Math.PI * 2) * 0.25
+            (p.isConnecting || inConnectAnim) && !cam.reducedMotion
+              ? 1 + Math.sin(cam.pulsePhase * Math.PI * 2) * 0.28
               : 1
           ctx.fillStyle = p.isConnected
-            ? 'rgba(16, 185, 129, 0.24)'
-            : `rgba(${accentRgb}, 0.24)`
+            ? 'rgba(16, 185, 129, 0.28)'
+            : `rgba(${accentRgb}, 0.26)`
           ctx.beginPath()
           ctx.arc(
             lastPt.x,
             lastPt.y,
-            (p.compact ? 7.0 : 10.5) * pulseExpand,
+            (p.compact ? 7.2 : 10.8) * pulseExpand,
             0,
             Math.PI * 2,
           )
@@ -2158,7 +2301,7 @@ export const InteractiveMapCanvas = forwardRef<MapCanvasHandle, InteractiveMapCa
 
           ctx.fillStyle = routeAccent
           ctx.beginPath()
-          ctx.arc(lastPt.x, lastPt.y, p.compact ? 3.0 : 4.4, 0, Math.PI * 2)
+          ctx.arc(lastPt.x, lastPt.y, p.compact ? 3.1 : 4.5, 0, Math.PI * 2)
           ctx.fill()
           ctx.strokeStyle = '#090B0E'
           ctx.lineWidth = 1.2
@@ -2322,16 +2465,25 @@ export const InteractiveMapCanvas = forwardRef<MapCanvasHandle, InteractiveMapCa
       }
     }, [drawFrame, needsContinuousLoop, startLoopIfNeeded])
 
-    // Trigger one short 1.4s arrival pulse on transition into CONNECTED, then settle to 0 RAF/s
+    // Trigger smooth beam draw-in + arrival shockwave animation on CONNECTING/CONNECTED (then settle to 0 RAF/s!)
     useEffect(() => {
+      const now = performance.now()
+      if (isConnecting && !prevConnectingRef.current) {
+        camRef.current.pulsePhase = 0
+        startLoopIfNeeded()
+      }
       if (isConnected && !prevConnectedRef.current && !camRef.current.reducedMotion) {
-        camRef.current.connectBurstUntilMs = performance.now() + 1400
+        camRef.current.connectAnimStartMs = now
+        camRef.current.connectBurstUntilMs = now + 2600
+        camRef.current.pulsePhase = 0
         startLoopIfNeeded()
       } else if (!isConnected) {
+        camRef.current.connectAnimStartMs = 0
         camRef.current.connectBurstUntilMs = 0
       }
+      prevConnectingRef.current = isConnecting
       prevConnectedRef.current = isConnected
-    }, [isConnected, startLoopIfNeeded])
+    }, [isConnected, isConnecting, startLoopIfNeeded])
 
     const animateCameraTo = useCallback(
       (target: {
@@ -2493,11 +2645,17 @@ export const InteractiveMapCanvas = forwardRef<MapCanvasHandle, InteractiveMapCa
       }
     }, [preferHighRes, triggerHighResLoad, onHighResChange])
 
-    // Fly-to automatically when active destination changes
+    // Fly-to automatically and replay connect beam animation when active destination changes
     useEffect(() => {
       const key = `${destCode}:${dest.lat}:${dest.lon}`
       if (prevDestKeyRef.current !== key) {
         prevDestKeyRef.current = key
+        if (propsRef.current.isConnected && !camRef.current.reducedMotion) {
+          const now = performance.now()
+          camRef.current.connectAnimStartMs = now
+          camRef.current.connectBurstUntilMs = now + 2600
+          camRef.current.pulsePhase = 0
+        }
         flyToRoute()
       }
     }, [destCode, dest.lat, dest.lon, flyToRoute])

@@ -25,16 +25,16 @@ func TestV151_DefaultValtisIdentityAndClickActionPersistence(t *testing.T) {
 	if ua, strict := ResolveClientUserAgent(cfg.ClientIdentityMode, cfg.CustomClientName); ua != "Valtis/1.5.0" || strict {
 		t.Fatalf("expected default pure Valtis/1.5.0 UA, got %q strict=%v", ua, strict)
 	}
-	if cfg.LocationClickAction != "always_connect" {
-		t.Fatalf("expected default LocationClickAction=always_connect, got %q", cfg.LocationClickAction)
+	if cfg.LocationClickAction != "switch_when_connected" {
+		t.Fatalf("expected default LocationClickAction=switch_when_connected, got %q", cfg.LocationClickAction)
 	}
 
-	svc.SetLocationClickAction("switch_when_connected")
+	svc.SetLocationClickAction("always_connect")
 	svc2 := NewCoreService(NewSingBoxEngine(state.NewStateService()))
 	if err := svc2.AttachStorage(storePath); err != nil {
 		t.Fatalf("reload: %v", err)
 	}
-	if got := svc2.GetSettings().LocationClickAction; got != "switch_when_connected" {
+	if got := svc2.GetSettings().LocationClickAction; got != "always_connect" {
 		t.Fatalf("LocationClickAction did not persist: got %q", got)
 	}
 }

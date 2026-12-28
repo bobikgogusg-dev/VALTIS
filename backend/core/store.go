@@ -235,7 +235,7 @@ func (s *CoreService) loadFromDisk() error {
 		merged.ClientIdentityMode = "valtis"
 	}
 	if merged.LocationClickAction == "" {
-		merged.LocationClickAction = "always_connect"
+		merged.LocationClickAction = "switch_when_connected"
 	}
 	s.settings = merged
 

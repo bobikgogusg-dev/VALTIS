@@ -39,8 +39,9 @@ type LocationHealthRow struct {
 	Protocol       string   `json:"protocol"`
 	Address        string   `json:"address"`
 	Country        string   `json:"country"`
-	Status         string   `json:"status"`      // "alive" | "dead" | "unknown"
-	StatusLabel    string   `json:"statusLabel"` // "жива" | "мертва" | "неизвестно"
+	Status         string   `json:"status"`                 // "alive" | "inconclusive" | "dead" | "unknown"
+	StatusLabel    string   `json:"statusLabel"`            // "работает" | "таймаут (?)" | "недоступна" | "не проверена"
+	StatusReason   string   `json:"statusReason,omitempty"` // concrete probe evidence (never claims dead without proof!)
 	LatencyMs      int      `json:"latencyMs"`
 	LastWorkedText string   `json:"lastWorkedText"`
 	Tags           []string `json:"tags"`
@@ -50,16 +51,17 @@ type LocationHealthRow struct {
 
 // KeyAndLocationSummary combines subscription key telemetry, location health counts, and 7-day deleted archive.
 type KeyAndLocationSummary struct {
-	Keys             []KeySummary             `json:"keys"`
-	TotalLocations   int                      `json:"totalLocations"`
-	AliveLocations   int                      `json:"aliveLocations"`
-	DeadLocations    int                      `json:"deadLocations"`
-	UnknownLocations int                      `json:"unknownLocations"`
-	DeletedLocations int                      `json:"deletedLocations"`
-	Locations        []LocationHealthRow      `json:"locations"`
-	DeletedArchive   []custom.DeletedLocation `json:"deletedArchive"`
-	HWID             string                   `json:"hwid"`
-	DeviceLabel      string                   `json:"deviceLabel"`
+	Keys                  []KeySummary             `json:"keys"`
+	TotalLocations        int                      `json:"totalLocations"`
+	AliveLocations        int                      `json:"aliveLocations"`
+	InconclusiveLocations int                      `json:"inconclusiveLocations"`
+	DeadLocations         int                      `json:"deadLocations"`
+	UnknownLocations      int                      `json:"unknownLocations"`
+	DeletedLocations      int                      `json:"deletedLocations"`
+	Locations             []LocationHealthRow      `json:"locations"`
+	DeletedArchive        []custom.DeletedLocation `json:"deletedArchive"`
+	HWID                  string                   `json:"hwid"`
+	DeviceLabel           string                   `json:"deviceLabel"`
 }
 
 // GetKeyAndLocationSummary computes a unified view of subscription keys, location workability,
@@ -158,38 +160,92 @@ func (s *CoreService) buildKeyAndLocationSummary(now time.Time) KeyAndLocationSu
 	}
 
 	rows := make([]LocationHealthRow, 0, len(profs))
-	var alive, dead, unknown int
+	var alive, inconclusive, dead, unknown int
 	for _, p := range profs {
 		status := "unknown"
-		label := "неизвестно"
+		label := "не проверена"
+		statusReason := ""
 		lat := p.LatencyMs
+		var pr *probe.ProbeResult
 		if orch != nil {
-			if pr := orch.GetResult(p.ID); pr != nil {
+			pr = orch.GetResult(p.ID)
+		}
+		if pr != nil {
+			if pr.LatencyMs > 0 {
+				lat = pr.LatencyMs
+			}
+			isPositive := !pr.AutoDisabled &&
+				pr.LatencyMs >= 0 &&
+				((pr.ProtocolTested && pr.ProtocolWorking) ||
+					(!pr.ProtocolTested && (pr.QuickStatus == probe.QuickStatusOK || pr.QuickStatus == probe.QuickStatusDegraded)))
+			reasonLow := strings.ToLower(strings.TrimSpace(pr.HealthReason))
+			switch {
+			case pr.QuickStatus == probe.QuickStatusUnknown:
+				status = "unknown"
+				label = "не проверена"
+			case isPositive:
+				status = "alive"
+				label = "работает"
 				if pr.LatencyMs > 0 {
-					lat = pr.LatencyMs
+					statusReason = fmt.Sprintf("подтвержден ответ %d мс", pr.LatencyMs)
+				} else {
+					statusReason = "узел ответил"
 				}
+			case probe.IsNonTransportProbeError(pr.HealthReason):
+				status = "inconclusive"
+				label = "ошибка замера (?)"
+				statusReason = fmt.Sprintf("ошибка тестового запроса (%s): не значит, что локация не работает", strings.TrimSpace(pr.HealthReason))
+			case !pr.TCPFallbackOK && (pr.AutoDisabled ||
+				strings.Contains(reasonLow, "refused") ||
+				strings.Contains(reasonLow, "tls_handshake_fail") ||
+				strings.Contains(reasonLow, "config_invalid") ||
+				strings.Contains(reasonLow, "unsupported_transport") ||
+				strings.Contains(reasonLow, "xray_missing")):
+				status = "dead"
+				label = "недоступна"
 				switch {
-				case pr.Health == probe.HealthRed || pr.LatencyMs < 0:
-					status = "dead"
-					label = "мертва"
-				case pr.Health == probe.HealthGreen || pr.Health == probe.HealthYellow || pr.LocationAlive:
-					status = "alive"
-					label = "жива"
+				case strings.Contains(reasonLow, "refused"):
+					statusReason = "отказ соединения (connection refused)"
+				case strings.Contains(reasonLow, "tls_handshake_fail"):
+					statusReason = "ошибка TLS / REALITY рукопожатия"
+				case strings.Contains(reasonLow, "config_invalid"):
+					statusReason = "некорректная конфигурация узла"
+				case strings.Contains(reasonLow, "unsupported_transport"):
+					statusReason = "неподдерживаемый транспорт"
+				case strings.Contains(reasonLow, "xray_missing"):
+					statusReason = "отсутствует бинарник Xray-core"
+				case pr.AutoDisabled || pr.ConsecutiveFails >= 3:
+					statusReason = fmt.Sprintf("подтвержденный сбой (%d отказов подряд)", max(3, pr.ConsecutiveFails))
+				default:
+					statusReason = firstNonEmpty(strings.TrimSpace(pr.HealthReason), "подтвержденный отказ узла")
+				}
+			default:
+				// Timeout / transient / inconclusive probe NEVER marks a working location as "dead"!
+				status = "inconclusive"
+				label = "таймаут замера (?)"
+				if pr.TCPFallbackOK {
+					statusReason = "порт сервера доступен, но замер через прокси не успел завершиться"
+				} else {
+					statusReason = "замер не успел завершиться (не значит, что локация не работает)"
 				}
 			}
-		}
-		if status == "unknown" {
+		} else {
+			// Without live ProbeResult, never claim a location is dead without proof.
 			if lat > 0 {
 				status = "alive"
-				label = "жива"
+				label = "работает"
+				statusReason = fmt.Sprintf("последний ответ %d мс", lat)
 			} else if lat < 0 {
-				status = "dead"
-				label = "мертва"
+				status = "inconclusive"
+				label = "не проверена (?)"
+				statusReason = "нет свежего результата замера"
 			}
 		}
 		switch status {
 		case "alive":
 			alive++
+		case "inconclusive":
+			inconclusive++
 		case "dead":
 			dead++
 		default:
@@ -227,6 +283,7 @@ func (s *CoreService) buildKeyAndLocationSummary(now time.Time) KeyAndLocationSu
 			Country:        p.Country,
 			Status:         status,
 			StatusLabel:    label,
+			StatusReason:   statusReason,
 			LatencyMs:      lat,
 			LastWorkedText: lastWorked,
 			Tags:           tags,
@@ -251,16 +308,17 @@ func (s *CoreService) buildKeyAndLocationSummary(now time.Time) KeyAndLocationSu
 	}
 
 	return KeyAndLocationSummary{
-		Keys:             keys,
-		TotalLocations:   len(profs),
-		AliveLocations:   alive,
-		DeadLocations:    dead,
-		UnknownLocations: unknown,
-		DeletedLocations: len(safeDeleted),
-		Locations:        rows,
-		DeletedArchive:   safeDeleted,
-		HWID:             hwidStr,
-		DeviceLabel:      devLabel,
+		Keys:                  keys,
+		TotalLocations:        len(profs),
+		AliveLocations:        alive,
+		InconclusiveLocations: inconclusive,
+		DeadLocations:         dead,
+		UnknownLocations:      unknown,
+		DeletedLocations:      len(safeDeleted),
+		Locations:             rows,
+		DeletedArchive:        safeDeleted,
+		HWID:                  hwidStr,
+		DeviceLabel:           devLabel,
 	}
 }
 

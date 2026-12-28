@@ -45,7 +45,10 @@ func TestV152_WallpaperDefaultsNormalizationAndZeroBlurRoundTrip(t *testing.T) {
 	if def.WallpaperID != "valtis-obsidian-peaks" {
 		t.Fatalf("expected default wallpaper valtis-obsidian-peaks, got %q", def.WallpaperID)
 	}
-	if def.WallpaperDimming != 56 || def.WallpaperBlur != 2 || def.WallpaperGlassOpacity != 78 {
+	if def.WallpaperGlassEnabled == nil || !*def.WallpaperGlassEnabled {
+		t.Fatalf("expected WallpaperGlassEnabled default true")
+	}
+	if def.WallpaperDimming != 56 || def.WallpaperBlur != 2 || def.WallpaperGlassOpacity != 68 {
 		t.Fatalf("unexpected default wallpaper optics: dimming=%d blur=%d glass=%d", def.WallpaperDimming, def.WallpaperBlur, def.WallpaperGlassOpacity)
 	}
 	if def.WallpaperSyncTheme == nil || !*def.WallpaperSyncTheme {
@@ -70,14 +73,18 @@ func TestV152_WallpaperDefaultsNormalizationAndZeroBlurRoundTrip(t *testing.T) {
 		WallpaperDimming:         999,
 		WallpaperBlur:            55,
 		WallpaperGlassOpacity:    5,
+		WallpaperGlassEnabled:    &falseVal,
 		WallpaperSyncTheme:       &falseVal,
 		WallpaperPerformanceMode: true,
 	})
 	if saved.WallpaperID != "valtis-obsidian-peaks" {
 		t.Fatalf("invalid wallpaperId should normalize to default, got %q", saved.WallpaperID)
 	}
-	if saved.WallpaperDimming != 90 || saved.WallpaperBlur != 20 || saved.WallpaperGlassOpacity != 45 {
-		t.Fatalf("expected clamped optics (90,20,45), got (%d,%d,%d)", saved.WallpaperDimming, saved.WallpaperBlur, saved.WallpaperGlassOpacity)
+	if saved.WallpaperDimming != 90 || saved.WallpaperBlur != 20 || saved.WallpaperGlassOpacity != 25 {
+		t.Fatalf("expected clamped optics (90,20,25), got (%d,%d,%d)", saved.WallpaperDimming, saved.WallpaperBlur, saved.WallpaperGlassOpacity)
+	}
+	if saved.WallpaperGlassEnabled == nil || *saved.WallpaperGlassEnabled {
+		t.Fatalf("expected WallpaperGlassEnabled false to be preserved")
 	}
 
 	// Verify representative IDs across 3D (43) + 2D (15) + none + custom + strict hex custom:<hex>
@@ -132,8 +139,20 @@ func TestV152_WallpaperDefaultsNormalizationAndZeroBlurRoundTrip(t *testing.T) {
 		t.Fatalf("reload AttachStorage: %v", err)
 	}
 	got := reloaded.GetAppearanceSettings()
-	if !got.WallpaperEnabled || got.WallpaperID != "surreal-event-horizon" || got.WallpaperBlur != 0 || *got.WallpaperSyncTheme || !got.WallpaperPerformanceMode {
+	if !got.WallpaperEnabled || got.WallpaperID != "surreal-event-horizon" || got.WallpaperBlur != 0 || *got.WallpaperSyncTheme || !got.WallpaperPerformanceMode || *got.WallpaperGlassEnabled {
 		t.Fatalf("reloaded wallpaper settings mismatch: %+v", got)
+	}
+
+	// Verify parseSubUserInfo handles float, scientific notation, and used= fallback cleanly
+	sub := &Subscription{}
+	parseSubUserInfo("upload=1.5e+06; download=2500000.0; total=161061273600; expire=1900000000", sub)
+	if sub.Upload != 1500000 || sub.Download != 2500000 || sub.Total != 161061273600 {
+		t.Fatalf("unexpected float/sci parseSubUserInfo: %+v", sub)
+	}
+	subUsed := &Subscription{}
+	parseSubUserInfo("used=5368709120; total=161061273600", subUsed)
+	if subUsed.Download != 5368709120 || subUsed.Total != 161061273600 {
+		t.Fatalf("unexpected used= parseSubUserInfo: %+v", subUsed)
 	}
 }
 

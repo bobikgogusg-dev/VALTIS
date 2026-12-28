@@ -34,10 +34,11 @@ const DEFAULT_APPEARANCE: AppearanceSettings = {
   expiryLabel: '',
   pingDisplayStyle: 'exact_source',
   wallpaperEnabled: false,
+  wallpaperGlassEnabled: true,
   wallpaperId: 'valtis-obsidian-peaks',
   wallpaperDimming: 56,
   wallpaperBlur: 2,
-  wallpaperGlassOpacity: 78,
+  wallpaperGlassOpacity: 68,
   wallpaperSyncTheme: true,
   wallpaperPerformanceMode: false,
   customWallpaperName: '',
@@ -56,6 +57,7 @@ function hexToRgbTriplet(hex: string, fallback = '6 229 229'): string {
 
 export function resolveEffectiveTheme(cfg: AppearanceSettings): {
   wallpaperActive: boolean
+  glassActive: boolean
   syncActive: boolean
   effectiveTheme: string
   effectiveAccent: string
@@ -66,6 +68,7 @@ export function resolveEffectiveTheme(cfg: AppearanceSettings): {
   const wpId = cfg.wallpaperId || 'valtis-obsidian-peaks'
   const preset = WALLPAPER_BY_ID[wpId]
   const wallpaperActive = Boolean(cfg.wallpaperEnabled) && wpId !== 'none'
+  const glassActive = Boolean(wallpaperActive && cfg.wallpaperGlassEnabled !== false)
   const syncActive = Boolean(wallpaperActive && cfg.wallpaperSyncTheme !== false && preset)
 
   const effectiveTheme = syncActive ? preset.themePreset : cfg.themePreset || 'obsidian'
@@ -73,10 +76,11 @@ export function resolveEffectiveTheme(cfg: AppearanceSettings): {
   const effectiveAccent = /^#[0-9A-Fa-f]{6}$/.test(rawAccent) ? rawAccent : '#00FFFF'
   const scrimTint = preset?.scrimTint || '#050A10'
   const dimmingPct = Math.max(20, Math.min(90, cfg.wallpaperDimming || preset?.defaultDimming || 56))
-  const glassPct = Math.max(45, Math.min(95, cfg.wallpaperGlassOpacity || 78))
+  const glassPct = Math.max(25, Math.min(95, cfg.wallpaperGlassOpacity || 68))
 
   return {
     wallpaperActive,
+    glassActive,
     syncActive,
     effectiveTheme,
     effectiveAccent,
@@ -105,14 +109,15 @@ export function applyAppearanceToDocument(cfg: AppearanceSettings): void {
   const rad = cfg.cornerRadius || 'rounded'
   root.classList.add(`vt-radius-${rad}`)
 
-  // Wallpaper & Obsidian Glass CSS contract (Codex gpt-6.3-astra blueprint)
+  // Wallpaper & Obsidian Glass CSS contract (translucency active ONLY when wallpaper is ON and glass is enabled)
   root.dataset.wallpaper = eff.wallpaperActive ? 'on' : 'off'
+  root.dataset.glass = eff.glassActive ? 'on' : 'off'
   root.dataset.renderMode = cfg.wallpaperPerformanceMode ? 'performance' : 'quality'
   root.style.setProperty('--vt-scrim-rgb', hexToRgbTriplet(eff.scrimTint, '5 10 16'))
   root.style.setProperty('--vt-dimming', (eff.dimmingPct / 100).toFixed(2))
-  root.style.setProperty('--vt-glass-shell', `${Math.max(40, eff.glassPct - 14)}%`)
+  root.style.setProperty('--vt-glass-shell', `${Math.max(18, eff.glassPct - 12)}%`)
   root.style.setProperty('--vt-glass-panel', `${eff.glassPct}%`)
-  root.style.setProperty('--vt-glass-inset', `${Math.min(94, eff.glassPct + 8)}%`)
+  root.style.setProperty('--vt-glass-inset', `${Math.min(95, eff.glassPct + 8)}%`)
   root.style.setProperty('--vt-glass-raised', `${Math.min(96, eff.glassPct + 12)}%`)
 
   const scale = cfg.fontScale === 90 ? 14.4 : cfg.fontScale === 110 ? 17.6 : 16

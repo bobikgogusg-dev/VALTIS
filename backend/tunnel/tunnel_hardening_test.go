@@ -106,4 +106,29 @@ func TestTunnelHardeningAllowLANNo407DPAPIAndStaleProxy(t *testing.T) {
 	if v6Any.BindAddr != "127.0.0.1" {
 		t.Fatalf("expected BindAddr '::' with AllowLAN=false to reset to 127.0.0.1, got %q", v6Any.BindAddr)
 	}
+
+	// 5. Happ-style TUN stack / strictRoute / autoRoute & Ordinary Proxy (Mixed without TUN) must propagate into sing-box inbounds
+	falseVal := false
+	tunCustom := DefaultConfig()
+	tunCustom.Mode = ModeTUN
+	tunCustom.TUNStack = "gvisor"
+	tunCustom.StrictRoute = &falseVal
+	if err := tunCustom.NormalizeAndValidate(); err != nil {
+		t.Fatalf("NormalizeAndValidate gvisor TUN: %v", err)
+	}
+	tunInbs := BuildSingBoxInbounds(tunCustom, false)
+	if len(tunInbs) != 1 || tunInbs[0]["stack"] != "gvisor" || tunInbs[0]["strict_route"] != false || tunInbs[0]["auto_route"] != true {
+		t.Fatalf("unexpected custom TUN inbound options: %+v", tunInbs)
+	}
+
+	ordProxy := DefaultConfig()
+	ordProxy.Mode = ModeMixed
+	ordProxy.Mixed = MixedOptions{EnableTUN: false, EnableSOCKS5: true, EnableHTTP: true, EnableSystemProxy: true}
+	if err := ordProxy.NormalizeAndValidate(); err != nil {
+		t.Fatalf("NormalizeAndValidate ordinary proxy mode: %v", err)
+	}
+	ordInbs := BuildSingBoxInbounds(ordProxy, false)
+	if len(ordInbs) != 2 || ordProxy.UsesTUN() || !ordProxy.UsesSystemProxy() {
+		t.Fatalf("ordinary proxy mode should expose SOCKS5+HTTP+SysProxy without TUN, got inbs=%+v", ordInbs)
+	}
 }

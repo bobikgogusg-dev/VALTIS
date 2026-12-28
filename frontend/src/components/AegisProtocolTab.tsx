@@ -95,6 +95,51 @@ const GEARS: { id: GearID; title: string; badge: string; desc: string }[] = [
   },
 ]
 
+const BRIDGE_ROUTE_PRESETS = [
+  { label: 'Авто (РФ -> ЕС)', sni: 'vk.com', port: 443, pool: ['vk.com', 'ya.ru', 'ozon.ru', 'yandex.ru', 'max.ru', 'dzen.ru', 'mail.ru'] },
+  { label: 'Москва -> Италия', sni: 'vk.com', port: 443, pool: ['vk.com', 'ya.ru', 'ozon.ru', 'yandex.ru'] },
+  { label: 'Москва -> Германия', sni: 'yandex.ru', port: 443, pool: ['yandex.ru', 'vk.com', 'sberbank.ru', 'selectel.ru'] },
+  { label: 'СПб -> Финляндия', sni: 'ozon.ru', port: 443, pool: ['ozon.ru', 'ya.ru', 'wildberries.ru', 'mts.ru'] },
+  { label: 'Москва -> Польша', sni: 'ya.ru', port: 443, pool: ['ya.ru', 'vk.com', 'avito.ru', 'tbank.ru'] },
+  { label: 'СПб -> Швеция', sni: 'max.ru', port: 443, pool: ['max.ru', 'dzen.ru', 'rutube.ru', 'cloud.yandex.ru'] },
+]
+
+const RU_WHITE_SNIS = [
+  'vk.com',
+  'ya.ru',
+  'yandex.ru',
+  'ozon.ru',
+  'wildberries.ru',
+  'max.ru',
+  'mail.ru',
+  'dzen.ru',
+  'rutube.ru',
+  'gosuslugi.ru',
+  'sberbank.ru',
+  'tbank.ru',
+  'avito.ru',
+  'kinopoisk.ru',
+  'mts.ru',
+  'megafon.ru',
+  'selectel.ru',
+  'cloud.yandex.ru',
+]
+
+const GLOBAL_REALITY_SNIS = [
+  'www.microsoft.com',
+  'cdn.jsdelivr.net',
+  'www.apple.com',
+  'aws.amazon.com',
+  'www.cloudflare.com',
+  'github.com',
+  'www.samsung.com',
+  'www.nvidia.com',
+  'www.amd.com',
+  'dl.google.com',
+  'www.yahoo.com',
+  'www.bing.com',
+]
+
 const FEATURE_CATEGORIES: { id: FeatureCategory; label: string; hintKey: string; hintVal: string }[] = [
   { id: 'header' as FeatureCategory, label: 'HTTP-заголовок', hintKey: 'X-Custom-Client', hintVal: 'Chrome/134' },
   { id: 'padding' as FeatureCategory, label: 'Паддинг / Анти-16КБ', hintKey: 'xPaddingBytes', hintVal: '120-950' },
@@ -117,6 +162,8 @@ export const AegisProtocolTab: React.FC = () => {
   const [privacySummary, setPrivacySummary] = useState<MaxPrivacySummary | null>(null)
   const [generatedKeys, setGeneratedKeys] = useState<AegisKeyPairBundle | null>(null)
   const [configuringBridge, setConfiguringBridge] = useState(false)
+  const [bridgeAutoMode, setBridgeAutoMode] = useState(true)
+  const [serverAutoMode, setServerAutoMode] = useState(true)
   const [statusMsg, setStatusMsg] = useState('')
   const [showServerJson, setShowServerJson] = useState<'none' | 'xray' | 'singbox' | 'nginx443'>('none')
 
@@ -451,7 +498,7 @@ export const AegisProtocolTab: React.FC = () => {
       </div>
 
       {/* 0. 1-Click Maximum Privacy & Anonymity Hardening */}
-      <div className="rounded-lg border border-[#00FFFF]/30 bg-[#141414] p-4 space-y-2.5">
+      <div className="vt-panel rounded-xl border border-[#00FFFF]/30 p-4 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
@@ -488,7 +535,7 @@ export const AegisProtocolTab: React.FC = () => {
       </div>
 
       {/* 1. Adaptive 5-Gear Selector & Wave Detector */}
-      <div className="rounded-lg border border-[#262626] bg-[#141414] p-4 space-y-3">
+      <div className="vt-panel rounded-xl p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Layers className="w-4 h-4 text-[#00FFFF]" />
@@ -641,7 +688,7 @@ export const AegisProtocolTab: React.FC = () => {
       </div>
 
       {/* 2. Custom Features Pipeline (Built-in + Create Your Own) */}
-      <div className="rounded-lg border border-[#262626] bg-[#141414] p-4 space-y-3">
+      <div className="vt-panel rounded-xl p-4 space-y-3">
         <div>
           <div className="font-semibold text-[#EDEDED]">Модули и свои фичи протокола</div>
           <div className="text-[11px] text-[#8A8A8A]">
@@ -754,76 +801,156 @@ export const AegisProtocolTab: React.FC = () => {
         </div>
       </div>
 
-      {/* 2.5 RU -> EU Bridge Quick Configurator (Moscow -> Italy) */}
-      <div className="rounded-lg border border-[#262626] bg-[#141414] p-4 space-y-3">
+      {/* 2.5 RU -> EU Bridge Quick Configurator (Auto + Wide Manual Choice for Users & Key Admins) */}
+      <div className="vt-panel rounded-xl p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Network className="w-4 h-4 text-[#00FFFF]" />
+            <Network className="w-4 h-4 text-[var(--valtis-primary)]" />
             <span className="font-semibold text-[#EDEDED]">Мост РФ -&gt; ЕС (например, Москва -&gt; Италия)</span>
           </div>
-          <Tooltip content="Настроить Gear 5 на российский IP из белого списка и скрыть EU-выход">
-            <TactileButton
-              variant="secondary"
-              size="xs"
-              loading={configuringBridge}
-              onClick={() => void handleApplyRUEUBridge()}
-            >
-              <span>Применить мост РФ -&gt; ЕС</span>
-            </TactileButton>
-          </Tooltip>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="inline-flex rounded-lg bg-[#0B0E13] border border-white/10 p-0.5 text-[10px]">
+              <button
+                type="button"
+                onClick={() => {
+                  setBridgeAutoMode(true)
+                  setCfg({
+                    ...cfg,
+                    bridge_sni: cfg.bridge_sni || 'vk.com',
+                    bridge_sni_pool: RU_WHITE_SNIS.slice(0, 8),
+                    bridge_port: cfg.bridge_port || 443,
+                  })
+                }}
+                className={`px-2 py-0.5 rounded font-medium transition-colors ${
+                  bridgeAutoMode
+                    ? 'bg-[rgb(var(--valtis-primary-rgb)/0.2)] text-[var(--valtis-primary)]'
+                    : 'text-[#94A3B8] hover:text-white'
+                }`}
+              >
+                Авто-подбор
+              </button>
+              <button
+                type="button"
+                onClick={() => setBridgeAutoMode(false)}
+                className={`px-2 py-0.5 rounded font-medium transition-colors ${
+                  !bridgeAutoMode
+                    ? 'bg-[rgb(var(--valtis-primary-rgb)/0.2)] text-[var(--valtis-primary)]'
+                    : 'text-[#94A3B8] hover:text-white'
+                }`}
+              >
+                Ручной выбор
+              </button>
+            </div>
+            <Tooltip content="Настроить Gear 5 на российский IP из белого списка и скрыть EU-выход">
+              <TactileButton
+                variant="secondary"
+                size="xs"
+                loading={configuringBridge}
+                onClick={() => void handleApplyRUEUBridge()}
+              >
+                <span>Применить мост РФ -&gt; ЕС</span>
+              </TactileButton>
+            </Tooltip>
+          </div>
         </div>
-        <p className="text-[11px] text-[#8A8A8A]">
-          Провайдер и ТСПУ видят только обычный TLS 1.3 к российскому IP (Яндекс / VK / Selectel) с доменом из белого списка, а сайты видят только IP выхода в ЕС. При включенном BridgeOnly IP европейского сервера не попадает в ссылки экспорта.
+        <p className="text-[11px] text-[#94A3B8]">
+          Провайдер и ТСПУ видят только обычный TLS 1.3 к российскому IP (Яндекс / VK / Selectel / Cloud) с доменом из белого списка, а сайты видят только IP выхода в ЕС. В режиме «Авто-подбор» пул белых SNI ротируется автоматически; в «Ручном» доступен выбор маршрута, порта и 18+ доменов.
         </p>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+
+        {/* Quick Route Presets */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[10px] text-[#94A3B8]">Маршруты:</span>
+          {BRIDGE_ROUTE_PRESETS.map((rp) => (
+            <button
+              key={rp.label}
+              type="button"
+              onClick={() =>
+                setCfg({
+                  ...cfg,
+                  bridge_sni: rp.sni,
+                  bridge_sni_pool: rp.pool,
+                  bridge_port: rp.port,
+                })
+              }
+              className="px-2 py-0.5 rounded font-mono text-[10px] bg-white/[0.04] hover:bg-white/[0.09] border border-white/10 text-[#CBD5E1]"
+            >
+              {rp.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
           <label className="space-y-1">
-            <span className="text-[11px] text-[#8A8A8A]">IP моста в РФ (Москва / СПб)</span>
+            <span className="text-[11px] text-[#94A3B8]">IP моста в РФ (Москва / СПб)</span>
             <input
               type="text"
               value={cfg.bridge_address || ''}
               onChange={(e) => setCfg({ ...cfg, bridge_address: e.target.value })}
               placeholder="IP российского VDS"
-              className="w-full px-2.5 py-1.5 rounded bg-[#0A0A0A] border border-[#262626] font-mono text-[#EDEDED]"
+              className="vt-input w-full px-2.5 py-1.5 font-mono text-[#EDEDED]"
             />
           </label>
           <label className="space-y-1">
-            <span className="text-[11px] text-[#8A8A8A]">SNI-донор моста (РФ)</span>
+            <span className="text-[11px] text-[#94A3B8]">Порт моста (443 / свой)</span>
+            <input
+              type="number"
+              min={1}
+              max={65535}
+              value={cfg.bridge_port || 443}
+              onChange={(e) => setCfg({ ...cfg, bridge_port: Number(e.target.value) || 443 })}
+              className="vt-input w-full px-2.5 py-1.5 font-mono text-[#EDEDED]"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-[11px] text-[#94A3B8]">SNI-донор моста (РФ)</span>
             <input
               type="text"
               value={cfg.bridge_sni || 'vk.com'}
-              onChange={(e) => setCfg({ ...cfg, bridge_sni: e.target.value })}
+              onChange={(e) => {
+                setBridgeAutoMode(false)
+                setCfg({ ...cfg, bridge_sni: e.target.value })
+              }}
               placeholder="vk.com"
-              className="w-full px-2.5 py-1.5 rounded bg-[#0A0A0A] border border-[#262626] font-mono text-[#EDEDED]"
+              className="vt-input w-full px-2.5 py-1.5 font-mono text-[#EDEDED]"
             />
           </label>
           <label className="space-y-1">
-            <span className="text-[11px] text-[#8A8A8A]">IP выхода в ЕС (Италия / Польша)</span>
+            <span className="text-[11px] text-[#94A3B8]">IP выхода в ЕС (Италия / Польша)</span>
             <input
               type="text"
               value={cfg.server || ''}
               onChange={(e) => setCfg({ ...cfg, server: e.target.value })}
               placeholder="198.51.100.10"
-              className="w-full px-2.5 py-1.5 rounded bg-[#0A0A0A] border border-[#262626] font-mono text-[#EDEDED]"
+              className="vt-input w-full px-2.5 py-1.5 font-mono text-[#EDEDED]"
             />
           </label>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[10px] text-[#8A8A8A]">Белые SNI:</span>
-            {['vk.com', 'ya.ru', 'ozon.ru', 'yandex.ru', 'max.ru'].map((sni) => (
+            <span className="text-[10px] text-[#94A3B8]">Белые SNI ({RU_WHITE_SNIS.length}):</span>
+            {(bridgeAutoMode ? RU_WHITE_SNIS.slice(0, 8) : RU_WHITE_SNIS).map((sni) => (
               <button
                 key={sni}
                 type="button"
                 onClick={() => setCfg({ ...cfg, bridge_sni: sni })}
-                className={`px-2 py-0.5 rounded font-mono text-[10px] border ${
+                className={`px-2 py-0.5 rounded font-mono text-[10px] border transition-colors ${
                   (cfg.bridge_sni || 'vk.com') === sni
-                    ? 'bg-[#00FFFF]/15 border-[#00FFFF]/50 text-[#00FFFF]'
-                    : 'bg-[#0A0A0A] border-[#262626] text-[#94A3B8]'
+                    ? 'bg-[rgb(var(--valtis-primary-rgb)/0.16)] border-[rgb(var(--valtis-primary-rgb)/0.55)] text-[var(--valtis-primary)]'
+                    : 'bg-[#0A0E15]/80 border-white/10 text-[#94A3B8] hover:text-white'
                 }`}
               >
                 {sni}
               </button>
             ))}
+            {bridgeAutoMode && (
+              <button
+                type="button"
+                onClick={() => setBridgeAutoMode(false)}
+                className="px-2 py-0.5 rounded font-mono text-[10px] border border-dashed border-white/20 text-[var(--valtis-primary)] hover:bg-white/[0.06]"
+              >
+                + ещё {RU_WHITE_SNIS.length - 8}
+              </button>
+            )}
           </div>
           <div className="flex items-center gap-2">
             <span className="text-[11px] text-[#EDEDED]">Скрывать EU IP в экспорте (BridgeOnly)</span>
@@ -836,14 +963,46 @@ export const AegisProtocolTab: React.FC = () => {
         </div>
       </div>
 
-      {/* 3. Server Endpoint & Cross-Client Export (Happ, v2rayN, Hiddify, V2RayTun, Shadowrocket) */}
-      <div className="rounded-lg border border-[#262626] bg-[#141414] p-4 space-y-3">
+      {/* 3. Server Endpoint & Cross-Client Export (Auto + Wide Manual for Users & Key Admins) */}
+      <div className="vt-panel rounded-xl p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Server className="w-4 h-4 text-[#00FFAA]" />
             <span className="font-semibold text-[#EDEDED]">Параметры сервера и экспорт в Happ / v2rayN / Hiddify</span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-lg bg-[#0B0E13] border border-white/10 p-0.5 text-[10px]">
+              <button
+                type="button"
+                onClick={() => {
+                  setServerAutoMode(true)
+                  setCfg({
+                    ...cfg,
+                    xhttp_mode: 'auto',
+                    fingerprint: 'chrome',
+                    sni_pool: GLOBAL_REALITY_SNIS.slice(0, 6),
+                  })
+                }}
+                className={`px-2 py-0.5 rounded font-medium transition-colors ${
+                  serverAutoMode
+                    ? 'bg-[rgb(var(--valtis-primary-rgb)/0.2)] text-[var(--valtis-primary)]'
+                    : 'text-[#94A3B8] hover:text-white'
+                }`}
+              >
+                Авто
+              </button>
+              <button
+                type="button"
+                onClick={() => setServerAutoMode(false)}
+                className={`px-2 py-0.5 rounded font-medium transition-colors ${
+                  !serverAutoMode
+                    ? 'bg-[rgb(var(--valtis-primary-rgb)/0.2)] text-[var(--valtis-primary)]'
+                    : 'text-[#94A3B8] hover:text-white'
+                }`}
+              >
+                Ручной (все опции)
+              </button>
+            </div>
             <Tooltip content="Создать свежую пару X25519 REALITY, UUIDv4, пароль AnyTLS и случайный паддинг">
               <TactileButton
                 variant="secondary"
@@ -937,15 +1096,100 @@ export const AegisProtocolTab: React.FC = () => {
             />
           </label>
           <label className="space-y-1">
-            <span className="text-[11px] text-[#8A8A8A]">RU-мост IP (Gear 5, опц.)</span>
+            <span className="text-[11px] text-[#94A3B8]">RU-мост IP (Gear 5, опц.)</span>
             <input
               type="text"
               value={cfg.bridge_address || ''}
               onChange={(e) => setCfg({ ...cfg, bridge_address: e.target.value })}
               placeholder="IP российского моста"
-              className="w-full px-2.5 py-1.5 rounded bg-[#0A0A0A] border border-[#262626] font-mono text-[#EDEDED]"
+              className="vt-input w-full px-2.5 py-1.5 font-mono text-[#EDEDED]"
             />
           </label>
+        </div>
+
+        {/* Wide Manual Controls & Global REALITY SNI Presets */}
+        <div className="space-y-2.5 pt-2 border-t border-white/[0.07]">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[10px] text-[#94A3B8]">REALITY SNI-доноры ({GLOBAL_REALITY_SNIS.length}):</span>
+            {(serverAutoMode ? GLOBAL_REALITY_SNIS.slice(0, 6) : GLOBAL_REALITY_SNIS).map((sni) => (
+              <button
+                key={sni}
+                type="button"
+                onClick={() => setCfg({ ...cfg, sni })}
+                className={`px-2 py-0.5 rounded font-mono text-[10px] border transition-colors ${
+                  (cfg.sni || '') === sni
+                    ? 'bg-[rgb(var(--valtis-primary-rgb)/0.16)] border-[rgb(var(--valtis-primary-rgb)/0.55)] text-[var(--valtis-primary)]'
+                    : 'bg-[#0A0E15]/80 border-white/10 text-[#94A3B8] hover:text-white'
+                }`}
+              >
+                {sni}
+              </button>
+            ))}
+            {serverAutoMode && (
+              <button
+                type="button"
+                onClick={() => setServerAutoMode(false)}
+                className="px-2 py-0.5 rounded font-mono text-[10px] border border-dashed border-white/20 text-[var(--valtis-primary)] hover:bg-white/[0.06]"
+              >
+                + ещё {GLOBAL_REALITY_SNIS.length - 6}
+              </button>
+            )}
+          </div>
+
+          {!serverAutoMode && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+              <label className="space-y-1">
+                <span className="text-[10px] font-mono text-[#94A3B8]">Порт сервера</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={65535}
+                  value={cfg.server_port || 443}
+                  onChange={(e) => setCfg({ ...cfg, server_port: Number(e.target.value) || 443 })}
+                  className="vt-input w-full px-2.5 py-1.5 font-mono text-[#EDEDED]"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[10px] font-mono text-[#94A3B8]">uTLS отпечаток</span>
+                <select
+                  value={cfg.fingerprint || 'chrome'}
+                  onChange={(e) => setCfg({ ...cfg, fingerprint: e.target.value })}
+                  className="vt-input w-full px-2 py-1.5 font-mono text-[#EDEDED] bg-[#0B0E13]"
+                >
+                  <option value="chrome">Chrome (рекомендуется)</option>
+                  <option value="firefox">Firefox</option>
+                  <option value="safari">Safari</option>
+                  <option value="edge">Edge</option>
+                  <option value="ios">iOS</option>
+                  <option value="android">Android</option>
+                  <option value="randomized">Randomized</option>
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="text-[10px] font-mono text-[#94A3B8]">Режим XHTTP</span>
+                <select
+                  value={cfg.xhttp_mode || 'auto'}
+                  onChange={(e) => setCfg({ ...cfg, xhttp_mode: e.target.value })}
+                  className="vt-input w-full px-2 py-1.5 font-mono text-[#EDEDED] bg-[#0B0E13]"
+                >
+                  <option value="auto">Auto (адаптивный)</option>
+                  <option value="packet-up">packet-up (анти-16КБ)</option>
+                  <option value="stream-up">stream-up (высокая скорость)</option>
+                  <option value="stream-one">stream-one (один H2-поток)</option>
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="text-[10px] font-mono text-[#94A3B8]">XHTTP Path</span>
+                <input
+                  type="text"
+                  value={cfg.xhttp_path || '/static/js/app'}
+                  onChange={(e) => setCfg({ ...cfg, xhttp_path: e.target.value })}
+                  placeholder="/api/v2/assets"
+                  className="vt-input w-full px-2.5 py-1.5 font-mono text-[#EDEDED]"
+                />
+              </label>
+            </div>
+          )}
         </div>
 
         {bundle && (

@@ -371,6 +371,11 @@ export class AppearanceSettings {
     "wallpaperEnabled": boolean;
 
     /**
+     * Enable Obsidian Glass panel translucency when wallpaper is ON (default true)
+     */
+    "wallpaperGlassEnabled"?: boolean | null;
+
+    /**
      * "valtis-obsidian-peaks" (remembered preset) | "none" | "custom" | 58 preset IDs
      */
     "wallpaperId"?: string;
@@ -386,7 +391,7 @@ export class AppearanceSettings {
     "wallpaperBlur": number;
 
     /**
-     * 45..95 (default 78) surface opacity %
+     * 25..95 (default 68) surface opacity % (lower = more transparent)
      */
     "wallpaperGlassOpacity": number;
 
@@ -480,10 +485,10 @@ export class AppearanceSettings {
      * Creates a new AppearanceSettings instance from a string or object.
      */
     static createFrom($$source: any = {}): AppearanceSettings {
-        const $$createField29_0 = $$createType4;
+        const $$createField30_0 = $$createType4;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("protocolFilters" in $$parsedSource) {
-            $$parsedSource["protocolFilters"] = $$createField29_0($$parsedSource["protocolFilters"]);
+            $$parsedSource["protocolFilters"] = $$createField30_0($$parsedSource["protocolFilters"]);
         }
         return new AppearanceSettings($$parsedSource as Partial<AppearanceSettings>);
     }
@@ -708,7 +713,7 @@ export class ClientSettings {
     "privacyMode"?: string;
 
     /**
-     * "always_connect" (default) | "switch_when_connected" | "select_only"
+     * "switch_when_connected" (default) | "always_connect" | "select_only"
      */
     "locationClickAction"?: string;
     "seed": number;
@@ -1072,6 +1077,7 @@ export class KeyAndLocationSummary {
     "keys": KeySummary[];
     "totalLocations": number;
     "aliveLocations": number;
+    "inconclusiveLocations": number;
     "deadLocations": number;
     "unknownLocations": number;
     "deletedLocations": number;
@@ -1090,6 +1096,9 @@ export class KeyAndLocationSummary {
         }
         if (!("aliveLocations" in $$source)) {
             this["aliveLocations"] = 0;
+        }
+        if (!("inconclusiveLocations" in $$source)) {
+            this["inconclusiveLocations"] = 0;
         }
         if (!("deadLocations" in $$source)) {
             this["deadLocations"] = 0;
@@ -1121,17 +1130,17 @@ export class KeyAndLocationSummary {
      */
     static createFrom($$source: any = {}): KeyAndLocationSummary {
         const $$createField0_0 = $$createType10;
-        const $$createField6_0 = $$createType12;
-        const $$createField7_0 = $$createType14;
+        const $$createField7_0 = $$createType12;
+        const $$createField8_0 = $$createType14;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("keys" in $$parsedSource) {
             $$parsedSource["keys"] = $$createField0_0($$parsedSource["keys"]);
         }
         if ("locations" in $$parsedSource) {
-            $$parsedSource["locations"] = $$createField6_0($$parsedSource["locations"]);
+            $$parsedSource["locations"] = $$createField7_0($$parsedSource["locations"]);
         }
         if ("deletedArchive" in $$parsedSource) {
-            $$parsedSource["deletedArchive"] = $$createField7_0($$parsedSource["deletedArchive"]);
+            $$parsedSource["deletedArchive"] = $$createField8_0($$parsedSource["deletedArchive"]);
         }
         return new KeyAndLocationSummary($$parsedSource as Partial<KeyAndLocationSummary>);
     }
@@ -1397,14 +1406,19 @@ export class LocationHealthRow {
     "country": string;
 
     /**
-     * "alive" | "dead" | "unknown"
+     * "alive" | "inconclusive" | "dead" | "unknown"
      */
     "status": string;
 
     /**
-     * "жива" | "мертва" | "неизвестно"
+     * "работает" | "таймаут (?)" | "недоступна" | "не проверена"
      */
     "statusLabel": string;
+
+    /**
+     * concrete probe evidence (never claims dead without proof!)
+     */
+    "statusReason"?: string;
     "latencyMs": number;
     "lastWorkedText": string;
     "tags": string[];
@@ -1454,10 +1468,10 @@ export class LocationHealthRow {
      * Creates a new LocationHealthRow instance from a string or object.
      */
     static createFrom($$source: any = {}): LocationHealthRow {
-        const $$createField9_0 = $$createType2;
+        const $$createField10_0 = $$createType2;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("tags" in $$parsedSource) {
-            $$parsedSource["tags"] = $$createField9_0($$parsedSource["tags"]);
+            $$parsedSource["tags"] = $$createField10_0($$parsedSource["tags"]);
         }
         return new LocationHealthRow($$parsedSource as Partial<LocationHealthRow>);
     }

@@ -113,6 +113,21 @@ export class TunnelConfig {
     "username"?: string;
     "password"?: string;
     "mtu": number;
+
+    /**
+     * "mixed" (default/auto) | "gvisor" | "system"
+     */
+    "tunStack"?: string;
+
+    /**
+     * default true (Happ-style strict TUN routing)
+     */
+    "strictRoute"?: boolean | null;
+
+    /**
+     * default true (auto OS route table for TUN)
+     */
+    "autoRoute"?: boolean | null;
     "mixed": MixedOptions;
     "profileModes"?: { [_ in string]?: TunnelMode };
 
@@ -150,14 +165,14 @@ export class TunnelConfig {
      * Creates a new TunnelConfig instance from a string or object.
      */
     static createFrom($$source: any = {}): TunnelConfig {
-        const $$createField9_0 = $$createType0;
-        const $$createField10_0 = $$createType1;
+        const $$createField12_0 = $$createType0;
+        const $$createField13_0 = $$createType1;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("mixed" in $$parsedSource) {
-            $$parsedSource["mixed"] = $$createField9_0($$parsedSource["mixed"]);
+            $$parsedSource["mixed"] = $$createField12_0($$parsedSource["mixed"]);
         }
         if ("profileModes" in $$parsedSource) {
-            $$parsedSource["profileModes"] = $$createField10_0($$parsedSource["profileModes"]);
+            $$parsedSource["profileModes"] = $$createField13_0($$parsedSource["profileModes"]);
         }
         return new TunnelConfig($$parsedSource as Partial<TunnelConfig>);
     }

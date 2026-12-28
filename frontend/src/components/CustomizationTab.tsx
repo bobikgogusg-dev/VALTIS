@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Bookmark, Check, Download, FolderHeart, Image as ImageIcon, Layout, Lock, Palette, RotateCcw, Save, Search, ShieldCheck, Sparkles, Trash2, Upload } from 'lucide-react'
+import { Bookmark, Check, Download, FolderHeart, Image as ImageIcon, Layout, Lock, Palette, RotateCcw, Save, Search, ShieldCheck, SlidersHorizontal, Sparkles, Trash2, Upload } from 'lucide-react'
 import {
   ApplyUserPreset,
   DeleteUserPreset,
@@ -58,19 +58,19 @@ const CORNER_RADIUS_OPTIONS = [
 
 const CLICK_ACTION_OPTIONS = [
   {
-    id: 'always_connect',
-    label: '1 клик подключает / переключает (по умолчанию)',
-    desc: 'Клик по серверу сразу запускает VPN или переключает активный туннель без двойного клика.',
+    id: 'switch_when_connected',
+    label: '1 клик выбирает; при вкл. VPN переключает (по умолчанию)',
+    desc: 'Когда VPN выключен, клик просто выбирает локацию (включение кнопкой «Подключить»); если VPN уже включен, клик по другой локации сразу переключает ее.',
   },
   {
-    id: 'switch_when_connected',
-    label: '1 клик переключает только при вкл. VPN',
-    desc: 'Когда VPN выключен, клик просто выбирает локацию; когда включен, сразу переключает сервер.',
+    id: 'always_connect',
+    label: '1 клик сразу подключает и переключает',
+    desc: 'Клик по серверу мгновенно запускает VPN даже из выключенного состояния.',
   },
   {
     id: 'select_only',
     label: '1 клик только выбирает (2 клика подключают)',
-    desc: 'Классический режим: клик выделяет локацию, подключение по двойному клику или кнопке «Подключить».',
+    desc: 'Клик только выделяет локацию даже при включенном VPN; переключение по двойному клику или кнопке.',
   },
 ]
 
@@ -146,7 +146,7 @@ export const CustomizationTab: React.FC = () => {
   const [wpSearch, setWpSearch] = useState('')
   const [customThumbMap, setCustomThumbMap] = useState<Record<string, string>>({})
   const [wpDimmingDraft, setWpDimmingDraft] = useState<number>(appearance.wallpaperDimming ?? 56)
-  const [wpGlassDraft, setWpGlassDraft] = useState<number>(appearance.wallpaperGlassOpacity ?? 78)
+  const [wpGlassDraft, setWpGlassDraft] = useState<number>(appearance.wallpaperGlassOpacity ?? 68)
   const [wpBlurDraft, setWpBlurDraft] = useState<number>(appearance.wallpaperBlur ?? 2)
   const [uploadingWp, setUploadingWp] = useState(false)
   const wpFileInputRef = useRef<HTMLInputElement | null>(null)
@@ -186,7 +186,7 @@ export const CustomizationTab: React.FC = () => {
 
   useEffect(() => {
     setWpDimmingDraft(appearance.wallpaperDimming ?? 56)
-    setWpGlassDraft(appearance.wallpaperGlassOpacity ?? 78)
+    setWpGlassDraft(appearance.wallpaperGlassOpacity ?? 68)
     setWpBlurDraft(appearance.wallpaperBlur ?? 2)
   }, [appearance.wallpaperDimming, appearance.wallpaperGlassOpacity, appearance.wallpaperBlur])
 
@@ -379,6 +379,8 @@ export const CustomizationTab: React.FC = () => {
   const wallpaperEnabled = Boolean(appearance.wallpaperEnabled)
   const activeWpId = appearance.wallpaperId || 'valtis-obsidian-peaks'
   const isWallpaperOn = wallpaperEnabled && activeWpId !== 'none'
+  const glassEnabled = appearance.wallpaperGlassEnabled !== false
+  const transparencyPct = Math.max(5, Math.min(75, 100 - wpGlassDraft))
   const syncThemeOn = appearance.wallpaperSyncTheme !== false
   const effectiveThemeInfo = resolveEffectiveTheme(appearance)
   const effectiveSyncActive = effectiveThemeInfo.syncActive
@@ -526,6 +528,30 @@ export const CustomizationTab: React.FC = () => {
                 } else {
                   void updateAppearance({ wallpaperEnabled: false })
                 }
+              }}
+            />
+          </div>
+          <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-[#F1F5F9] font-medium flex items-center gap-1.5">
+                <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--valtis-primary)] shrink-0" strokeWidth={1.7} />
+                <span>Прозрачность панелей (Obsidian Glass)</span>
+                {!isWallpaperOn && (
+                  <span className="px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/10 text-[9px] font-mono text-[#94A3B8]">
+                    при вкл. фоне
+                  </span>
+                )}
+              </div>
+              <div className="text-[10px] text-[#B8C6D8] mt-0.5">
+                Включена по умолчанию и работает только при активном фоне. Выключите, если нужны плотные непрозрачные панели, или настройте силу прозрачности ниже.
+              </div>
+            </div>
+            <ToggleSwitch
+              checked={glassEnabled}
+              ariaLabel="Прозрачность панелей"
+              onChange={(v) => {
+                cancelPendingAppearancePatch()
+                void updateAppearance({ wallpaperGlassEnabled: v })
               }}
             />
           </div>
@@ -846,24 +872,53 @@ export const CustomizationTab: React.FC = () => {
 
             <div className="space-y-1">
               <div className="flex items-center justify-between text-[10px]">
-                <span className="text-[#B8C6D8]">Плотность панелей</span>
-                <span className="font-mono text-[#F1F5F9]">{wpGlassDraft}%</span>
+                <span className="text-[#B8C6D8]">Прозрачность панелей</span>
+                <span className="font-mono text-[#F1F5F9]">
+                  {glassEnabled ? `${transparencyPct}%` : 'Выкл (плотные)'}
+                </span>
               </div>
               <input
                 type="range"
-                min={45}
-                max={95}
+                min={5}
+                max={75}
                 step={1}
-                aria-label="Плотность стеклянных панелей"
-                value={wpGlassDraft}
+                disabled={!glassEnabled}
+                aria-label="Прозрачность стеклянных панелей"
+                value={transparencyPct}
                 onChange={(e) => {
-                  const v = Number(e.target.value)
-                  setWpGlassDraft(v)
-                  scheduleAppearancePatch({ wallpaperGlassOpacity: v })
+                  const nextTransparency = Number(e.target.value)
+                  const nextOpacity = Math.max(25, Math.min(95, 100 - nextTransparency))
+                  setWpGlassDraft(nextOpacity)
+                  scheduleAppearancePatch({ wallpaperGlassOpacity: nextOpacity })
                 }}
                 onPointerUp={flushPendingAppearancePatch}
-                className="w-full accent-[var(--valtis-primary)]"
+                className="w-full accent-[var(--valtis-primary)] disabled:opacity-40"
               />
+              {glassEnabled && (
+                <div className="flex items-center gap-1 pt-0.5">
+                  {[
+                    { label: 'Легкая', op: 84 },
+                    { label: 'Баланс', op: 68 },
+                    { label: 'Стекло', op: 44 },
+                  ].map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => {
+                        setWpGlassDraft(preset.op)
+                        void updateAppearance({ wallpaperGlassOpacity: preset.op })
+                      }}
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-mono border transition-colors ${
+                        Math.abs(wpGlassDraft - preset.op) <= 4
+                          ? 'bg-[rgb(var(--valtis-primary-rgb)/0.18)] border-[rgb(var(--valtis-primary-rgb)/0.55)] text-[#F8FAFC]'
+                          : 'bg-[#0B0E13]/80 border-white/10 text-[#94A3B8] hover:text-[#F8FAFC]'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="space-y-1">
@@ -1026,7 +1081,7 @@ export const CustomizationTab: React.FC = () => {
           <div className="text-[11px] text-[#94A3B8]">Поведение клика по локации в списке серверов</div>
           <div className="grid grid-cols-1 gap-2">
             {CLICK_ACTION_OPTIONS.map((opt) => {
-              const active = (clientSettings?.locationClickAction || 'always_connect') === opt.id
+              const active = (clientSettings?.locationClickAction || 'switch_when_connected') === opt.id
               return (
                 <button
                   key={opt.id}

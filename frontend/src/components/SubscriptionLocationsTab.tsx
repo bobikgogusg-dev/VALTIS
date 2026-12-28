@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
-import { CheckCircle2, Clock, Database, KeyRound, RefreshCw, RotateCcw, Server, ShieldAlert, Trash2 } from 'lucide-react'
+import { CheckCircle2, Clock, Database, HelpCircle, KeyRound, RefreshCw, RotateCcw, Server, ShieldAlert, Trash2 } from 'lucide-react'
 import {
   GetKeyAndLocationSummary,
   RefreshSubscriptions,
@@ -9,6 +9,7 @@ import type { KeyAndLocationSummary } from '../../wailsjs/valtis-next/backend/co
 import { useServersStore } from '../stores/useServersStore'
 import { useSettingsStore } from '../stores/useSettingsStore'
 import { stripFlagEmojis } from './ServerIcon'
+import { Tooltip } from './ui/Tooltip'
 
 function formatBytesGB(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 Б'
@@ -21,11 +22,13 @@ function formatBytesGB(bytes: number): string {
 
 export const SubscriptionLocationsTab: React.FC = () => {
   const [summary, setSummary] = useState<KeyAndLocationSummary | null>(null)
-  const [statusFilter, setStatusFilter] = useState<'all' | 'alive' | 'dead' | 'unknown'>('all')
+  const [statusFilter, setStatusFilter] = useState<'all' | 'alive' | 'inconclusive' | 'dead' | 'unknown'>('all')
   const [busyRefresh, setBusyRefresh] = useState(false)
   const [busyRestoreId, setBusyRestoreId] = useState('')
+  const [repingId, setRepingId] = useState('')
   const [notice, setNotice] = useState('')
   const syncServers = useServersStore((s) => s.sync)
+  const startQuickPingForProfile = useServersStore((s) => s.startQuickPingForProfile)
   const hideServerIPs = useSettingsStore((s) => s.settings?.hideServerIps !== false)
 
   const load = useCallback(async () => {
@@ -68,6 +71,16 @@ export const SubscriptionLocationsTab: React.FC = () => {
       setNotice(e instanceof Error ? e.message : String(e))
     } finally {
       setBusyRestoreId('')
+    }
+  }
+
+  const handleRepingOne = async (id: string) => {
+    setRepingId(id)
+    try {
+      await startQuickPingForProfile(id, true)
+      await load()
+    } finally {
+      setRepingId('')
     }
   }
 
@@ -163,10 +176,12 @@ export const SubscriptionLocationsTab: React.FC = () => {
                       <span>{k.usedPercent.toFixed(1)}%</span>
                     </div>
                     <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
-                      <div
-                        className={`h-full rounded-full ${k.usedPercent > 85 ? 'bg-[#F59E0B]' : 'bg-[#00FFFF]'}`}
-                        style={{ width: `${Math.min(100, Math.max(2, k.usedPercent))}%` }}
-                      />
+                      {k.usedBytes > 0 && (
+                        <div
+                          className={`h-full rounded-full ${k.usedPercent > 85 ? 'bg-[#F59E0B]' : 'bg-[#00FFFF]'}`}
+                          style={{ width: `${Math.min(100, Math.max(1.5, k.usedPercent))}%` }}
+                        />
+                      )}
                     </div>
                   </div>
                 )}
@@ -196,6 +211,7 @@ export const SubscriptionLocationsTab: React.FC = () => {
               [
                 { id: 'all', label: `Все (${summary?.totalLocations ?? 0})` },
                 { id: 'alive', label: `Работают (${summary?.aliveLocations ?? 0})` },
+                { id: 'inconclusive', label: `Таймаут / ? (${summary?.inconclusiveLocations ?? 0})` },
                 { id: 'dead', label: `Недоступны (${summary?.deadLocations ?? 0})` },
                 { id: 'unknown', label: `Не проверены (${summary?.unknownLocations ?? 0})` },
               ] as const
@@ -233,9 +249,11 @@ export const SubscriptionLocationsTab: React.FC = () => {
                       className={`inline-block w-2 h-2 rounded-full shrink-0 ${
                         loc.status === 'alive'
                           ? 'bg-valtis-mint'
-                          : loc.status === 'dead'
-                            ? 'bg-red-400'
-                            : 'bg-slate-500'
+                          : loc.status === 'inconclusive'
+                            ? 'bg-amber-400'
+                            : loc.status === 'dead'
+                              ? 'bg-red-400'
+                              : 'bg-slate-500'
                       }`}
                     />
                     <span className="font-medium text-white truncate">{stripFlagEmojis(loc.name)}</span>
@@ -253,7 +271,7 @@ export const SubscriptionLocationsTab: React.FC = () => {
                       </span>
                     ))}
                   </div>
-                  <div className="flex items-center gap-2 mt-0.5 font-mono text-[10px] text-slate-400">
+                  <div className="flex items-center gap-2 mt-0.5 font-mono text-[10px] text-slate-400 flex-wrap">
                     <span className="text-valtis-cyan/90 uppercase">{loc.protocol}</span>
                     <span>
                       {hideServerIPs && loc.address && !loc.address.includes('скрыт') ? 'IP скрыт' : loc.address || 'IP скрыт'}
@@ -261,26 +279,47 @@ export const SubscriptionLocationsTab: React.FC = () => {
                     {loc.lastWorkedText && (
                       <span className="text-valtis-mint/80">· {loc.lastWorkedText}</span>
                     )}
+                    {loc.statusReason && loc.status !== 'alive' && (
+                      <span className={loc.status === 'dead' ? 'text-red-300/90' : 'text-amber-300/90'}>
+                        · {loc.statusReason}
+                      </span>
+                    )}
                   </div>
                 </div>
 
-                <div className="shrink-0 text-right font-mono text-[11px]">
-                  <div
-                    className={
-                      loc.status === 'alive'
-                        ? 'text-valtis-mint flex items-center gap-1 justify-end'
-                        : loc.status === 'dead'
-                          ? 'text-red-400 flex items-center gap-1 justify-end'
-                          : 'text-slate-400'
-                    }
-                  >
-                    {loc.status === 'alive' && <CheckCircle2 className="w-3 h-3" />}
-                    {loc.status === 'dead' && <ShieldAlert className="w-3 h-3" />}
-                    <span>{loc.statusLabel}</span>
+                <div className="shrink-0 text-right font-mono text-[11px] flex items-center gap-2">
+                  <div>
+                    <div
+                      className={
+                        loc.status === 'alive'
+                          ? 'text-valtis-mint flex items-center gap-1 justify-end'
+                          : loc.status === 'inconclusive'
+                            ? 'text-amber-300 flex items-center gap-1 justify-end'
+                            : loc.status === 'dead'
+                              ? 'text-red-400 flex items-center gap-1 justify-end'
+                              : 'text-slate-400'
+                      }
+                    >
+                      {loc.status === 'alive' && <CheckCircle2 className="w-3 h-3" />}
+                      {loc.status === 'inconclusive' && <HelpCircle className="w-3 h-3" />}
+                      {loc.status === 'dead' && <ShieldAlert className="w-3 h-3" />}
+                      <span>{loc.statusLabel}</span>
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      {loc.latencyMs > 0 ? `${loc.latencyMs} ms` : '--'}
+                    </div>
                   </div>
-                  <div className="text-[10px] text-slate-400">
-                    {loc.latencyMs > 0 ? `${loc.latencyMs} ms` : '--'}
-                  </div>
+                  <Tooltip content="Перепроверить эту локацию прямо сейчас" side="left">
+                    <button
+                      type="button"
+                      disabled={repingId === loc.id}
+                      aria-label={`Перепроверить ${stripFlagEmojis(loc.name)}`}
+                      onClick={() => void handleRepingOne(loc.id)}
+                      className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.12] border border-white/10 text-slate-300 hover:text-white disabled:opacity-45"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${repingId === loc.id ? 'animate-spin text-valtis-cyan' : ''}`} />
+                    </button>
+                  </Tooltip>
                 </div>
               </div>
             ))

@@ -1724,8 +1724,8 @@ export function SetLanguage(lang: string): $CancellablePromise<string> {
 
 /**
  * SetLocationClickAction configures what happens on single click on a location in the list:
- *   - "always_connect" (default): 1 click connects (if VPN off) or switches server immediately (if VPN on)
- *   - "switch_when_connected": 1 click switches server when VPN is on; when off only highlights
+ *   - "switch_when_connected" (default): 1 click selects when VPN is off (connect via button); switches immediately when VPN is on
+ *   - "always_connect": 1 click connects (if VPN off) or switches server immediately (if VPN on)
  *   - "select_only": 1 click only highlights (double click or Connect button dials)
  */
 export function SetLocationClickAction(action: string): $CancellablePromise<$models.ClientSettings> {

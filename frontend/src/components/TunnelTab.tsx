@@ -3,11 +3,15 @@ import {
   Activity,
   AlertTriangle,
   CheckCircle2,
+  Copy,
+  Globe,
+  Layers,
   Lock,
   Save,
   Shield,
   ShieldAlert,
   ShieldOff,
+  Sparkles,
   Wifi,
   Wrench,
   XCircle,
@@ -33,6 +37,7 @@ import { LANShareModal } from './LANShareModal'
 import { RadioDot, TactileButton, ToggleSwitch } from './ui/Controls'
 import { useConnectionStore } from '../stores/useConnectionStore'
 import { useSettingsStore } from '../stores/useSettingsStore'
+import { copyWithToast } from '../utils/clipboard'
 
 const PROXY_ONLY_MODES = new Set<TunnelMode>([
   TunnelMode.ModeSOCKS5,
@@ -218,6 +223,92 @@ export const TunnelTab: React.FC = () => {
           ? KillSwitchSupportLevel.KillSwitchFull
           : KillSwitchSupportLevel.KillSwitchNone
 
+  const applyQuickPreset = (preset: 'auto' | 'ordinary_proxy' | 'tun' | 'hybrid' | 'local_ports') => {
+    if (!draft) return
+    setNotice('')
+    setError('')
+    const canTun = Boolean(tunSvc?.canUseTun) && !extWarn?.detected && status?.conflictKind !== 'tun' && isModeAllowed(TunnelMode.ModeTUN)
+    if (preset === 'auto') {
+      if (canTun) {
+        setDraft(TunnelConfig.createFrom({ ...draft, mode: TunnelMode.ModeTUN, tunStack: 'mixed', strictRoute: true, autoRoute: true }))
+        setNotice('Авто-пресет выбрал TUN (служба активна, конфликтов нет). Нажмите «Применить».')
+      } else {
+        setDraft(
+          TunnelConfig.createFrom({
+            ...draft,
+            mode: TunnelMode.ModeMixed,
+            mixed: { enableTun: false, enableSocks5: true, enableHttp: true, enableSystemProxy: true },
+          }),
+        )
+        setNotice('Авто-пресет выбрал Обычный Прокси без TUN (SysProxy + HTTP + SOCKS5) для работы без конфликтов. Нажмите «Применить».')
+      }
+      return
+    }
+    if (preset === 'ordinary_proxy') {
+      setDraft(
+        TunnelConfig.createFrom({
+          ...draft,
+          mode: TunnelMode.ModeMixed,
+          mixed: { enableTun: false, enableSocks5: true, enableHttp: true, enableSystemProxy: true },
+        }),
+      )
+      setNotice('Выбран Обычный Прокси (без TUN): системный прокси ОС + HTTP + SOCKS5 без виртуального адаптера. Нажмите «Применить».')
+      return
+    }
+    if (preset === 'tun') {
+      if (!isModeAllowed(TunnelMode.ModeTUN)) return
+      setDraft(TunnelConfig.createFrom({ ...draft, mode: TunnelMode.ModeTUN }))
+      return
+    }
+    if (preset === 'hybrid') {
+      if (!isModeAllowed(TunnelMode.ModeMixed)) return
+      setDraft(
+        TunnelConfig.createFrom({
+          ...draft,
+          mode: TunnelMode.ModeMixed,
+          mixed: { enableTun: true, enableSocks5: true, enableHttp: true, enableSystemProxy: false },
+        }),
+      )
+      return
+    }
+    if (preset === 'local_ports') {
+      setDraft(
+        TunnelConfig.createFrom({
+          ...draft,
+          mode: TunnelMode.ModeMixed,
+          mixed: { enableTun: false, enableSocks5: true, enableHttp: true, enableSystemProxy: false },
+        }),
+      )
+      setNotice('Выбраны только локальные порты SOCKS5 + HTTP (без TUN и без перехвата всей ОС). Нажмите «Применить».')
+    }
+  }
+
+  const formatModeDesc = (m: { id: TunnelMode; description: string }) => {
+    const sPort = numInputs.socks5 || String(draft?.socks5Port || 20808)
+    const hPort = numInputs.http || String(draft?.httpPort || 20809)
+    if (m.id === TunnelMode.ModeSOCKS5) {
+      return `Локальный SOCKS5-сервер (TCP + UDP Associate, 127.0.0.1:${sPort}) без виртуального TUN-адаптера. Для Telegram, браузеров и отдельных приложений.`
+    }
+    if (m.id === TunnelMode.ModeHTTP) {
+      return `Локальный HTTP/HTTPS CONNECT прокси (127.0.0.1:${hPort}) без TUN. Для браузеров, curl, IDE и терминала.`
+    }
+    if (m.id === TunnelMode.ModeMixed) {
+      return `Гибкий комбинированный режим: Обычный прокси без TUN (SysProxy + SOCKS5 :${sPort} + HTTP :${hPort}), только порты, или Гибрид с TUN.`
+    }
+    return m.description
+  }
+
+  const activePresetId =
+    draft.mode === TunnelMode.ModeTUN
+      ? 'tun'
+      : draft.mode === TunnelMode.ModeMixed && !draft.mixed?.enableTun && draft.mixed?.enableSystemProxy
+        ? 'ordinary_proxy'
+        : draft.mode === TunnelMode.ModeMixed && draft.mixed?.enableTun
+          ? 'hybrid'
+          : draft.mode === TunnelMode.ModeMixed && !draft.mixed?.enableTun && !draft.mixed?.enableSystemProxy
+            ? 'local_ports'
+            : ''
+
   return (
     <div className="space-y-6 text-xs">
       {/* Kill Switch Drop Confirmation Modal */}
@@ -398,6 +489,114 @@ export const TunnelTab: React.FC = () => {
         </div>
       )}
 
+      {/* Happ-style 1-Click Quick Tunnel & Ordinary Proxy Presets */}
+      <div className="vt-panel rounded-xl p-3.5 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#F8FAFC]">
+            <Sparkles className="w-3.5 h-3.5 text-[var(--valtis-primary)]" strokeWidth={1.7} />
+            <span>Быстрый выбор режима (как в Happ: Авто, Обычный Прокси без TUN, Полный TUN)</span>
+          </div>
+          <span className="text-[10px] font-mono text-[#94A3B8]">
+            {draft.mode === TunnelMode.ModeTUN || (draft.mode === TunnelMode.ModeMixed && draft.mixed?.enableTun)
+              ? 'Активен TUN-слой'
+              : 'Режим Прокси (без TUN)'}
+          </span>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+          {[
+            {
+              id: 'auto' as const,
+              title: 'Авто (умный)',
+              badge: 'AUTO',
+              desc: 'Сам выберет TUN или Обычный Прокси при конфликте',
+            },
+            {
+              id: 'ordinary_proxy' as const,
+              title: 'Обычный Прокси',
+              badge: 'Без TUN',
+              desc: 'SysProxy ОС + HTTP + SOCKS5 без адаптера и прав админа',
+            },
+            {
+              id: 'tun' as const,
+              title: 'Полный VPN (TUN)',
+              badge: 'Весь ПК',
+              desc: 'Весь трафик TCP/UDP + игры + Kill Switch',
+            },
+            {
+              id: 'hybrid' as const,
+              title: 'Гибрид TUN+Прокси',
+              badge: 'Mixed',
+              desc: 'TUN для всей ОС + локальные порты SOCKS5/HTTP',
+            },
+            {
+              id: 'local_ports' as const,
+              title: 'Только порты',
+              badge: 'Локально',
+              desc: 'Только SOCKS5 + HTTP для Telegram/браузера без ОС',
+            },
+          ].map((p) => {
+            const isSel = activePresetId === p.id
+            return (
+              <button
+                key={p.id}
+                type="button"
+                disabled={status.providerLocked}
+                onClick={() => applyQuickPreset(p.id)}
+                className={`text-left p-2.5 rounded-lg border transition-all disabled:opacity-45 ${
+                  isSel
+                    ? 'bg-[rgb(var(--valtis-primary-rgb)/0.14)] border-[rgb(var(--valtis-primary-rgb)/0.55)]'
+                    : 'vt-panel-inset hover:border-white/25'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[11px] font-semibold text-[#F8FAFC] truncate">{p.title}</span>
+                  <span className="px-1 py-0.5 rounded bg-white/[0.06] font-mono text-[9px] text-[var(--valtis-primary)] shrink-0">
+                    {p.badge}
+                  </span>
+                </div>
+                <div className="text-[10px] text-[#94A3B8] mt-1 leading-snug">{p.desc}</div>
+              </button>
+            )
+          })}
+        </div>
+
+        {/* Ready-to-copy local Ordinary Proxy endpoints */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-white/[0.06] text-[10px] font-mono">
+          <span className="text-[#94A3B8] flex items-center gap-1.5">
+            <Globe className="w-3 h-3 text-[var(--valtis-primary)]" />
+            Локальные адреса обычного прокси:
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() =>
+                void copyWithToast(
+                  `socks5://${draft.allowLan ? '127.0.0.1' : draft.bindAddr || '127.0.0.1'}:${numInputs.socks5 || draft.socks5Port || 20808}`,
+                  'SOCKS5 адрес',
+                )
+              }
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-[#E2E8F0]"
+            >
+              <Copy className="w-2.5 h-2.5 text-[var(--valtis-primary)]" />
+              <span>SOCKS5 :{numInputs.socks5 || draft.socks5Port || 20808}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                void copyWithToast(
+                  `http://${draft.allowLan ? '127.0.0.1' : draft.bindAddr || '127.0.0.1'}:${numInputs.http || draft.httpPort || 20809}`,
+                  'HTTP Proxy адрес',
+                )
+              }
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-[#E2E8F0]"
+            >
+              <Copy className="w-2.5 h-2.5 text-[var(--valtis-primary)]" />
+              <span>HTTP :{numInputs.http || draft.httpPort || 20809}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
       {/* 6 Modes Sculpted Radio List */}
       <div className="vt-panel rounded-xl divide-y divide-white/[0.07] overflow-hidden">
         {(status.modes || []).map((m) => {
@@ -448,19 +647,19 @@ export const TunnelTab: React.FC = () => {
                       </span>
                     </div>
                   </div>
-                  <p className="text-[11px] text-[#94A3B8] mt-0.5">{m.description}</p>
+                  <p className="text-[11px] text-[#94A3B8] mt-0.5">{formatModeDesc(m)}</p>
                 </div>
               </button>
 
               {/* Inline Mixed Sub-Switches */}
               {isMixedSelected && (
-                <div className="px-4 py-3 pl-11 border-t border-white/[0.06] bg-[#0B0E13] grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="px-4 py-3 pl-11 border-t border-white/[0.06] vt-panel-inset grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {(
                     [
                       { key: 'enableTun', label: 'TUN интерфейс (Admin, Kill Switch)' },
-                      { key: 'enableSocks5', label: `SOCKS5 вход (:${draft.socks5Port})` },
-                      { key: 'enableHttp', label: `HTTP Proxy (:${draft.httpPort})` },
-                      { key: 'enableSystemProxy', label: 'Windows System Proxy (WinINET)' },
+                      { key: 'enableSocks5', label: `SOCKS5 вход (:${numInputs.socks5 || draft.socks5Port})` },
+                      { key: 'enableHttp', label: `HTTP Proxy (:${numInputs.http || draft.httpPort})` },
+                      { key: 'enableSystemProxy', label: 'Обычный Системный прокси ОС (без TUN)' },
                     ] as const
                   ).map((opt) => (
                     <div key={opt.key} className="flex items-center justify-between gap-2">
@@ -544,6 +743,77 @@ export const TunnelTab: React.FC = () => {
                 className="vt-input w-full px-2.5 py-1.5 font-mono"
               />
             </label>
+          </div>
+
+          {/* Happ-style Advanced TUN Engine Options (Stack, Strict Route, Auto Route, MTU presets) */}
+          <div className="px-4 py-3 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#E2E8F0]">
+                <Layers className="w-3.5 h-3.5 text-[var(--valtis-primary)]" strokeWidth={1.7} />
+                <span>Параметры TUN-движка (как в Happ / sing-box)</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1">
+                <span className="text-[10px] font-mono text-[#94A3B8] mr-1">MTU:</span>
+                {[
+                  { label: 'Авто 1420', val: '1420' },
+                  { label: 'Ethernet 1500', val: '1500' },
+                  { label: 'Wi-Fi/ТСПУ 1380', val: '1380' },
+                  { label: 'LTE 1280', val: '1280' },
+                ].map((mp) => (
+                  <button
+                    key={mp.val}
+                    type="button"
+                    onClick={() => setNumInputs((s) => ({ ...s, mtu: mp.val }))}
+                    className={`px-1.5 py-0.5 rounded font-mono text-[10px] border transition-colors ${
+                      numInputs.mtu === mp.val
+                        ? 'bg-[rgb(var(--valtis-primary-rgb)/0.16)] border-[rgb(var(--valtis-primary-rgb)/0.5)] text-[var(--valtis-primary)]'
+                        : 'bg-white/[0.04] border-white/10 text-[#94A3B8] hover:text-white'
+                    }`}
+                  >
+                    {mp.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <label className="space-y-1">
+                <span className="text-[10px] font-mono text-[#94A3B8]">Стек TUN (TCP/UDP)</span>
+                <select
+                  value={draft.tunStack || 'mixed'}
+                  onChange={(e) => setDraft(TunnelConfig.createFrom({ ...draft, tunStack: e.target.value }))}
+                  className="vt-input w-full px-2.5 py-1.5 font-mono text-[11px] bg-[#0B0E13]"
+                >
+                  <option value="mixed">Авто / Mixed (рекомендуется)</option>
+                  <option value="gvisor">gVisor (макс. стабильность)</option>
+                  <option value="system">System (макс. скорость)</option>
+                </select>
+              </label>
+
+              <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg vt-panel-inset">
+                <div>
+                  <div className="text-[11px] text-[#F1F5F9] font-medium">Strict Route</div>
+                  <div className="text-[10px] text-[#94A3B8]">Строгий захват маршрутов TUN</div>
+                </div>
+                <ToggleSwitch
+                  checked={draft.strictRoute !== false}
+                  ariaLabel="Strict Route"
+                  onChange={(checked) => setDraft(TunnelConfig.createFrom({ ...draft, strictRoute: checked }))}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg vt-panel-inset">
+                <div>
+                  <div className="text-[11px] text-[#F1F5F9] font-medium">Auto Route</div>
+                  <div className="text-[10px] text-[#94A3B8]">Авто-таблица маршрутов ОС</div>
+                </div>
+                <ToggleSwitch
+                  checked={draft.autoRoute !== false}
+                  ariaLabel="Auto Route"
+                  onChange={(checked) => setDraft(TunnelConfig.createFrom({ ...draft, autoRoute: checked }))}
+                />
+              </div>
+            </div>
           </div>
 
           <div className="px-4 py-3 grid grid-cols-1 sm:grid-cols-3 gap-3">

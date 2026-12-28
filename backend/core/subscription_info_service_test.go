@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"valtis-next/backend/custom"
+	"valtis-next/backend/probe"
 )
 
 func TestGetKeyAndLocationSummary(t *testing.T) {
@@ -38,10 +39,26 @@ func TestGetKeyAndLocationSummary(t *testing.T) {
 	}
 	svc.profiles = []Profile{
 		{ID: "p1", SubID: "sub-1", Name: "Warsaw Fast", Protocol: "valtis-aegis", Address: "1.2.3.4", Port: 443, LatencyMs: 42},
-		{ID: "p2", SubID: "sub-1", Name: "Dead Node", Protocol: "vless", Address: "192.0.2.1", Port: 443, LatencyMs: -1},
+		{ID: "p2", SubID: "sub-1", Name: "Timeout Node", Protocol: "vless", Address: "192.0.2.1", Port: 443, LatencyMs: -1},
 		{ID: "p3", SubID: "sub-1", Name: "Fresh Node", Protocol: "anytls", Address: "5.6.7.8", Port: 443, LatencyMs: 0},
+		{ID: "p4", SubID: "sub-1", Name: "Confirmed Refused", Protocol: "vless", Address: "192.0.2.9", Port: 443, LatencyMs: -1},
 	}
 	svc.mu.Unlock()
+	svc.ensureProbeEngine()
+	// Timeout without refusal MUST be classified as inconclusive (NEVER "dead" / "мертва")
+	svc.probeOrch.RecordQuickResult(probe.QuickResult{
+		LocationID: "p2",
+		Status:     probe.QuickStatusTimeout,
+		LatencyMs:  -1,
+		ErrorCode:  "timeout",
+	})
+	// Confirmed connection refused MUST be classified as dead with concrete evidence reason
+	svc.probeOrch.RecordQuickResult(probe.QuickResult{
+		LocationID: "p4",
+		Status:     probe.QuickStatusError,
+		LatencyMs:  -1,
+		ErrorCode:  "connection refused",
+	})
 
 	if _, err := svc.SetLocationOverride("p1", custom.LocationOverride{
 		CustomName: "Варшава VIP",
@@ -61,15 +78,21 @@ func TestGetKeyAndLocationSummary(t *testing.T) {
 	if !sum.Keys[1].IsExpired || sum.Keys[1].DaysRemaining != 0 {
 		t.Fatalf("expected key[1] expired, got %+v", sum.Keys[1])
 	}
-	if sum.TotalLocations != 3 || sum.AliveLocations != 1 || sum.DeadLocations != 1 || sum.UnknownLocations != 1 {
-		t.Fatalf("unexpected health breakdown: total=%d alive=%d dead=%d unknown=%d",
-			sum.TotalLocations, sum.AliveLocations, sum.DeadLocations, sum.UnknownLocations)
+	if sum.TotalLocations != 4 || sum.AliveLocations != 1 || sum.InconclusiveLocations != 1 || sum.DeadLocations != 1 || sum.UnknownLocations != 1 {
+		t.Fatalf("unexpected health breakdown: total=%d alive=%d inconclusive=%d dead=%d unknown=%d",
+			sum.TotalLocations, sum.AliveLocations, sum.InconclusiveLocations, sum.DeadLocations, sum.UnknownLocations)
 	}
-	if sum.Locations[0].Name != "Варшава VIP" || sum.Locations[0].Status != "alive" || sum.Locations[0].StatusLabel != "жива" {
+	if sum.Locations[0].Name != "Варшава VIP" || sum.Locations[0].Status != "alive" || sum.Locations[0].StatusLabel != "работает" {
 		t.Fatalf("expected custom rename + alive status, got %+v", sum.Locations[0])
 	}
-	if sum.Locations[1].Status != "dead" || sum.Locations[2].Status != "unknown" {
-		t.Fatalf("unexpected statuses: %+v / %+v", sum.Locations[1], sum.Locations[2])
+	if sum.Locations[1].Status != "inconclusive" || strings.Contains(sum.Locations[1].StatusLabel, "мертв") {
+		t.Fatalf("timeout node MUST be inconclusive, never dead/мертва: %+v", sum.Locations[1])
+	}
+	if sum.Locations[2].Status != "unknown" {
+		t.Fatalf("expected fresh node unknown, got %+v", sum.Locations[2])
+	}
+	if sum.Locations[3].Status != "dead" || sum.Locations[3].StatusReason == "" {
+		t.Fatalf("expected confirmed refused node dead with concrete reason, got %+v", sum.Locations[3])
 	}
 }
 

@@ -62,36 +62,36 @@ func AllModes() []ModeInfo {
 		},
 		{
 			ID:                ModeSOCKS5,
-			Name:              "SOCKS5 прокси",
+			Name:              "SOCKS5 прокси (без TUN)",
 			ShortLabel:        "SOCKS5",
-			Description:       "Локальный SOCKS5-сервер (TCP + UDP Associate, порт 1080) для Telegram, браузеров и отдельных приложений. Права администратора не требуются.",
+			Description:       "Локальный SOCKS5-сервер (TCP + UDP Associate) для Telegram, браузеров и отдельных приложений без виртуального адаптера. Права администратора не требуются.",
 			RequiresAdmin:     false,
 			KillSwitchSupport: KillSwitchNone,
 			Warning:           "Kill Switch НЕ работает в режиме SOCKS5: приложения без прокси ходят напрямую.",
 		},
 		{
 			ID:                ModeHTTP,
-			Name:              "HTTP / HTTPS прокси",
+			Name:              "HTTP / HTTPS прокси (без TUN)",
 			ShortLabel:        "HTTP",
-			Description:       "Локальный HTTP CONNECT прокси (порт 8080) для браузеров, curl, IDE и терминала. Права администратора не требуются.",
+			Description:       "Локальный HTTP CONNECT прокси для браузеров, curl, IDE и терминала без виртуального адаптера. Права администратора не требуются.",
 			RequiresAdmin:     false,
 			KillSwitchSupport: KillSwitchNone,
 			Warning:           "Kill Switch НЕ работает в режиме HTTP: UDP-трафик и приложения без прокси не защищены.",
 		},
 		{
 			ID:                ModeSystemProxy,
-			Name:              "Системный прокси (WinINET)",
+			Name:              "Обычный системный прокси ОС (без TUN)",
 			ShortLabel:        "SysProxy",
-			Description:       "Автоматически прописывает локальный HTTP-прокси в настройках Windows (Chrome, Edge, системные приложения) и восстанавливает их при отключении.",
+			Description:       "Работает как обычный прокси без TUN-адаптера и без прав админа: автоматически прописывает локальный HTTP-прокси в ОС (Chrome, Edge, Яндекс, системные программы) и чисто возвращает настройки при отключении.",
 			RequiresAdmin:     false,
 			KillSwitchSupport: KillSwitchNone,
-			Warning:           "Kill Switch НЕ работает в режиме System Proxy: часть программ игнорирует системный прокси Windows.",
+			Warning:           "Kill Switch НЕ работает в режиме System Proxy: часть программ игнорирует системный прокси ОС.",
 		},
 		{
 			ID:                ModeMixed,
-			Name:              "Mixed (комбинированный)",
+			Name:              "Mixed (комбинированный: Обычный прокси / TUN + порты)",
 			ShortLabel:        "Mixed",
-			Description:       "Одновременный запуск выбранных режимов (например, TUN + SOCKS5 :1080 + HTTP :8080) для максимальной совместимости.",
+			Description:       "Гибкий запуск любых нужных входов одновременно: Обычный прокси без TUN (SysProxy + SOCKS5 + HTTP), только локальные порты, или Гибрид (TUN + SOCKS5 + HTTP).",
 			RequiresAdmin:     false,
 			KillSwitchSupport: KillSwitchFull,
 		},
@@ -149,20 +149,28 @@ type TunnelConfig struct {
 	Username     string                `json:"username,omitempty"`
 	Password     string                `json:"password,omitempty"`
 	MTU          int                   `json:"mtu"`
+	TUNStack     string                `json:"tunStack,omitempty"`    // "mixed" (default/auto) | "gvisor" | "system"
+	StrictRoute  *bool                 `json:"strictRoute,omitempty"` // default true (Happ-style strict TUN routing)
+	AutoRoute    *bool                 `json:"autoRoute,omitempty"`   // default true (auto OS route table for TUN)
 	Mixed        MixedOptions          `json:"mixed"`
 	ProfileModes map[string]TunnelMode `json:"profileModes,omitempty"`
 }
 
 // DefaultConfig returns safe defaults (TUN primary, localhost-only bind, standard ports).
 func DefaultConfig() TunnelConfig {
+	defStrict := true
+	defAuto := true
 	return TunnelConfig{
-		Mode:       ModeTUN,
-		SOCKS5Port: 1080,
-		HTTPPort:   8080,
-		TProxyPort: 1081,
-		BindAddr:   "127.0.0.1",
-		AllowLAN:   false,
-		MTU:        1420,
+		Mode:        ModeTUN,
+		SOCKS5Port:  1080,
+		HTTPPort:    8080,
+		TProxyPort:  1081,
+		BindAddr:    "127.0.0.1",
+		AllowLAN:    false,
+		MTU:         1420,
+		TUNStack:    "mixed",
+		StrictRoute: &defStrict,
+		AutoRoute:   &defAuto,
 		Mixed: MixedOptions{
 			EnableTUN:         true,
 			EnableSOCKS5:      true,
@@ -226,6 +234,20 @@ func (c *TunnelConfig) NormalizeAndValidate() error {
 	}
 	if c.MTU < 576 || c.MTU > 9000 {
 		return fmt.Errorf("tunnel: mtu %d out of range [576..9000]", c.MTU)
+	}
+	switch strings.ToLower(strings.TrimSpace(c.TUNStack)) {
+	case "mixed", "gvisor", "system":
+		c.TUNStack = strings.ToLower(strings.TrimSpace(c.TUNStack))
+	default:
+		c.TUNStack = "mixed"
+	}
+	if c.StrictRoute == nil {
+		v := true
+		c.StrictRoute = &v
+	}
+	if c.AutoRoute == nil {
+		v := true
+		c.AutoRoute = &v
 	}
 	if c.ProfileModes == nil {
 		c.ProfileModes = map[string]TunnelMode{}

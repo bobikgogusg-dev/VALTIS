@@ -684,15 +684,16 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
               <div>
                 <div className="text-[#F8FAFC] font-medium">Режим фрагментации пакетов</div>
                 <div className="text-[11px] text-[#94A3B8]">
-                  Stealth (40-90 байт, 10-35мс) подходит большинству провайдеров; Aggressive (10-30 байт, 5-20мс) для жесткого ТСПУ.
+                  Авто сам подбирает безопасную фрагментацию под провайдера; Stealth (40-90б) и Aggressive (10-30б) или ручные пресеты ниже.
                 </div>
               </div>
               <SegmentControl
-                value={(activeCfg.fragmentMode || 'stealth') as 'off' | 'stealth' | 'aggressive'}
+                value={(activeCfg.fragmentMode || 'auto') as 'auto' | 'off' | 'stealth' | 'aggressive'}
                 options={[
-                  { id: 'off', label: 'Off' },
+                  { id: 'auto', label: 'Авто' },
                   { id: 'stealth', label: 'Stealth' },
                   { id: 'aggressive', label: 'Aggressive' },
+                  { id: 'off', label: 'Off' },
                 ]}
                 onChange={(m) => {
                   const next: SubscriptionTSPUConfig = {
@@ -700,11 +701,55 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
                     fragmentMode: m,
                     fragmentLength: m === 'aggressive' ? '10-30' : '40-90',
                     fragmentDelay: m === 'aggressive' ? '5-20' : '10-35',
+                    packetsMode: m === 'auto' ? 'auto' : activeCfg.packetsMode || 'auto',
                   }
                   setDraftTSPU(next)
                   void saveTSPUConfig(next)
                 }}
               />
+            </div>
+
+            {/* Wide Manual Carrier & TSPU Presets */}
+            <div className="px-4 py-2.5 flex flex-wrap items-center gap-1.5 bg-white/[0.015]">
+              <span className="text-[10px] font-mono text-[#94A3B8] mr-1">Пресеты ТСПУ:</span>
+              {[
+                { label: 'Авто-баланс', mode: 'auto', len: '40-90', delay: '10-35', pkts: 'auto' },
+                { label: 'МТС / МегаФон (30-70б)', mode: 'stealth', len: '30-70', delay: '8-25', pkts: '1-3' },
+                { label: 'Билайн / Т2 (20-50б)', mode: 'stealth', len: '20-50', delay: '6-20', pkts: '1-3' },
+                { label: 'Ростелеком (40-90б)', mode: 'stealth', len: '40-90', delay: '10-35', pkts: 'auto' },
+                { label: 'Жесткий ТСПУ (10-30б)', mode: 'aggressive', len: '10-30', delay: '5-18', pkts: '1-3' },
+                { label: 'Мягкий (60-120б)', mode: 'stealth', len: '60-120', delay: '15-40', pkts: 'tlshello' },
+              ].map((pr) => {
+                const isSel =
+                  activeCfg.fragmentMode === pr.mode &&
+                  activeCfg.fragmentLength === pr.len &&
+                  activeCfg.fragmentDelay === pr.delay
+                return (
+                  <button
+                    key={pr.label}
+                    type="button"
+                    disabled={busyShield}
+                    onClick={() => {
+                      const next: SubscriptionTSPUConfig = {
+                        ...activeCfg,
+                        fragmentMode: pr.mode,
+                        fragmentLength: pr.len,
+                        fragmentDelay: pr.delay,
+                        packetsMode: pr.pkts,
+                      }
+                      setDraftTSPU(next)
+                      void saveTSPUConfig(next)
+                    }}
+                    className={`px-2 py-0.5 rounded font-mono text-[10px] border transition-colors ${
+                      isSel
+                        ? 'bg-[rgb(var(--valtis-primary-rgb)/0.16)] border-[rgb(var(--valtis-primary-rgb)/0.55)] text-[var(--valtis-primary)]'
+                        : 'bg-[#0A0E15]/80 border-white/10 text-[#CBD5E1] hover:border-white/25'
+                    }`}
+                  >
+                    {pr.label}
+                  </button>
+                )
+              })}
             </div>
 
             {/* Fine-grained 16 KB Fragmentation & XHTTP Padding parameters */}
@@ -762,10 +807,15 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
                     }}
                     className="vt-input w-full px-2 py-1.5 text-xs font-mono bg-[#0B0E13]"
                   >
-                    <option value="chrome">Chrome</option>
+                    <option value="chrome">Chrome (по умолч.)</option>
                     <option value="firefox">Firefox</option>
                     <option value="safari">Safari</option>
-                    <option value="randomized">Randomized</option>
+                    <option value="edge">Edge</option>
+                    <option value="ios">iOS (Safari Mobile)</option>
+                    <option value="android">Android (Chrome Mobile)</option>
+                    <option value="360">360 Browser</option>
+                    <option value="qq">QQ Browser</option>
+                    <option value="randomized">Randomized (случайный)</option>
                   </select>
                 </label>
               </div>

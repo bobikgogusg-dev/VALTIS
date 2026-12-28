@@ -72,23 +72,41 @@ function barSummaryText(bar: SubscriptionQuotaBar): string {
   return `${used} / ${total}`
 }
 
-function barPercent(bar: SubscriptionQuotaBar): number {
+function exactQuotaPercent(bar: SubscriptionQuotaBar): number {
   if (bar.unlimited || bar.totalBytes <= 0) {
-    return bar.usedBytes > 0 ? 18 : 6
+    return bar.usedBytes > 0 ? 18 : 0
   }
-  return Math.max(2, Math.min(100, Math.round((bar.usedBytes / bar.totalBytes) * 100)))
+  const used = Math.max(0, Number(bar.usedBytes) || 0)
+  if (used <= 0) return 0
+  return Math.max(0, Math.min(100, (used / bar.totalBytes) * 100))
+}
+
+function formatQuotaPercent(bar: SubscriptionQuotaBar): string {
+  const exact = exactQuotaPercent(bar)
+  if (exact <= 0) return '0%'
+  if (exact < 1) return '<1%'
+  return `${Math.round(exact)}%`
+}
+
+function visualBarWidth(bar: SubscriptionQuotaBar): number {
+  if (bar.unlimited || bar.totalBytes <= 0) {
+    return bar.usedBytes > 0 ? 18 : 0
+  }
+  const exact = exactQuotaPercent(bar)
+  if (exact <= 0) return 0
+  return Math.max(1.5, Math.min(100, exact))
 }
 
 function barFillClass(bar: SubscriptionQuotaBar, pct: number): string {
   if (bar.kind === 'lte') {
-    if (pct >= 85) return 'from-[#F59E0B]/24 to-[#EF4444]/30 border-r border-[#FB7185]/45'
-    return 'from-[#38BDF8]/18 to-[#00FFFF]/22 border-r border-[#00FFFF]/45'
+    if (pct >= 85) return 'from-[#F59E0B]/62 via-[#F97316]/62 to-[#EF4444]/70 border-r-2 border-[#FCA5A5] shadow-[0_0_10px_rgba(239,68,68,0.42)]'
+    return 'from-[#0284C7]/64 via-[#06B6D4]/64 to-[#22D3EE]/74 border-r-2 border-[#67E8F9] shadow-[0_0_10px_rgba(34,211,238,0.44)]'
   }
   if (!bar.unlimited && bar.totalBytes > 0) {
-    if (pct >= 90) return 'from-[#EF4444]/24 to-[#FB7185]/30 border-r border-[#FB7185]/45'
-    if (pct >= 75) return 'from-[#F59E0B]/20 to-[#FBBF24]/26 border-r border-[#FBBF24]/45'
+    if (pct >= 90) return 'from-[#DC2626]/64 via-[#EF4444]/66 to-[#FB7185]/72 border-r-2 border-[#FDA4AF] shadow-[0_0_10px_rgba(239,68,68,0.44)]'
+    if (pct >= 75) return 'from-[#D97706]/60 via-[#F59E0B]/62 to-[#FBBF24]/70 border-r-2 border-[#FDE68A] shadow-[0_0_10px_rgba(245,158,11,0.40)]'
   }
-  return 'from-[#6366F1]/22 to-[#06E5E5]/22 border-r border-[#22D3EE]/45'
+  return 'from-[#4F46E5]/64 via-[#0EA5E9]/60 to-[#06E5E5]/70 border-r-2 border-[#67E8F9] shadow-[0_0_10px_rgba(6,229,229,0.42)]'
 }
 
 export const SubscriptionQuotaBars: React.FC<SubscriptionQuotaBarsProps> = ({
@@ -108,7 +126,7 @@ export const SubscriptionQuotaBars: React.FC<SubscriptionQuotaBarsProps> = ({
         const title = b.label || (idx === 0 ? 'Основной трафик' : b.kind === 'lte' ? 'LTE трафик' : `Лимит #${idx + 1}`)
         const used = b.usedText || formatQuotaBytes(b.usedBytes)
         const total = b.unlimited || b.totalBytes <= 0 ? 'безлимит (∞)' : b.totalText || formatQuotaBytes(b.totalBytes)
-        const pctStr = !b.unlimited && b.totalBytes > 0 ? ` (${barPercent(b)}%)` : ''
+        const pctStr = !b.unlimited && b.totalBytes > 0 ? ` (${formatQuotaPercent(b)})` : ''
         return `• ${title}: ${used} / ${total}${pctStr}`
       })
       .join('\n') +
@@ -120,7 +138,9 @@ export const SubscriptionQuotaBars: React.FC<SubscriptionQuotaBarsProps> = ({
     return (
       <div className="space-y-1.5 pt-1">
         {visible.map((bar, idx) => {
-          const pct = barPercent(bar)
+          const exactPct = exactQuotaPercent(bar)
+          const widthPct = visualBarWidth(bar)
+          const pctLabel = formatQuotaPercent(bar)
           const isMain = idx === 0
           const isLTE = bar.kind === 'lte'
           return (
@@ -138,26 +158,32 @@ export const SubscriptionQuotaBars: React.FC<SubscriptionQuotaBarsProps> = ({
               )}
 
               <div
-                className={`relative flex-1 h-[22px] rounded-full overflow-hidden border ${
+                className={`relative flex-1 h-[24px] rounded-full overflow-hidden border ${
                   isLTE
-                    ? 'bg-[#0C1622] border-[#38BDF8]/40'
-                    : 'bg-[#121621] border-[#818CF8]/45'
+                    ? 'bg-[#071019]/78 border-[#38BDF8]/40'
+                    : 'bg-[#090D16]/78 border-[#818CF8]/45'
                 }`}
               >
-                <div
-                  className={`absolute inset-y-0 left-0 bg-gradient-to-r transition-all duration-300 ${barFillClass(bar, pct)}`}
-                  style={{ width: `${pct}%` }}
-                />
-                <div className="relative z-10 h-full px-3 flex items-center justify-center gap-1.5 text-[11px] font-mono font-semibold text-[#FFFFFF] tabular-nums drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
-                  {isLTE && (
-                    <span className="text-[9px] px-1 py-0.5 rounded bg-[#0C1622]/70 border border-[#38BDF8]/40 text-[#7DD3FC]">
-                      LTE
-                    </span>
-                  )}
-                  <span className="truncate">{barSummaryText(bar)}</span>
-                  {!bar.unlimited && bar.totalBytes > 0 && (
-                    <span className="text-[10px] text-[#E2E8F0]/90 hidden sm:inline">({pct}%)</span>
-                  )}
+                {widthPct > 0 && (
+                  <div
+                    className={`absolute inset-y-0 left-0 bg-gradient-to-r transition-all duration-300 ${barFillClass(bar, exactPct)}`}
+                    style={{ width: `${widthPct}%` }}
+                  >
+                    <div className="absolute inset-x-0 top-0 h-[1px] bg-white/30" />
+                  </div>
+                )}
+                <div className="relative z-10 h-full px-3 flex items-center justify-center">
+                  <div className="inline-flex items-center justify-center gap-1.5 px-2 py-0.5 rounded-full bg-[#06090F]/55 text-[11px] font-mono font-semibold text-[#FFFFFF] tabular-nums drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)] max-w-full">
+                    {isLTE && (
+                      <span className="text-[9px] px-1 py-0.5 rounded bg-[#0C1622]/85 border border-[#38BDF8]/50 text-[#7DD3FC] shrink-0">
+                        LTE
+                      </span>
+                    )}
+                    <span className="truncate">{barSummaryText(bar)}</span>
+                    {!bar.unlimited && bar.totalBytes > 0 && (
+                      <span className="text-[10px] text-[#E2E8F0] hidden sm:inline shrink-0">({pctLabel})</span>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -231,26 +257,30 @@ export const SubscriptionQuotaBars: React.FC<SubscriptionQuotaBarsProps> = ({
         </div>
         <div className={`grid gap-1.5 ${visible.length >= 3 ? 'grid-cols-1 sm:grid-cols-3' : visible.length === 2 ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'}`}>
           {visible.map((bar, idx) => {
-            const pct = barPercent(bar)
+            const exactPct = exactQuotaPercent(bar)
+            const widthPct = visualBarWidth(bar)
+            const pctLabel = formatQuotaPercent(bar)
             const title = bar.label || (idx === 0 ? 'Основной' : bar.kind === 'lte' ? 'LTE' : `Лимит ${idx + 1}`)
             const used = bar.usedText || formatQuotaBytes(bar.usedBytes)
             const total = bar.unlimited || bar.totalBytes <= 0 ? '∞' : bar.totalText || formatQuotaBytes(bar.totalBytes)
             return (
-              <div key={bar.id || idx} className="px-2.5 py-1.5 rounded-lg bg-[#0D1119] border border-white/[0.08] space-y-1">
+              <div key={bar.id || idx} className="px-2.5 py-1.5 rounded-lg vt-panel-inset space-y-1">
                 <div className="flex items-center justify-between gap-1 text-[10px] font-mono">
                   <span className="text-[#CBD5E1] font-medium truncate inline-flex items-center gap-1">
                     {bar.kind === 'lte' && <Signal className="w-3 h-3 text-[#38BDF8] shrink-0" />}
                     {title}
                   </span>
                   <span className="text-[#94A3B8] tabular-nums shrink-0">
-                    {bar.unlimited || bar.totalBytes <= 0 ? '∞' : `${pct}%`}
+                    {bar.unlimited || bar.totalBytes <= 0 ? '∞' : pctLabel}
                   </span>
                 </div>
-                <div className="h-1.5 rounded-full bg-white/[0.07] overflow-hidden">
-                  <div
-                    className={`h-full rounded-full bg-gradient-to-r ${barFillClass(bar, pct)}`}
-                    style={{ width: `${pct}%` }}
-                  />
+                <div className="h-2 rounded-full bg-white/[0.08] overflow-hidden">
+                  {widthPct > 0 && (
+                    <div
+                      className={`h-full rounded-full bg-gradient-to-r ${barFillClass(bar, exactPct)}`}
+                      style={{ width: `${widthPct}%` }}
+                    />
+                  )}
                 </div>
                 <div className="text-[10px] font-mono text-[#E2E8F0] tabular-nums">
                   {used} <span className="text-[#64748B]">/ {total}</span>
@@ -269,20 +299,23 @@ export const SubscriptionQuotaBars: React.FC<SubscriptionQuotaBarsProps> = ({
       <div className="flex flex-wrap items-center gap-1.5">
         <InfoButton heading="Лимиты трафика подписки" body={infoBody} side="bottom" />
         {visible.map((bar, idx) => {
-          const pct = barPercent(bar)
+          const exactPct = exactQuotaPercent(bar)
+          const widthPct = visualBarWidth(bar)
           return (
             <div
               key={bar.id || idx}
-              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[#0E131D] border border-white/[0.08] text-[10px] font-mono text-[#E2E8F0] tabular-nums"
+              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md vt-panel-inset text-[10px] font-mono text-[#E2E8F0] tabular-nums"
             >
               {bar.kind === 'lte' && <Signal className="w-2.5 h-2.5 text-[#38BDF8]" />}
               <span>{barSummaryText(bar)}</span>
               {styleMode === 'compact' && (
-                <span className="w-10 h-1 rounded-full bg-white/10 overflow-hidden inline-block">
-                  <span
-                    className={`block h-full bg-gradient-to-r ${barFillClass(bar, pct)}`}
-                    style={{ width: `${pct}%` }}
-                  />
+                <span className="w-10 h-1.5 rounded-full bg-white/10 overflow-hidden inline-block">
+                  {widthPct > 0 && (
+                    <span
+                      className={`block h-full bg-gradient-to-r ${barFillClass(bar, exactPct)}`}
+                      style={{ width: `${widthPct}%` }}
+                    />
+                  )}
                 </span>
               )}
             </div>

@@ -761,14 +761,26 @@ func BuildSingBoxInbounds(cfg TunnelConfig, killSwitch bool) []map[string]any {
 		if mtu < 576 || mtu > 9000 {
 			mtu = 1420
 		}
+		stack := strings.ToLower(strings.TrimSpace(cfg.TUNStack))
+		if stack != "mixed" && stack != "gvisor" && stack != "system" {
+			stack = "mixed"
+		}
+		autoRoute := true
+		if cfg.AutoRoute != nil {
+			autoRoute = *cfg.AutoRoute
+		}
+		strictRoute := true
+		if cfg.StrictRoute != nil {
+			strictRoute = *cfg.StrictRoute
+		}
 		m := map[string]any{
 			"type":         "tun",
 			"tag":          "tun-in",
 			"address":      []string{"172.19.0.1/30", "fdfe:dcba:9876::1/126"},
 			"mtu":          mtu,
-			"auto_route":   true,
-			"strict_route": true,
-			"stack":        "mixed",
+			"auto_route":   autoRoute,
+			"strict_route": strictRoute,
+			"stack":        stack,
 		}
 		// macOS kernel requires utunN auto-allocation; custom names like valtis-tun0 fail on Darwin.
 		if runtime.GOOS != "darwin" {

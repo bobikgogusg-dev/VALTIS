@@ -71,7 +71,7 @@ type SubscriptionTSPUConfig struct {
 func (c *SubscriptionTSPUConfig) Normalize() {
 	c.FragmentMode = strings.ToLower(strings.TrimSpace(c.FragmentMode))
 	switch c.FragmentMode {
-	case "off", "stealth", "aggressive":
+	case "auto", "off", "stealth", "aggressive":
 	default:
 		c.FragmentMode = "stealth"
 	}
@@ -99,7 +99,7 @@ func (c *SubscriptionTSPUConfig) Normalize() {
 	}
 	c.UTLSFingerprint = strings.ToLower(strings.TrimSpace(c.UTLSFingerprint))
 	switch c.UTLSFingerprint {
-	case "chrome", "firefox", "safari", "randomized":
+	case "chrome", "firefox", "safari", "edge", "ios", "android", "360", "qq", "randomized":
 	default:
 		c.UTLSFingerprint = "chrome"
 	}
@@ -1405,25 +1405,44 @@ func parseSubQuotaBars(h http.Header, bodyMeta map[string]string, sub *Subscript
 }
 
 func parseSubUserInfo(header string, sub *Subscription) {
+	var usedFallback int64
+	hasUpOrDown := false
 	for _, part := range strings.Split(header, ";") {
 		kv := strings.SplitN(strings.TrimSpace(part), "=", 2)
 		if len(kv) != 2 {
 			continue
 		}
-		v, err := strconv.ParseInt(strings.TrimSpace(kv[1]), 10, 64)
+		rawVal := strings.TrimSpace(kv[1])
+		v, err := strconv.ParseInt(rawVal, 10, 64)
 		if err != nil {
-			continue
+			if f, ferr := strconv.ParseFloat(rawVal, 64); ferr == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f >= 0 {
+				v = int64(math.Round(f))
+			} else if hb, ok := parseHumanBytes(rawVal); ok {
+				v = hb
+			} else {
+				continue
+			}
+		}
+		if v < 0 {
+			v = 0
 		}
 		switch strings.ToLower(strings.TrimSpace(kv[0])) {
 		case "upload":
 			sub.Upload = v
+			hasUpOrDown = true
 		case "download":
 			sub.Download = v
+			hasUpOrDown = true
+		case "used":
+			usedFallback = v
 		case "total":
 			sub.Total = v
 		case "expire":
 			sub.Expire = v
 		}
+	}
+	if !hasUpOrDown && usedFallback > 0 {
+		sub.Download = usedFallback
 	}
 }
 

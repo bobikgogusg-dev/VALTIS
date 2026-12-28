@@ -344,7 +344,7 @@ export const ServerList: React.FC<ServerListProps> = ({
   onForceRefreshPing,
   onCancelPing,
   privacyMode = 'standard',
-  locationClickAction = 'always_connect',
+  locationClickAction = 'switch_when_connected',
   pingErrorStyle = 'question',
   announcementBadgeStyle = 'exclamation',
   showProtocolColumn = true,
@@ -357,7 +357,42 @@ export const ServerList: React.FC<ServerListProps> = ({
   const [customUrlTesting, setCustomUrlTesting] = useState(false)
   const [customUrlResult, setCustomUrlResult] = useState<CustomPingTestResult | null>(null)
   const [customUrlErr, setCustomUrlErr] = useState('')
+  const [pingMenuOpen, setPingMenuOpen] = useState(false)
+  const pingMenuRef = useRef<HTMLDivElement | null>(null)
   const customUrlTestSeqRef = useRef(0)
+
+  useEffect(() => {
+    if (!pingMenuOpen) return
+    const onDocDown = (e: MouseEvent) => {
+      if (pingMenuRef.current && !pingMenuRef.current.contains(e.target as Node)) {
+        setPingMenuOpen(false)
+      }
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPingMenuOpen(false)
+    }
+    document.addEventListener('mousedown', onDocDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDocDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [pingMenuOpen])
+
+  const PING_MODE_ITEMS = [
+    { id: 'clash_unified', short: 'Clash #2', label: 'Топ #2 · Clash Unified (по умолч.)', hint: '2-й keep-alive HTTP запрос + резерв Google' },
+    { id: 'smart_universal', short: 'Smart 2.0', label: 'Топ #1 · VALTIS Smart 2.0', hint: '2-фазный прогретый замер + цепочка резервов' },
+    { id: 'happ_proxy', short: 'Happ', label: 'Топ #3 · Happ Via Proxy (cold)', hint: 'Холодный HTTP 204 через прокси + Google' },
+    { id: 'cloudflare_204', short: 'CF 204', label: 'Топ #4 · Karing / CF 204', hint: 'Строгий URLTest до Cloudflare 204' },
+    { id: 'gstatic_204', short: 'Google 204', label: 'Топ #5 · v2rayN / Google 204', hint: 'Строгий Real Delay до gstatic 204' },
+    { id: 'cloudflare_trace', short: 'CF Trace', label: 'Hiddify · CF Trace + IP', hint: 'Замер + определение выходного IP' },
+    { id: 'dual_real', short: 'Dual 204', label: 'Incy / Throne · Dual 204', hint: 'Двойной проход CF + Google' },
+    { id: 'custom_cloudflare', short: 'Свой URL', label: 'Свой URL / Worker', hint: 'Строгий тест вашего HTTPS-эндпоинта' },
+    { id: 'availability_only', short: 'Доступн.', label: 'Доступность (3.5с)', hint: 'Быстрая проверка работает / нет' },
+    { id: 'protocol_handshake', short: 'Handshake', label: 'Handshake (TLS / QUIC)', hint: 'Прямое рукопожатие до сервера' },
+    { id: 'tcp_only', short: 'TCP', label: 'Happ / v2rayN · TCP (порт)', hint: 'Прямой TCP connect до порта VPS' },
+  ] as const
+  const activePingShort = PING_MODE_ITEMS.find((m) => m.id === activePingMode)?.short || 'Clash #2'
   useEffect(() => {
     setCustomUrlDraft(customPingUrl || '')
     setCustomUrlResult(null)
@@ -1362,28 +1397,84 @@ export const ServerList: React.FC<ServerListProps> = ({
             </Tooltip>
           ) : (
             <>
-              <Tooltip
-                content={
-                  profiles.length === 0
-                    ? 'Недоступно: сначала добавьте хотя бы один сервер'
-                    : 'Запустить тест пинга всех локаций (честная проверка задержки через туннель)'
-                }
-                side="bottom"
-              >
-                <span className="shrink-0">
-                  <TactileButton
-                    variant="secondary"
-                    size="sm"
-                    disabled={profiles.length === 0}
-                    className="whitespace-nowrap shrink-0"
-                    aria-label="Тест пинга всех локаций"
-                    onClick={() => void onPingAll()}
-                    icon={<Gauge className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" strokeWidth={1.8} />}
+              <div ref={pingMenuRef} className="relative inline-flex items-stretch shrink-0">
+                <Tooltip
+                  content={
+                    profiles.length === 0
+                      ? 'Недоступно: сначала добавьте хотя бы один сервер'
+                      : `Запустить тест пинга всех локаций (режим: ${activePingShort})`
+                  }
+                  side="bottom"
+                >
+                  <span className="shrink-0">
+                    <TactileButton
+                      variant="secondary"
+                      size="sm"
+                      disabled={profiles.length === 0}
+                      className={`whitespace-nowrap shrink-0 ${onPingWithMode ? 'rounded-r-none border-r-0' : ''}`}
+                      aria-label="Тест пинга всех локаций"
+                      onClick={() => void onPingAll()}
+                      icon={<Gauge className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" strokeWidth={1.8} />}
+                    >
+                      <span>Тест пинга</span>
+                    </TactileButton>
+                  </span>
+                </Tooltip>
+                {onPingWithMode && (
+                  <Tooltip content="Быстрая смена типа проверки пинга (11 режимов клиентов)" side="bottom">
+                    <button
+                      type="button"
+                      disabled={profiles.length === 0 || busyPing}
+                      aria-label="Быстрый выбор типа проверки пинга"
+                      aria-expanded={pingMenuOpen}
+                      onClick={() => setPingMenuOpen((v) => !v)}
+                      className="vt-btn vt-btn-secondary h-7 px-2 rounded-l-none rounded-r-lg border-l border-white/15 text-[10px] font-mono text-[var(--valtis-primary)] hover:text-white gap-1 shrink-0"
+                    >
+                      <span className="max-w-[78px] truncate">{activePingShort}</span>
+                      <ChevronDown className={`w-3 h-3 transition-transform ${pingMenuOpen ? 'rotate-180' : ''}`} strokeWidth={1.9} />
+                    </button>
+                  </Tooltip>
+                )}
+
+                {pingMenuOpen && onPingWithMode && (
+                  <div
+                    role="menu"
+                    aria-label="Выбор типа проверки пинга"
+                    className="absolute right-0 top-full mt-1.5 z-50 w-72 rounded-xl bg-[#0D1118]/98 border border-white/15 shadow-[0_18px_48px_rgba(0,0,0,0.85)] backdrop-blur-md p-1.5 space-y-0.5"
                   >
-                    <span>Тест пинга</span>
-                  </TactileButton>
-                </span>
-              </Tooltip>
+                    <div className="px-2 py-1 text-[10px] font-mono uppercase tracking-wider text-[#94A3B8] border-b border-white/[0.07] mb-1">
+                      Тип проверки пинга (смена и запуск)
+                    </div>
+                    {PING_MODE_ITEMS.map((item) => {
+                      const isSel = activePingMode === item.id
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setPingMenuOpen(false)
+                            void onPingWithMode(item.id)
+                          }}
+                          className={`w-full text-left px-2.5 py-1.5 rounded-lg transition-colors flex items-start justify-between gap-2 ${
+                            isSel
+                              ? 'bg-[rgb(var(--valtis-primary-rgb)/0.16)] border border-[rgb(var(--valtis-primary-rgb)/0.45)]'
+                              : 'hover:bg-white/[0.06] border border-transparent'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className={`text-[11px] font-mono truncate ${isSel ? 'text-[var(--valtis-primary)] font-semibold' : 'text-[#F1F5F9]'}`}>
+                              {item.label}
+                            </div>
+                            <div className="text-[10px] text-[#94A3B8] truncate">{item.hint}</div>
+                          </div>
+                          {isSel && <Check className="w-3.5 h-3.5 text-[var(--valtis-primary)] shrink-0 mt-0.5" strokeWidth={2.2} />}
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
 
               {(onRunAvailabilityOnce || onPingWithMode) && (
                 <Tooltip
@@ -1465,18 +1556,18 @@ export const ServerList: React.FC<ServerListProps> = ({
         </div>
       </div>
 
-      {/* Top Toolbar Row 2: Dedicated Compact Ping Mode / Display Style / Load Strip (crisp on 1920, 1280, and 680px!) */}
+      {/* Top Toolbar Row 2: Dedicated Compact Ping Mode / Display Style / Load Strip (translucent glass compatible) */}
       {(onPingWithMode || onPingDisplayStyleChange || onPingLoadModeChange) && (
-        <div className="shrink-0 px-4 py-1.5 border-b border-white/[0.08] bg-[#0B0E14] flex flex-wrap items-center gap-x-3 gap-y-1.5">
+        <div className="shrink-0 px-4 py-1.5 border-b border-white/[0.08] vt-shell flex flex-wrap items-center gap-x-3 gap-y-1.5">
           {onPingWithMode && (
-            <div className="inline-flex items-center gap-1.5 min-w-0">
-              <span className="text-[10px] font-mono text-[#64748B] shrink-0">Режим:</span>
+            <div className="inline-flex items-center gap-1.5 min-w-0 flex-wrap">
+              <span className="text-[10px] font-mono text-[#94A3B8] shrink-0">Режим:</span>
               <select
                 aria-label="Быстрый выбор режима теста пинга"
                 disabled={busyPing}
                 value={activePingMode}
                 onChange={(e) => void onPingWithMode(e.target.value)}
-                className="h-7 px-2 rounded-lg bg-[#141922] border border-white/[0.08] text-[11px] font-mono text-[#CBD5E1] focus:outline-none focus:border-[#00FFFF] max-w-[235px]"
+                className="h-7 px-2 rounded-lg bg-[#141922]/90 border border-white/[0.1] text-[11px] font-mono text-[#CBD5E1] focus:outline-none focus:border-[#00FFFF] max-w-[235px]"
               >
                 <option value="clash_unified">Топ #2 · Clash Unified (по умолч.)</option>
                 <option value="smart_universal">Топ #1 · VALTIS Smart 2.0</option>
@@ -1490,6 +1581,28 @@ export const ServerList: React.FC<ServerListProps> = ({
                 <option value="protocol_handshake">Handshake (TLS / QUIC)</option>
                 <option value="tcp_only">Happ / v2rayN · TCP (порт)</option>
               </select>
+              <div className="hidden xl:inline-flex items-center gap-1">
+                {[
+                  { id: 'clash_unified', label: 'Clash #2' },
+                  { id: 'smart_universal', label: 'Smart 2.0' },
+                  { id: 'happ_proxy', label: 'Happ' },
+                  { id: 'custom_cloudflare', label: 'Свой URL' },
+                ].map((q) => (
+                  <button
+                    key={q.id}
+                    type="button"
+                    disabled={busyPing || profiles.length === 0}
+                    onClick={() => void onPingWithMode(q.id)}
+                    className={`px-1.5 py-0.5 rounded font-mono text-[10px] border transition-colors disabled:opacity-40 ${
+                      activePingMode === q.id
+                        ? 'bg-[rgb(var(--valtis-primary-rgb)/0.16)] border-[rgb(var(--valtis-primary-rgb)/0.55)] text-[var(--valtis-primary)]'
+                        : 'bg-white/[0.04] border-white/10 text-[#94A3B8] hover:text-white'
+                    }`}
+                  >
+                    {q.label}
+                  </button>
+                ))}
+              </div>
               <InfoButton
                 heading="Методы теста пинга (Clash #2, VALTIS Smart 2.0, Happ, Karing, Custom URL)"
                 body={
@@ -1555,7 +1668,7 @@ export const ServerList: React.FC<ServerListProps> = ({
       )}
 
       {/* Search + Compact Protocol & Tag Filter Bar */}
-      <div className="shrink-0 px-4 py-2 border-b border-white/[0.08] bg-[#0B0E13] space-y-2">
+      <div className="shrink-0 px-4 py-2 border-b border-white/[0.08] vt-shell space-y-2">
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative flex-1 min-w-[180px]">
             <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-2.5 top-2" strokeWidth={1.6} />
@@ -2184,9 +2297,13 @@ export const ServerList: React.FC<ServerListProps> = ({
                     Отключено (Макс. анонимность)
                   </span>
                 ) : (
-                  <span className="text-[11px] text-[#5A5A5A] truncate">
+                  <span className="text-[11px] text-[#94A3B8] truncate">
                     Лучший узел в активной подписке (без чужих ключей и авто-LTE)
-                    {locationClickAction === 'always_connect' ? ' · 1 клик подключает' : ''}
+                    {locationClickAction === 'always_connect'
+                      ? ' · 1 клик подключает'
+                      : locationClickAction === 'switch_when_connected'
+                        ? ' · при вкл. VPN клик переключает'
+                        : ''}
                   </span>
                 )}
               </div>
@@ -2989,7 +3106,7 @@ export const ServerList: React.FC<ServerListProps> = ({
                   )}
 
                   {(sec.description || sec.quickLinks.length > 0) && (
-                    <div className="pl-6 space-y-1.5 pt-1 border-t border-[#262626]">
+                    <div className="pl-6 pb-1.5 space-y-1.5 pt-1.5 border-t border-white/[0.08]">
                       {sec.description && (
                         <div className="space-y-1">
                           <p

@@ -75,7 +75,7 @@ type ClientSettings struct {
 	ProxyGuard          *bool                          `json:"proxyGuard,omitempty"`
 	BlockWebRTCSTUN     *bool                          `json:"blockWebRtcStun,omitempty"`
 	PrivacyMode         string                         `json:"privacyMode,omitempty"`         // "standard" | "maximum"
-	LocationClickAction string                         `json:"locationClickAction,omitempty"` // "always_connect" (default) | "switch_when_connected" | "select_only"
+	LocationClickAction string                         `json:"locationClickAction,omitempty"` // "switch_when_connected" (default) | "always_connect" | "select_only"
 	Seed                int64                          `json:"seed"`
 	SplitProcesses      []string                       `json:"splitProcesses"`
 	MixedPort           int                            `json:"mixedPort"`
@@ -109,7 +109,7 @@ func DefaultClientSettings() ClientSettings {
 		ProxyGuard:         &defaultTrue2,
 		BlockWebRTCSTUN:    &defaultTrue3,
 		PrivacyMode:         "standard",
-		LocationClickAction: "always_connect",
+		LocationClickAction: "switch_when_connected",
 		Seed:               42,
 		SplitProcesses:     []string{}, // Never leak P2P/BitTorrent or apps outside VPN by default!
 		MixedPort:          2080,
@@ -138,15 +138,15 @@ func (s *CoreService) SetCloseToTray(enabled bool) ClientSettings {
 }
 
 // SetLocationClickAction configures what happens on single click on a location in the list:
-//   - "always_connect" (default): 1 click connects (if VPN off) or switches server immediately (if VPN on)
-//   - "switch_when_connected": 1 click switches server when VPN is on; when off only highlights
+//   - "switch_when_connected" (default): 1 click selects when VPN is off (connect via button); switches immediately when VPN is on
+//   - "always_connect": 1 click connects (if VPN off) or switches server immediately (if VPN on)
 //   - "select_only": 1 click only highlights (double click or Connect button dials)
 func (s *CoreService) SetLocationClickAction(action string) ClientSettings {
 	a := strings.ToLower(strings.TrimSpace(action))
 	switch a {
-	case "always_connect", "switch_when_connected", "select_only":
+	case "switch_when_connected", "always_connect", "select_only":
 	default:
-		a = "always_connect"
+		a = "switch_when_connected"
 	}
 	s.mu.Lock()
 	s.settings.LocationClickAction = a
@@ -1984,7 +1984,7 @@ func (s *CoreService) UpdateSettings(next ClientSettings) ClientSettings {
 		if s.settings.LocationClickAction != "" {
 			next.LocationClickAction = s.settings.LocationClickAction
 		} else {
-			next.LocationClickAction = "always_connect"
+			next.LocationClickAction = "switch_when_connected"
 		}
 	}
 	s.settings = next

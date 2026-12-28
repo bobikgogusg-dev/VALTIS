@@ -253,7 +253,7 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
   const isConnecting = connState === 'CONNECTING' || connState === 'RECONNECTING' || busy
   const privacyMode = (settings?.privacyMode || 'standard').toLowerCase()
   const isMaxAnon = privacyMode === 'maximum'
-  const locationClickAction = (settings?.locationClickAction || 'always_connect').toLowerCase()
+  const locationClickAction = (settings?.locationClickAction || 'switch_when_connected').toLowerCase()
   // Keep connection errors on the left panel; subscription/import errors render cleanly inside ServerList (zero duplicate red boxes)
   const activeError = error || metricLastError || ''
 
@@ -773,9 +773,9 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
         }}
         privacyMode={privacyMode === 'maximum' ? 'maximum' : 'standard'}
         locationClickAction={
-          locationClickAction === 'select_only' || locationClickAction === 'switch_when_connected'
+          locationClickAction === 'select_only' || locationClickAction === 'always_connect'
             ? locationClickAction
-            : 'always_connect'
+            : 'switch_when_connected'
         }
         pingErrorStyle={(appearance.pingErrorStyle as 'question' | 'na') || 'question'}
         announcementBadgeStyle={(appearance.announcementBadgeStyle as 'exclamation' | 'count' | 'dot') || 'exclamation'}

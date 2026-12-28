@@ -65,10 +65,11 @@ type AppearanceSettings struct {
 	ExpiryLabel            string               `json:"expiryLabel"`                      // Optional custom prefix before expiry date/days (max 24 chars)
 	PingDisplayStyle         string               `json:"pingDisplayStyle"`                   // "exact_source" | "signal_ms" | "quality_ms" | "detailed" | "minimal" | "availability"
 	WallpaperEnabled         bool                 `json:"wallpaperEnabled"`                   // Master on/off toggle for background wallpaper (false by default!)
+	WallpaperGlassEnabled    *bool                `json:"wallpaperGlassEnabled,omitempty"`    // Enable Obsidian Glass panel translucency when wallpaper is ON (default true)
 	WallpaperID              string               `json:"wallpaperId,omitempty"`              // "valtis-obsidian-peaks" (remembered preset) | "none" | "custom" | 58 preset IDs
 	WallpaperDimming         int                  `json:"wallpaperDimming"`                 // 20..90 (default 56) dark scrim opacity %
 	WallpaperBlur            int                  `json:"wallpaperBlur"`                    // 0..20 (default 2) px background blur (no omitempty so 0 round-trips!)
-	WallpaperGlassOpacity    int                  `json:"wallpaperGlassOpacity"`            // 45..95 (default 78) surface opacity %
+	WallpaperGlassOpacity    int                  `json:"wallpaperGlassOpacity"`            // 25..95 (default 68) surface opacity % (lower = more transparent)
 	WallpaperSyncTheme       *bool                `json:"wallpaperSyncTheme,omitempty"`     // Auto-adapt surface theme & accent to chosen wallpaper (default true)
 	WallpaperPerformanceMode bool                 `json:"wallpaperPerformanceMode"`         // Disable backdrop-filter blur for max FPS on low-end GPUs
 	CustomWallpaperName      string               `json:"customWallpaperName,omitempty"`    // Filename of uploaded custom wallpaper
@@ -116,6 +117,7 @@ func DefaultAppearanceSettings() AppearanceSettings {
 	tProto := true
 	tFlags := true
 	tSyncTheme := true
+	tGlass := true
 	return AppearanceSettings{
 		AccentColor:              "#00FFFF",
 		ThemePreset:              "obsidian",
@@ -139,10 +141,11 @@ func DefaultAppearanceSettings() AppearanceSettings {
 		ExpiryLabel:              "",
 		PingDisplayStyle:         "exact_source",
 		WallpaperEnabled:         false,
+		WallpaperGlassEnabled:    &tGlass,
 		WallpaperID:              "valtis-obsidian-peaks",
 		WallpaperDimming:         56,
 		WallpaperBlur:            2,
-		WallpaperGlassOpacity:    78,
+		WallpaperGlassOpacity:    68,
 		WallpaperSyncTheme:       &tSyncTheme,
 		WallpaperPerformanceMode: false,
 		CustomWallpaperName:      "",
@@ -296,10 +299,14 @@ func normalizeAppearanceSettings(in AppearanceSettings) AppearanceSettings {
 	} else if out.WallpaperBlur > 20 {
 		out.WallpaperBlur = 20
 	}
+	if out.WallpaperGlassEnabled == nil {
+		v := true
+		out.WallpaperGlassEnabled = &v
+	}
 	if out.WallpaperGlassOpacity <= 0 {
-		out.WallpaperGlassOpacity = 78
-	} else if out.WallpaperGlassOpacity < 45 {
-		out.WallpaperGlassOpacity = 45
+		out.WallpaperGlassOpacity = 68
+	} else if out.WallpaperGlassOpacity < 25 {
+		out.WallpaperGlassOpacity = 25
 	} else if out.WallpaperGlassOpacity > 95 {
 		out.WallpaperGlassOpacity = 95
 	}
