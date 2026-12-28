@@ -266,6 +266,23 @@ func (m *SystemProxyManager) Apply(proxyAddr string) error {
 		if err != nil {
 			return fmt.Errorf("tunnel: failed to snapshot Linux system proxy: %w", err)
 		}
+		// Never capture a dead crashed loopback proxy as original snapshot (would break internet on Disconnect).
+		if snap.Enable != 0 && isDeadLoopbackProxy(snap.Server) {
+			snap.Enable = 0
+			snap.Server = ""
+			if snap.HasGnome && snap.GnomeMode == "manual" {
+				snap.GnomeMode = "none"
+				snap.GnomeHTTPHost = ""
+				snap.GnomeHTTPPort = "0"
+				snap.GnomeHTTPSHost = ""
+				snap.GnomeHTTPSPort = "0"
+			}
+			if snap.HasKDE && snap.KDEProxyType == "1" {
+				snap.KDEProxyType = "0"
+				snap.KDEHTTPProxy = ""
+				snap.KDEHTTPSProxy = ""
+			}
+		}
 		m.snapshot = snap
 		m.hasSnapshot = true
 	}

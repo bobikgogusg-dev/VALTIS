@@ -336,6 +336,29 @@ func (m *SystemProxyManager) Apply(proxyAddr string) error {
 		if err != nil {
 			return fmt.Errorf("tunnel: failed to snapshot macOS system proxy: %w", err)
 		}
+		// Never capture a dead crashed loopback proxy as original snapshot (would break internet on Disconnect).
+		if snap.Enable != 0 && isDeadLoopbackProxy(snap.Server) {
+			snap.Enable = 0
+			snap.Server = ""
+			for i := range snap.Services {
+				svc := &snap.Services[i]
+				if svc.WebEnabled && isDeadLoopbackProxy(net.JoinHostPort(svc.WebHost, svc.WebPort)) {
+					svc.WebEnabled = false
+					svc.WebHost = ""
+					svc.WebPort = ""
+				}
+				if svc.SecureEnabled && isDeadLoopbackProxy(net.JoinHostPort(svc.SecureHost, svc.SecurePort)) {
+					svc.SecureEnabled = false
+					svc.SecureHost = ""
+					svc.SecurePort = ""
+				}
+				if svc.SocksEnabled && isDeadLoopbackProxy(net.JoinHostPort(svc.SocksHost, svc.SocksPort)) {
+					svc.SocksEnabled = false
+					svc.SocksHost = ""
+					svc.SocksPort = ""
+				}
+			}
+		}
 		m.snapshot = snap
 		m.hasSnapshot = true
 	}

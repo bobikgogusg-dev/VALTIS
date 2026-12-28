@@ -2,6 +2,7 @@ package winplatform
 
 import (
 	"fmt"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -62,6 +63,9 @@ func (f *fakeTUNHost) CloseTUNConnection(_ string) bool {
 }
 
 func TestServiceTUNIPCStartStopAndCloseCleanup(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows Named Pipe TUN IPC runs only on Windows")
+	}
 	pipePath := fmt.Sprintf(`\\.\pipe\valtis-next-tun-test-%d`, time.Now().UnixNano())
 	host := &fakeTUNHost{}
 	srv := NewWFPServiceServer(pipePath, DefaultPipeSDDL, NewFirewallBackend(true))

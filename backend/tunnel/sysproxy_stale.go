@@ -30,18 +30,8 @@ func (m *SystemProxyManager) ClearStaleLocalhostProxy() (string, error) {
 		return "", nil
 	}
 
-	targets, allLoopback := extractLoopbackProxyTargets(rawServer)
-	if !allLoopback || len(targets) == 0 {
+	if !isDeadLoopbackProxy(rawServer) {
 		return "", nil
-	}
-
-	// If any configured loopback proxy port is currently listening, leave it intact.
-	for _, addr := range targets {
-		conn, derr := net.DialTimeout("tcp", addr, 250*time.Millisecond)
-		if derr == nil {
-			_ = conn.Close()
-			return "", nil
-		}
 	}
 
 	// Preserve corporate AutoConfigURL / AutoDetect (PAC/WPAD) while clearing only the dead loopback ProxyServer.
@@ -52,6 +42,23 @@ func (m *SystemProxyManager) ClearStaleLocalhostProxy() (string, error) {
 		return "", fmt.Errorf("tunnel: failed to clear stale localhost proxy %q: %w", rawServer, err)
 	}
 	return rawServer, nil
+}
+
+// isDeadLoopbackProxy returns true when every configured proxy endpoint points to loopback
+// and none of those local ports currently accept TCP connections.
+func isDeadLoopbackProxy(rawServer string) bool {
+	targets, allLoopback := extractLoopbackProxyTargets(strings.TrimSpace(rawServer))
+	if !allLoopback || len(targets) == 0 {
+		return false
+	}
+	for _, addr := range targets {
+		conn, derr := net.DialTimeout("tcp", addr, 250*time.Millisecond)
+		if derr == nil {
+			_ = conn.Close()
+			return false
+		}
+	}
+	return true
 }
 
 func extractLoopbackProxyTargets(raw string) ([]string, bool) {

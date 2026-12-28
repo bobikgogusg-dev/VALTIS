@@ -122,8 +122,8 @@ func (m *SplitTunnelManager) ShouldUseTunnel(processNameOrPath string) bool {
 	if mode == SplitModeOff {
 		return true
 	}
-	base := strings.ToLower(strings.TrimSpace(filepath.Base(processNameOrPath)))
-	full := strings.ToLower(strings.TrimSpace(filepath.Clean(processNameOrPath)))
+	base := crossPlatformBase(processNameOrPath)
+	full := crossPlatformNorm(processNameOrPath)
 	matched := false
 	for _, p := range procs {
 		pl := strings.ToLower(strings.TrimSpace(p))
@@ -131,7 +131,7 @@ func (m *SplitTunnelManager) ShouldUseTunnel(processNameOrPath string) bool {
 			continue
 		}
 		if strings.ContainsAny(pl, `/\`) {
-			if full == strings.ToLower(filepath.Clean(pl)) {
+			if full == crossPlatformNorm(pl) {
 				matched = true
 				break
 			}
@@ -147,6 +147,21 @@ func (m *SplitTunnelManager) ShouldUseTunnel(processNameOrPath string) bool {
 	}
 	// SplitModeBypass: matched processes go direct (false), everything else uses tunnel (true)
 	return !matched
+}
+
+// crossPlatformBase extracts the lowercase executable basename across both Windows ('\') and POSIX ('/') separators.
+func crossPlatformBase(p string) string {
+	s := strings.TrimSpace(p)
+	s = strings.TrimRight(s, `/\`)
+	if idx := strings.LastIndexAny(s, `/\`); idx >= 0 {
+		s = s[idx+1:]
+	}
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+func crossPlatformNorm(p string) string {
+	s := strings.ReplaceAll(strings.TrimSpace(p), `\`, `/`)
+	return strings.ToLower(filepath.ToSlash(filepath.Clean(s)))
 }
 
 // BuildWFPAppFilters generates FWPM_CONDITION_ALE_APP_ID filter descriptors for the Windows WFP engine.

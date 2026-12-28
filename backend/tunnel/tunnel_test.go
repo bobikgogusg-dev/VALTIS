@@ -110,8 +110,9 @@ func TestAllSixModesInboundsSystemProxyRestoreAndReload(t *testing.T) {
 		t.Fatalf("TProxy prepare mismatch: %v %v", inb, err)
 	}
 	spec := BuildTProxyRedirectSpec(eff)
-	if spec.ListenPort != 1081 || !spec.RedirectUDP {
-		t.Fatalf("unexpected TProxy spec: %+v", spec)
+	wantUDP := runtime.GOOS != "darwin"
+	if spec.ListenPort != 1081 || spec.RedirectUDP != wantUDP {
+		t.Fatalf("unexpected TProxy spec (os=%s): %+v", runtime.GOOS, spec)
 	}
 
 	// 3. SOCKS5 with auth + AllowLAN
