@@ -257,7 +257,7 @@ jobs:
 
   build-macos:
     needs: prepare-meta
-    runs-on: macos-15
+    runs-on: macos-26
     env:
       GO_TAGS: "with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,with_external_windivert,with_external_usbip_drivers,badlinkname"
       PROD_TAGS: "production,with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,with_external_windivert,with_external_usbip_drivers,badlinkname"
