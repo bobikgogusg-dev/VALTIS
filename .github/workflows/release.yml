@@ -28,6 +28,15 @@ on:
         description: "Optional finished CI run ID to publish already-built artifacts without rebuilding"
         required: false
         default: ""
+      macos_runner:
+        description: "macOS GitHub Actions runner label (e.g. macos-15-intel, macos-26-intel, macos-26)"
+        required: false
+        default: "macos-15-intel"
+      build_macos_with_reuse:
+        description: "When reuse_run_id is set, still build fresh macOS installers on current run and merge them"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -269,8 +278,8 @@ jobs:
 
   build-macos:
     needs: prepare-meta
-    if: github.event.inputs.reuse_run_id == '' && github.event.inputs.skip_macos != true
-    runs-on: macos-26
+    if: github.event.inputs.skip_macos != true && (github.event.inputs.reuse_run_id == '' || github.event.inputs.build_macos_with_reuse == true)
+    runs-on: ${{ github.event.inputs.macos_runner || 'macos-15-intel' }}
     env:
       GO_TAGS: "with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,with_external_windivert,with_external_usbip_drivers,badlinkname"
       PROD_TAGS: "production,with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,with_external_windivert,with_external_usbip_drivers,badlinkname"
@@ -314,12 +323,14 @@ jobs:
           echo "Compiling macOS Apple Silicon (arm64)..."
           CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 \
             CGO_CFLAGS="-arch arm64 -mmacosx-version-min=12.0" \
+            CGO_CXXFLAGS="-arch arm64 -mmacosx-version-min=12.0" \
             CGO_LDFLAGS="-arch arm64 -mmacosx-version-min=12.0" \
             go build -buildvcs=true -tags "${PROD_TAGS}" -ldflags "${LDFLAGS}" -o dist-macos/bin/ValtisNext-arm64 .
 
           echo "Compiling macOS Intel (amd64)..."
           CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 \
             CGO_CFLAGS="-arch x86_64 -mmacosx-version-min=12.0" \
+            CGO_CXXFLAGS="-arch x86_64 -mmacosx-version-min=12.0" \
             CGO_LDFLAGS="-arch x86_64 -mmacosx-version-min=12.0" \
             go build -buildvcs=true -tags "${PROD_TAGS}" -ldflags "${LDFLAGS}" -o dist-macos/bin/ValtisNext-amd64 .
 
@@ -450,7 +461,7 @@ jobs:
       always() &&
       needs.prepare-meta.result == 'success' &&
       (
-        github.event.inputs.reuse_run_id != '' ||
+        (github.event.inputs.reuse_run_id != '' && (github.event.inputs.build_macos_with_reuse != true || needs.build-macos.result == 'success')) ||
         (
           needs.build-windows.result == 'success' &&
           needs.build-linux.result == 'success' &&
@@ -488,6 +499,13 @@ jobs:
             mkdir -p "all-artifacts/${opt}"
             gh run download "${REUSE_ID}" --repo "${REPO}" --name "${opt}" --dir "all-artifacts/${opt}" || rm -rf "all-artifacts/${opt}"
           done
+
+      - name: Download freshly built macOS installers from current run (when build_macos_with_reuse is true)
+        if: github.event.inputs.reuse_run_id != '' && github.event.inputs.build_macos_with_reuse == true
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-installers
+          path: all-artifacts/macos-installers
 
       - name: Assemble release assets and unified SHA256SUMS.txt
         env:
