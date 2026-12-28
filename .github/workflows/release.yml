@@ -199,10 +199,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev libsoup-3.0-dev \
-            libayatana-appindicator3-dev unzip curl file fuse libfuse2t64 || \
+            libayatana-appindicator3-dev desktop-file-utils unzip curl file fuse libfuse2t64 || \
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev libsoup-3.0-dev \
-            libayatana-appindicator3-dev unzip curl file
+            libayatana-appindicator3-dev desktop-file-utils unzip curl file
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -257,7 +257,7 @@ jobs:
 
   build-macos:
     needs: prepare-meta
-    runs-on: macos-15-intel
+    runs-on: macos-14
     env:
       GO_TAGS: "with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,with_external_windivert,with_external_usbip_drivers,badlinkname"
       PROD_TAGS: "production,with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,with_external_windivert,with_external_usbip_drivers,badlinkname"
