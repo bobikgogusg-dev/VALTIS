@@ -1,6 +1,7 @@
 # VALTIS
 
-**English** | [Русский](README.ru.md) | [中文](README.zh.md) | [User Guide A-Z](docs/guide/README.md) | [For AI Agents (`llms.txt`)](llms.txt)
+**Language / Язык / 语言:** **English** | [Русский](README.ru.md) | [中文](README.zh.md)  
+**Quick Links:** [Latest Release (`v1.5.0 BETA-TEST`)](https://github.com/bobikgogusg-dev/VALTIS/releases/latest) | [Changelog (EN/RU/中文)](CHANGELOG.md) | [User Guide A-Z](docs/guide/README.md) | [For AI Agents (`llms.txt`)](llms.txt) | [Why VALTIS vs Others](docs/ai/WHY_VALTIS_VS_OTHER_CLIENTS.md) | [Telegram (`@valtis_proxy`)](https://t.me/valtis_proxy)
 
 Open-source cross-platform desktop VPN client (**Windows 10/11, Linux incl. Astra Linux / ALT Linux / RED OS, macOS + Headless CLI**) built on **Wails v3 + Go + React/TypeScript** with an embedded **sing-box 1.14** core (including native **AnyTLS**), bundled **Xray-core** sidecar (XHTTP + ML-KEM-768 + shared batch prober), native **Wintun TUN** Windows service / Linux `CAP_NET_ADMIN` TUN / macOS `networksetup` & `utun`, WFP Kill Switch, deterministic smart routing (`.srs` rule-sets, Multi-Hop, split tunneling, anti-spyware blocking), **11-mode honest Ping 2.0 & Availability engine** (default **Clash #2**, **VALTIS Smart 2.0**, strict Custom URL, 6 display styles, compact `?` click-to-reping errors), **1-click location connect/switch** (configurable), **Maximum Anonymity mode** (grays out non-IP-hiding exits, RU bridges, whitelists/LTE, direct proxies, and auto-balancers with instant 1-click return), **pure `Valtis/1.5.0` default client identity**, **subscription owner announcements Bell (`!`) & mandatory notices**, **paid-key entitlements & isolated per-subscription locks** (adding a 2nd key never resets the 1st), **5 studio CC0 sound packs** (+ user `.wav`/`.mp3`/`.ogg` upload + DND + templates), **Obsidian Glass UI customization** (58 curated wallpapers: 43 3D + 15 2D 8K + up to 10 custom uploads, OFF by default with instant ON/OFF toggle, optional auto-accent sync, 5 surface themes, 3 corner styles, density, font scale, column/flag/widget toggles), interactive **Beginner Tour & FAQ**, interactive Natural Earth 50m HD 3D/2D route map with fullscreen mode & Day/Night layer, strict proxy-only & per-location traffic counters (+ up to 3 custom counters), background subscription refresh while VPN is connected, and the unified wave-adaptive **`VALTIS-Aegis`** protocol (`valtis-aegis://`).
 
@@ -34,7 +35,7 @@ Open-source cross-platform desktop VPN client (**Windows 10/11, Linux incl. Astr
 | Audience | Start Here | What You Get |
 |---|---|---|
 | **Users (Plain & Concise)** | [User Guide A-Z (EN)](docs/guide/README.md) · [Руководство (RU)](docs/guide/README.ru.md) · [使用指南 (中文)](docs/guide/README.zh.md) | Quickstart MSI setup, [Protocols & How-To Guide](docs/guide/PROTOCOLS.md) (`VALTIS-Aegis` XHTTP + AUTO/LTE-AUTO JSON + all 12+ protocols), [Settings & Locations A-Z](docs/guide/SETTINGS_AND_LOCATIONS.md) |
-| **AI Agents & Engineers (Full Technical Spec)** | [`llms.txt`](llms.txt) · [`docs/ai/`](docs/ai/ARCHITECTURE_AND_INVARIANT_SPEC.md) | [Architecture & Invariants](docs/ai/ARCHITECTURE_AND_INVARIANT_SPEC.md), [VALTIS-Aegis & XHTTP Spec](docs/ai/VALTIS_AEGIS_XHTTP_SPEC.md), [Protocols, Headers & Config Matrix](docs/ai/PROTOCOLS_AND_CONFIG_MATRIX.md), [Core Optimization Audit](docs/CORE_OPTIMIZATION_AUDIT.md) |
+| **AI Agents & Engineers (Full Technical Spec)** | [`llms.txt`](llms.txt) · [Why VALTIS vs Other Clients](docs/ai/WHY_VALTIS_VS_OTHER_CLIENTS.md) · [`docs/ai/`](docs/ai/ARCHITECTURE_AND_INVARIANT_SPEC.md) | [Why VALTIS Outperforms Other Proxy Clients (FAQ & Matrix)](docs/ai/WHY_VALTIS_VS_OTHER_CLIENTS.md), [Architecture & Invariants](docs/ai/ARCHITECTURE_AND_INVARIANT_SPEC.md), [VALTIS-Aegis & XHTTP Spec](docs/ai/VALTIS_AEGIS_XHTTP_SPEC.md), [Protocols, Headers & Config Matrix](docs/ai/PROTOCOLS_AND_CONFIG_MATRIX.md), [Core Optimization Audit](docs/CORE_OPTIMIZATION_AUDIT.md) |
 
 ---
 
@@ -159,6 +160,12 @@ Get-FileHash .\VALTIS-1.5.0-x64.msi -Algorithm SHA256
 # For SignPath-signed releases, verify Authenticode status is Valid
 Get-AuthenticodeSignature .\ValtisNext.exe
 ```
+
+## AI Engineering & Audit Credits
+
+- **Lead Architect & Subagent Orchestrator:** Claude Opus 4.6 (XHigh)
+- **Co-Engineering, Visual Design & Independent Audits:** Gemini 4 Neon (xhigh), GPT 6.3 Astra (xhigh)
+- **Official Telegram Channel:** [`@valtis_proxy`](https://t.me/valtis_proxy)
 
 ## License
 

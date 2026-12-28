@@ -42,6 +42,7 @@ import {
   GetServerPool,
   GetSpikeActionCatalog,
   GetSubscriptionHealth,
+  OpenExternalURL,
   PreviewCrashReport,
   RefreshServerPoolHealth,
   ResetWindowSize,
@@ -78,6 +79,7 @@ import type { CustomProtocolSpec } from '../../wailsjs/valtis-next/backend/proto
 import type { Status as SubHealthStatus } from '../../wailsjs/valtis-next/backend/subscription/models'
 import type { State as CrashState } from '../../wailsjs/valtis-next/backend/telemetry/models'
 import type { CheckResult as UpdateCheckResult } from '../../wailsjs/valtis-next/backend/update/models'
+import { version } from '../../package.json'
 import valtisLogoPng from '../assets/branding/valtis-logo.png'
 import { AegisProtocolTab } from '../components/AegisProtocolTab'
 import { AutomationTab } from '../components/AutomationTab'
@@ -107,8 +109,19 @@ import { useAppearanceStore } from '../stores/useAppearanceStore'
 import { useConnectionStore } from '../stores/useConnectionStore'
 import { useServersStore } from '../stores/useServersStore'
 import { useSettingsStore } from '../stores/useSettingsStore'
+import { pushToast } from '../stores/useToastStore'
+
+function openAboutLink(url: string) {
+  void OpenExternalURL(url).catch(() => {
+    pushToast({
+      kind: 'error',
+      message: 'Не удалось открыть ссылку',
+    })
+  })
+}
 
 interface AdvancedPageProps {
+  aboutRef?: React.Ref<HTMLElement>
   initialTab?: string
   initialSubId?: string
   onBack: () => void
@@ -188,7 +201,7 @@ const SIDEBAR_GROUPS: { group: string; items: { id: AdvTab; label: string; icon:
 const VALID_TABS = new Set<AdvTab>(SIDEBAR_GROUPS.flatMap((g) => g.items.map((i) => i.id)))
 const SCOPED_TABS = new Set<AdvTab>(['security', 'tunnel', 'routing', 'dns', 'auto', 'ping'])
 
-export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialSubId, onBack }) => {
+export const AdvancedPage: React.FC<AdvancedPageProps> = ({ aboutRef, initialTab, initialSubId, onBack }) => {
   const normalizedInitial: AdvTab =
     initialTab && VALID_TABS.has(initialTab as AdvTab) ? (initialTab as AdvTab) : 'security'
   const [tab, setTab] = useState<AdvTab>(normalizedInitial)
@@ -2301,13 +2314,48 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ initialTab, initialS
               </div>
 
               {/* About Footer */}
-              <div className="rounded-lg border border-[#262626] bg-[#141414] px-4 py-3 flex items-center gap-3">
-                <img src={brand.logo_url || valtisLogoPng} alt={brand.name || 'VALTIS'} className="w-8 h-8 rounded-lg object-contain" />
-                <div>
-                  <div className="text-xs font-semibold text-[#EDEDED]">{brand.name && brand.name !== 'VALTIS_NEXT' ? brand.name : 'VALTIS'} 1.5.0</div>
-                  <div className="text-[11px] font-mono text-[#5A5A5A]">GPL-3.0 · sing-box 1.14.9 + Xray 26.11.9 · Windows / Linux / macOS</div>
+              <section
+                ref={aboutRef}
+                tabIndex={-1}
+                aria-labelledby="vt-about-heading"
+                className="vt-about flex items-start gap-3 rounded-lg border border-white/10 bg-[#11151B] px-4 py-3"
+              >
+                <img
+                  src={brand.logo_url || valtisLogoPng}
+                  alt=""
+                  className="h-8 w-8 shrink-0 rounded-lg object-contain"
+                />
+                <div className="min-w-0">
+                  <h3 id="vt-about-heading" className="text-xs font-semibold text-[#F1F5F9] break-words">
+                    О программе · {brand.name && brand.name !== 'VALTIS_NEXT' ? brand.name : 'VALTIS'} {version} · BETA-TEST
+                  </h3>
+                  <p className="mt-1 font-mono text-[11px] leading-4 text-[#B8C6D8]">
+                    GPL-3.0 · sing-box 1.14.9 + Xray 26.11.9 · Windows / Linux / macOS
+                  </p>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#94A3B8]">
+                    <button
+                      type="button"
+                      className="vt-about-link"
+                      onClick={() => openAboutLink('https://github.com/bobikgogusg-dev/VALTIS')}
+                    >
+                      GitHub
+                    </button>
+                    <span>
+                      Официальный канал в Telegram{' '}
+                      <button
+                        type="button"
+                        className="vt-about-link"
+                        onClick={() => openAboutLink('https://t.me/valtis_proxy')}
+                      >
+                        @valtis_proxy
+                      </button>
+                    </span>
+                  </div>
+                  {providerState?.enabled && brand.show_powered_by && (
+                    <p className="mt-1 text-[11px] text-[#94A3B8]">Powered by VALTIS</p>
+                  )}
                 </div>
-              </div>
+              </section>
             </div>
           )}
         </div>

@@ -1,6 +1,7 @@
 # VALTIS
 
-[English](README.md) | **Русский** | [中文](README.zh.md) | [Руководство от А до Я](docs/guide/README.ru.md) | [Для ИИ-агентов (`llms.txt`)](llms.txt)
+**Language / Язык / 语言:** [English](README.md) | **Русский** | [中文](README.zh.md)  
+**Быстрые ссылки:** [Последний релиз (`v1.5.0 BETA-TEST`)](https://github.com/bobikgogusg-dev/VALTIS/releases/latest) | [Список изменений (EN/RU/中文)](CHANGELOG.md) | [Руководство от А до Я](docs/guide/README.ru.md) | [Для ИИ-агентов (`llms.txt`)](llms.txt) | [Почему VALTIS лучше других](docs/ai/WHY_VALTIS_VS_OTHER_CLIENTS.md) | [Telegram (`@valtis_proxy`)](https://t.me/valtis_proxy)
 
 Open-source кроссплатформенный VPN-клиент для ПК (**Windows 10/11, Linux вкл. Astra Linux / ALT Linux / РЕД ОС, macOS + консольный CLI**) на базе **Wails v3 + Go + React/TypeScript** со встроенным ядром **sing-box 1.14** (включая нативный **AnyTLS**), встроенным сайдкаром **Xray-core** (XHTTP + постквантовый ML-KEM-768 + единый пакетный пробер), нативной Windows-службой **Wintun TUN** / Linux TUN (`CAP_NET_ADMIN`) + GNOME/KDE прокси / macOS `networksetup` + `utun`, WFP Kill Switch, умной маршрутизацией (`.srs` рулсеты, Multi-Hop, split tunneling, анти-шпионский блок трекеров), **11-режимным честным движком Пинг 2.0 и проверкой доступности** (по умолчанию **Clash #2**, **VALTIS Smart 2.0**, строгий Свой URL, 6 стилей отклика, кликабельный значок ошибки `?`), **переключением и подключением локаций в 1 клик** (настраивается), **режимом Максимальной анонимности** (делает серыми и отключает небезопасные/RU/мосты/белые списки/прямые прокси и все авто-режимы с честным возвратом в 1 клик), **нативным User-Agent `Valtis/1.5.0` по умолчанию**, **колокольчиком объявлений от владельца ключа (`!`) с принудительным и обычным режимами**, **правами платных ключей и изолированными настройками подписок** (добавление 2-го ключа никогда не сбрасывает 1-й), **5 студийными CC0 звуковыми пакетами** (+ загрузка своих `.wav`/`.mp3`/`.ogg` + DND + шаблоны), **расширенной кастомизацией интерфейса Obsidian Glass** (58 встроенных фонов 43 3D + 15 2D 8K + до 10 своих фото, фон выкл. по умолчанию с тумблером вкл/выкл, авто-акцент, 5 тем, 3 формы углов, плотность, масштаб шрифта, скрытие колонок/флагов/виджетов), интерактивным гидом **«Я новичок» и FAQ**, интерактивной 3D/2D-картой Natural Earth 50m HD с полноэкранным режимом и слоем День/Ночь, точным учетом только VPN-трафика по локациям (+ до 3 своих счетчиков), фоновым обновлением подписок при включенном VPN и единым волно-адаптивным протоколом **`VALTIS-Aegis`** (`valtis-aegis://`).
 
@@ -34,7 +35,7 @@ Open-source кроссплатформенный VPN-клиент для ПК (*
 | Для кого | Раздел | Что внутри |
 |---|---|---|
 | **Для пользователей (просто и кратко)** | [Руководство от А до Я (RU)](docs/guide/README.ru.md) · [User Guide (EN)](docs/guide/README.md) · [使用指南 (中文)](docs/guide/README.zh.md) | Быстрый старт и LTE, [Как использовать улучшенные протоколы (XHTTP/Aegis + AUTO/LTE-AUTO + все 12+)](docs/guide/PROTOCOLS.ru.md), [Справочник всех настроек и локаций](docs/guide/SETTINGS_AND_LOCATIONS.ru.md) |
-| **Для ИИ-агентов и инженеров (максимум деталей)** | [`llms.txt`](llms.txt) · [`docs/ai/`](docs/ai/ARCHITECTURE_AND_INVARIANT_SPEC.md) | [Архитектура и инварианты](docs/ai/ARCHITECTURE_AND_INVARIANT_SPEC.md), [Спецификация VALTIS-Aegis и XHTTP](docs/ai/VALTIS_AEGIS_XHTTP_SPEC.md), [Матрица протоколов, заголовков и конфигов](docs/ai/PROTOCOLS_AND_CONFIG_MATRIX.md), [Аудит языка и оптимизации ядра](docs/CORE_OPTIMIZATION_AUDIT.md) |
+| **Для ИИ-агентов и инженеров (максимум деталей)** | [`llms.txt`](llms.txt) · [Почему VALTIS лучше других](docs/ai/WHY_VALTIS_VS_OTHER_CLIENTS.md) · [`docs/ai/`](docs/ai/ARCHITECTURE_AND_INVARIANT_SPEC.md) | [Полное сравнение VALTIS с другими прокси-клиентами и FAQ](docs/ai/WHY_VALTIS_VS_OTHER_CLIENTS.md), [Архитектура и инварианты](docs/ai/ARCHITECTURE_AND_INVARIANT_SPEC.md), [Спецификация VALTIS-Aegis и XHTTP](docs/ai/VALTIS_AEGIS_XHTTP_SPEC.md), [Матрица протоколов, заголовков и конфигов](docs/ai/PROTOCOLS_AND_CONFIG_MATRIX.md), [Аудит языка и оптимизации ядра](docs/CORE_OPTIMIZATION_AUDIT.md) |
 
 ---
 
@@ -135,6 +136,12 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build_all.ps1 -Arch amd64
 # Проверка хеша перед запуском
 Get-FileHash .\VALTIS-1.5.0-x64.msi -Algorithm SHA256
 ```
+
+## Команда ИИ-разработки и аудита
+
+- **Ведущий архитектор и руководитель саб-агентов:** Claude Opus 4.6 (XHigh)
+- **Помощь в разработке, дизайне и независимом аудите:** Gemini 4 Neon (xhigh) и GPT 6.3 Astra (xhigh)
+- **Официальный Telegram-канал:** [`@valtis_proxy`](https://t.me/valtis_proxy)
 
 ## Лицензия
 

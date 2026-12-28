@@ -1,6 +1,7 @@
 # VALTIS
 
-[English](README.md) | [Русский](README.ru.md) | **中文** | [完整使用指南 (A-Z)](docs/guide/README.zh.md) | [AI 智能体技术文档 (`llms.txt`)](llms.txt)
+**Language / Язык / 语言:** [English](README.md) | [Русский](README.ru.md) | **中文**  
+**快速入口：** [最新版本 (`v1.5.0 BETA-TEST`)](https://github.com/bobikgogusg-dev/VALTIS/releases/latest) | [更新日志 (EN/RU/中文)](CHANGELOG.md) | [完整使用指南 (A-Z)](docs/guide/README.zh.md) | [AI 智能体技术文档 (`llms.txt`)](llms.txt) | [为何选择 VALTIS（全面对比）](docs/ai/WHY_VALTIS_VS_OTHER_CLIENTS.md) | [Telegram (`@valtis_proxy`)](https://t.me/valtis_proxy)
 
 开源跨平台桌面 VPN 代理客户端（支持 **Windows 10/11、Linux 含 Astra Linux / ALT Linux / RED OS、macOS 及无头 CLI**），基于 **Wails v3 + Go + React/TypeScript** 构建，内置 **sing-box 1.14** 核心（含原生 **AnyTLS**）与 **Xray-core** 伴生核心（XHTTP + 后量子 ML-KEM-768 + 共享批量测速 + 完整 JSON 多出口均衡器 `AUTO / LTE-AUTO`），集成原生 Windows **Wintun TUN** 服务 / Linux `CAP_NET_ADMIN` TUN / macOS `networksetup` & `utun`、WFP 断网保护（Kill Switch）、智能分流（`.srs` 规则集、多跳 Multi-Hop、应用分流、反间谍/追踪器拦截）、**11 模式真实 Ping 2.0 与可用性引擎**（默认 **Clash #2**、**VALTIS Smart 2.0**、严格自定义测速 URL、6 种延迟样式、点击 `?` 即时单节点复测）、**单击节点即连/秒切**（可自定义）、**极限匿名模式**（自动灰显禁用不隐藏真实 IP 的出口、中转/白名单/LTE、直连代理与全部自动模式，支持一键恢复标准模式）、**默认纯正 `Valtis/1.5.0` 客户端标识**、**订阅所有者公告铃铛 (`!`) 与强制必读通知**、**商业/付费密钥权限与按订阅独立设置**（新增第 2 个密钥绝不会覆盖第 1 个）、**5 套 CC0 工作室级通知音效包**（支持上传 `.wav`/`.mp3`/`.ogg` + 勿扰模式 + 模板）、**Obsidian Glass 深度外观定制**（58 套内置壁纸：43 套 3D + 15 套 2D 8K + 最多 10 张自定义图片，默认关闭并支持一键开关与自动强调色同步、5 套背景主题、3 种圆角风格、密度、字号、协议列/国旗/组件开关）、交互式 **新手引导与 FAQ**、Natural Earth 50m HD 交互式 3D/2D 真实地图（支持全屏与昼夜图层）、仅统计代理流量的按节点计数器（支持最多 3 个自定义计数器）、VPN 连接状态下后台静默更新订阅，以及统一抗封锁自适应协议 **`VALTIS-Aegis`** (`valtis-aegis://`)。
 
@@ -34,7 +35,7 @@
 | 面向人群 | 入口 | 内容涵盖 |
 |---|---|---|
 | **普通用户（清晰简明）** | [中文使用指南 (A-Z)](docs/guide/README.zh.md) · [English](docs/guide/README.md) · [Русский](docs/guide/README.ru.md) | 快速安装与 LTE 优化、[增强协议使用教程 (`VALTIS-Aegis` / XHTTP / AnyTLS / AUTO JSON + 全部 12+ 协议)](docs/guide/PROTOCOLS.zh.md)、[全部设置与节点说明 (A-Z)](docs/guide/SETTINGS_AND_LOCATIONS.zh.md) |
-| **AI 智能体与开发者（深度技术规范）** | [`llms.txt`](llms.txt) · [`docs/ai/`](docs/ai/ARCHITECTURE_AND_INVARIANT_SPEC.md) | [架构与不变量规范](docs/ai/ARCHITECTURE_AND_INVARIANT_SPEC.md)、[VALTIS-Aegis 与 XHTTP 技术规范](docs/ai/VALTIS_AEGIS_XHTTP_SPEC.md)、[协议、请求头与配置矩阵](docs/ai/PROTOCOLS_AND_CONFIG_MATRIX.md)、[核心语言与性能优化审计](docs/CORE_OPTIMIZATION_AUDIT.md) |
+| **AI 智能体与开发者（深度技术规范）** | [`llms.txt`](llms.txt) · [为何选择 VALTIS（全面对比）](docs/ai/WHY_VALTIS_VS_OTHER_CLIENTS.md) · [`docs/ai/`](docs/ai/ARCHITECTURE_AND_INVARIANT_SPEC.md) | [VALTIS 与其他代理客户端全面技术对比与 FAQ](docs/ai/WHY_VALTIS_VS_OTHER_CLIENTS.md)、[架构与不变量规范](docs/ai/ARCHITECTURE_AND_INVARIANT_SPEC.md)、[VALTIS-Aegis 与 XHTTP 技术规范](docs/ai/VALTIS_AEGIS_XHTTP_SPEC.md)、[协议、请求头与配置矩阵](docs/ai/PROTOCOLS_AND_CONFIG_MATRIX.md)、[核心语言与性能优化审计](docs/CORE_OPTIMIZATION_AUDIT.md) |
 
 ---
 
@@ -66,6 +67,12 @@
 
 - **全链路防泄漏：** TUN 接管 IPv6 (`fdfe:dcba:9876::1/126`) + 拦截 `ip_version: 6` 与 AAAA (`ipv4_only`)；`sniff` 与 `hijack-dns` 固定位于规则最前；拦截 WebRTC/STUN UDP、mDNS/LLMNR/NetBIOS/SSDP 和间谍/遥测域名；WFP Kill Switch 在热重载与换挡期间始终保持开启；自动驾驶仪探测严格仅通过本地回环代理执行（禁止直连操作系统路由泄漏）。
 - **本地存储与订阅治理：** 本地配置文件通过 Windows **DPAPI** (`CryptProtectData`) 加密存储；Xray 伴生核心每次启动自动生成随机 SOCKS5 账号密码；服务端可通过 `hide-server-ip: 1` 强制隐藏节点 IP 并禁止导出原始配置；支持按订阅独立配置与所有者锁；支持模拟客户端名称与 User-Agent。
+
+## AI 协同开发与审计致谢
+
+- **主架构师与子智能体总协调：** Claude Opus 4.6 (XHigh)
+- **协同开发、视觉设计与独立审计：** Gemini 4 Neon (xhigh)、GPT 6.3 Astra (xhigh)
+- **官方 Telegram 频道：** [`@valtis_proxy`](https://t.me/valtis_proxy)
 
 ## 校验与开源协议
 

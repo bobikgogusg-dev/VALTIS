@@ -1,6 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Events } from '@wailsio/runtime'
 import { ArrowLeft, HelpCircle, Image as ImageIcon, Search, Settings, ShieldCheck } from 'lucide-react'
+import { version } from '../package.json'
 import {
   GetTunnelStatus,
   RequestAppQuit,
@@ -106,6 +107,23 @@ function mapBackendToastKind(kind?: string): ToastKind {
 
 function AppShell() {
   const [page, setPage] = useState<'main' | 'advanced'>('main')
+  const aboutPending = useRef(false)
+
+  const aboutRef = useCallback((el: HTMLElement | null) => {
+    if (!el || !aboutPending.current) return
+    aboutPending.current = false
+    el.focus({ preventScroll: true })
+    el.scrollIntoView({
+      block: 'nearest',
+      behavior: 'instant',
+    })
+  }, [])
+
+  useEffect(() => {
+    if (page === 'main') {
+      aboutPending.current = false
+    }
+  }, [page])
   const [advancedInitialTab, setAdvancedInitialTab] = useState<string>('security')
   const [advancedInitialSubId, setAdvancedInitialSubId] = useState<string>('')
   const [advRetryKey, setAdvRetryKey] = useState(0)
@@ -399,7 +417,7 @@ function AppShell() {
   }, [brand.name, settings?.clientIdentityMode, settings?.customClientName])
 
   useEffect(() => {
-    document.title = `${displayBrandName} 1.5.0`
+    document.title = `${displayBrandName} ${version}`
   }, [displayBrandName])
 
   const animationsOff = settings?.animationsEnabled === false
@@ -450,9 +468,9 @@ function AppShell() {
       {/* Precision Hardware Top Header */}
       <header
         data-blur="true"
-        className="relative z-10 shrink-0 h-[50px] px-4 border-b border-white/[0.08] flex items-center justify-between vt-shell vt-glass shadow-[inset_0_-1px_0_rgba(0,0,0,0.45)]"
+        className="vt-header relative z-10 shrink-0 h-[50px] px-4 border-b border-white/[0.08] flex items-center justify-between gap-[4px] vt-shell vt-glass shadow-[inset_0_-1px_0_rgba(0,0,0,0.45)]"
       >
-        <div className="flex items-center gap-2.5 min-w-0">
+        <div className="vt-identity flex flex-1 items-center gap-2 min-w-0 whitespace-nowrap">
           {page === 'advanced' && (
             <Tooltip content={t('nav.main')} shortcut="Esc" side="bottom">
               <TactileButton
@@ -462,32 +480,57 @@ function AppShell() {
                 onClick={() => setPage('main')}
                 icon={<ArrowLeft className="w-3.5 h-3.5" strokeWidth={1.6} />}
               >
-                <span>Главная</span>
+                <span className="hidden lg:inline">Главная</span>
               </TactileButton>
             </Tooltip>
           )}
 
-          <div className="flex items-center gap-2.5 min-w-0">
+          <div className="vt-brand flex items-center min-w-0 gap-2">
             <img
               src={brand.logo_url || valtisLogoPng}
-              alt={brand.name || 'VALTIS'}
-              className="w-7 h-7 rounded-[7px] object-contain shrink-0"
+              alt=""
+              className="vt-brand-logo w-7 h-7 rounded-[7px] object-contain shrink-0"
             />
-            <span className="text-[13px] font-semibold tracking-[0.12em] text-[#F8FAFC] truncate">
+            <span className="vt-brand-name truncate text-[13px] font-semibold tracking-[0.12em] text-[#F8FAFC]">
               {displayBrandName}
             </span>
-            <span className="px-1.5 py-0.5 rounded bg-[#141922] border border-white/[0.08] text-[10px] font-mono text-[#B8C6D8]">
-              1.5.0
-            </span>
+            {page === 'main' ? (
+              <Tooltip
+                side="bottom"
+                delayMs={400}
+                content={`Публичная бета-сборка VALTIS ${version}. Нажмите, чтобы открыть «О программе»`}
+              >
+                <button
+                  type="button"
+                  className="vt-beta-badge"
+                  aria-label={`VALTIS ${version} BETA-TEST. О программе`}
+                  onClick={() => {
+                    aboutPending.current = true
+                    openAdvancedTab('system')
+                  }}
+                >
+                  <span className="font-mono font-normal text-[#9FB1C5]">
+                    {version}
+                  </span>
+                  <span className="vt-beta-ink">
+                    BETA-TEST
+                  </span>
+                </button>
+              </Tooltip>
+            ) : (
+              <span className="shrink-0 rounded bg-[#141922] border border-white/[0.08] px-1.5 py-0.5 font-mono text-[10px] text-[#B8C6D8]">
+                {version}
+              </span>
+            )}
             {providerState?.enabled && brand.show_powered_by && (
-              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#141922] text-[#94A3B8] border border-white/[0.08]">
+              <span className="vt-powered shrink-0 font-mono text-[10px] text-[#B8C6D8]">
                 Powered by VALTIS
               </span>
             )}
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="vt-actions flex shrink-0 items-center gap-2 whitespace-nowrap">
           <Tooltip
             content={`Выбрать фон (${WALLPAPER_PRESETS.length}: ${WALLPAPER_COUNT_3D} в 3D и ${WALLPAPER_COUNT_2D} в 2D) и авто-подстройку темы`}
             side="bottom"
@@ -578,6 +621,7 @@ function AppShell() {
             >
               <LazyAdvancedPage
                 key={advRetryKey}
+                aboutRef={aboutRef}
                 initialTab={advancedInitialTab}
                 initialSubId={advancedInitialSubId}
                 onBack={() => setPage('main')}
@@ -591,7 +635,7 @@ function AppShell() {
       {appearance.showStatusBar !== false && (
         <StatusBar
           brandLabel={displayBrandName}
-          version="1.5.0"
+          version={version}
           tunnelMode={tunnelModeUpper}
           tunnelPort={tunnelPortText}
           state={status?.state || 'IDLE'}
