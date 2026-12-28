@@ -278,7 +278,7 @@ jobs:
 
   build-macos:
     needs: prepare-meta
-    if: github.event.inputs.skip_macos != true && (github.event.inputs.reuse_run_id == '' || github.event.inputs.build_macos_with_reuse == true)
+    if: github.event.inputs.skip_macos != 'true' && (github.event.inputs.reuse_run_id == '' || github.event.inputs.build_macos_with_reuse == 'true')
     runs-on: ${{ github.event.inputs.macos_runner || 'macos-15-intel' }}
     env:
       GO_TAGS: "with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,with_external_windivert,with_external_usbip_drivers,badlinkname"
@@ -461,12 +461,12 @@ jobs:
       always() &&
       needs.prepare-meta.result == 'success' &&
       (
-        (github.event.inputs.reuse_run_id != '' && (github.event.inputs.build_macos_with_reuse != true || needs.build-macos.result == 'success')) ||
+        (github.event.inputs.reuse_run_id != '' && (github.event.inputs.build_macos_with_reuse != 'true' || needs.build-macos.result == 'success')) ||
         (
           needs.build-windows.result == 'success' &&
           needs.build-linux.result == 'success' &&
           needs.build-cli.result == 'success' &&
-          (needs.build-macos.result == 'success' || github.event.inputs.skip_macos == true)
+          (needs.build-macos.result == 'success' || github.event.inputs.skip_macos == 'true')
         )
       )
     runs-on: ubuntu-24.04
@@ -501,7 +501,7 @@ jobs:
           done
 
       - name: Download freshly built macOS installers from current run (when build_macos_with_reuse is true)
-        if: github.event.inputs.reuse_run_id != '' && github.event.inputs.build_macos_with_reuse == true
+        if: github.event.inputs.reuse_run_id != '' && github.event.inputs.build_macos_with_reuse == 'true'
         uses: actions/download-artifact@v4
         with:
           name: macos-installers
