@@ -248,13 +248,13 @@ func TestV150_UserPresetsRespectOwnerLocksAndPersistUI(t *testing.T) {
 }
 
 func TestV150HappJSONHysteria2LTEAutoAndDefaultUA(t *testing.T) {
-	// 1. Default VALTIS User-Agent identifies cleanly as Valtis/1.5.0; valtis_compat carries Happ/sing-box compatibility.
+	// 1. Default VALTIS User-Agent identifies cleanly as Valtis/1.5.1; valtis_compat carries Happ/sing-box compatibility.
 	ua, strict := ResolveClientUserAgent("valtis", "")
-	if strict || ua != "Valtis/1.5.0" {
-		t.Fatalf("expected non-strict pure Valtis/1.5.0 default UA, got ua=%q strict=%v", ua, strict)
+	if strict || ua != "Valtis/1.5.1" {
+		t.Fatalf("expected non-strict pure Valtis/1.5.1 default UA, got ua=%q strict=%v", ua, strict)
 	}
 	compatUA, compatStrict := ResolveClientUserAgent("valtis_compat", "")
-	if compatStrict || !strings.Contains(compatUA, "Valtis/1.5.0") || !strings.Contains(compatUA, "Happ/") {
+	if compatStrict || !strings.Contains(compatUA, "Valtis/1.5.1") || !strings.Contains(compatUA, "Happ/") {
 		t.Fatalf("expected valtis_compat UA advertising Happ compatibility, got ua=%q strict=%v", compatUA, compatStrict)
 	}
 

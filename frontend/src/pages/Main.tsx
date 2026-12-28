@@ -36,7 +36,7 @@ import { ServerList } from '../components/ServerList'
 import { TactileButton } from '../components/ui/Controls'
 import { Tooltip } from '../components/ui/Tooltip'
 import { useI18n } from '../i18n'
-import { useAppearanceStore } from '../stores/useAppearanceStore'
+import { resolveInterface, useAppearanceStore } from '../stores/useAppearanceStore'
 import { useConnectionStore } from '../stores/useConnectionStore'
 import { useServersStore } from '../stores/useServersStore'
 import { useSettingsStore } from '../stores/useSettingsStore'
@@ -66,18 +66,7 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
   const disconnect = useConnectionStore((s) => s.disconnect)
   const appearance = useAppearanceStore((s) => s.appearance)
   const appearanceLoaded = useAppearanceStore((s) => s.loaded)
-  const [isMdViewport, setIsMdViewport] = useState(() =>
-    typeof window !== 'undefined' ? window.matchMedia('(min-width: 768px)').matches : true,
-  )
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return
-    const mq = window.matchMedia('(min-width: 768px)')
-    const onChange = () => setIsMdViewport(mq.matches)
-    onChange()
-    mq.addEventListener('change', onChange)
-    return () => mq.removeEventListener('change', onChange)
-  }, [])
+  const ui = useMemo(() => resolveInterface(appearance), [appearance])
   const {
     profiles,
     subscriptions,
@@ -462,19 +451,35 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
       ? 'bg-[#F59E0B]'
       : 'bg-[#64748B]'
 
+  const stageProfile = isConnected || isConnecting ? connectedProfile : activeProfile
+  const stageName = stageProfile ? sanitizeDisplayName(stageProfile.name, isConnected || isConnecting ? maskConnectedIP : maskActiveIP) : ''
+  const stageLatency = isConnected || isConnecting ? mapLatency || activeLatency : activeLatency
+  const stageSubtitle =
+    connState === 'CONNECTED'
+      ? 'Подключено'
+      : connState === 'RECONNECTING'
+        ? 'Переподключение...'
+        : isConnecting
+          ? 'Подключение...'
+          : 'Выбрано'
+
   return (
     <div className="flex-1 grid grid-cols-1 grid-rows-[auto_minmax(0,1fr)] md:grid-rows-1 md:grid-cols-[276px_minmax(0,1fr)] lg:grid-cols-[312px_minmax(0,1fr)] xl:grid-cols-[348px_minmax(0,1fr)] min-h-0 overflow-hidden bg-transparent vt-page-enter">
-      {/* Left 3D/2D Connection Control Stage (reflows cleanly above ServerList on <768px split-screen) */}
+      {/* Left Connection Control Stage: Optical Minimalist vs Full Pro */}
       <aside
         data-blur="true"
-        className="border-b md:border-b-0 md:border-r border-white/[0.08] flex flex-col justify-between min-h-0 max-h-[42vh] md:max-h-none overflow-y-auto vt-shell vt-glass p-3 lg:p-4 gap-2.5 lg:gap-3"
+        className={
+          ui.minimal
+            ? 'vt-min-stage border-b md:border-b-0 md:border-r border-white/[0.08] min-h-0 max-h-[38vh] md:max-h-none vt-shell vt-glass'
+            : 'border-b md:border-b-0 md:border-r border-white/[0.08] flex flex-col justify-between min-h-0 max-h-[42vh] md:max-h-none overflow-y-auto vt-shell vt-glass p-3 lg:p-4 gap-2.5 lg:gap-3'
+        }
       >
-        {/* 1. Compact Bordered Collapsible 3D / 2D Self-Hosted Route Map (lazy-loaded ONLY when enabled & visible) */}
-        {appearanceLoaded && appearance.showRouteMap !== false && isMdViewport && (
+        {/* 1. Compact Bordered Collapsible 3D / 2D Self-Hosted Route Map (Pro mode, lazy-loaded ONLY when enabled) */}
+        {appearanceLoaded && ui.routeMap && (
           <div>
             <Suspense
               fallback={
-                <div className="h-[132px] rounded-xl bg-[#11151B] border border-white/[0.08] flex items-center justify-center text-[11px] font-mono text-[#64748B]">
+                <div className="h-[132px] rounded-xl bg-[#11151B] border border-white/[0.08] flex items-center justify-center text-[11px] font-mono text-[#B8C6D8]">
                   Загрузка карты...
                 </div>
               }
@@ -521,47 +526,91 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
           </div>
         )}
 
-        {/* 2. Sculpted 3D Connect Actuator + Concise Active Node Pill */}
-        <div className="shrink-0 flex flex-col items-center text-center py-0.5">
-          <ConnectButton
-            state={connState}
-            busy={busy}
-            hasError={Boolean(activeError)}
-            onToggle={() => void handleToggle()}
-          />
+        {/* 2. Sculpted 3D Connect Actuator + Active Location Card + Critical Alerts */}
+        <div className={ui.minimal ? 'vt-min-core flex flex-col items-center text-center' : 'shrink-0 flex flex-col items-center text-center py-0.5'}>
+          <div className={ui.minimal ? 'vt-min-mobile-row' : 'w-full flex flex-col items-center'}>
+            <ConnectButton
+              state={connState}
+              busy={busy}
+              hasError={Boolean(activeError)}
+              onToggle={() => void handleToggle()}
+            />
 
-          <div className="mt-3.5 w-full vt-panel rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2.5 text-left">
-            {activeProfile ? (
-              <>
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <ServerIcon country={activeProfile.country} customIcon={activeProfile.customIcon} size="sm" />
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="text-xs font-semibold text-[#F8FAFC] truncate">{activeName}</span>
-                      {autoMode && (
-                        <span className="shrink-0 text-[9px] font-mono uppercase px-1 py-0.5 rounded bg-valtis-cyan/15 text-valtis-cyan border border-valtis-cyan/30">
-                          Auto
-                        </span>
-                      )}
+            {ui.minimal ? (
+              <div className="vt-min-location flex-1 md:flex-none vt-panel rounded-xl px-3.5 py-3 flex items-center justify-between gap-2.5 text-left">
+                {stageProfile ? (
+                  <>
+                    <div className="flex items-center gap-3 min-w-0">
+                      <ServerIcon country={stageProfile.country} customIcon={stageProfile.customIcon} size="md" />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-[13px] font-semibold text-[#F8FAFC] truncate">{stageName}</span>
+                          {autoMode && (
+                            <span className="shrink-0 text-[9px] font-mono uppercase px-1 py-0.5 rounded bg-valtis-cyan/15 text-valtis-cyan border border-valtis-cyan/30">
+                              Auto
+                            </span>
+                          )}
+                        </div>
+                        <div
+                          className={`text-[11px] mt-0.5 truncate ${
+                            isConnected
+                              ? 'text-[#34D399]'
+                              : isConnecting
+                                ? 'text-[var(--valtis-primary)]'
+                                : 'text-[#B8C6D8]'
+                          }`}
+                        >
+                          {stageSubtitle}
+                        </div>
+                      </div>
                     </div>
-                    <div className="text-[10px] font-mono text-[#64748B] truncate">
-                      <span className={isAegisProfile(activeProfile) ? 'text-[#00FFFF]' : ''}>
-                        {formatProtocolLabel(activeProfile)}
-                      </span>{' '}
-                      · {maskActiveIP ? (activeSubLockedIP ? 'IP скрыт владельцем' : 'IP скрыт') : activeProfile.address}
-                    </div>
-                  </div>
-                </div>
-                <span
-                  className={`shrink-0 text-[11px] font-mono font-medium tabular-nums transition-opacity duration-200 ${
-                    isConnected ? 'text-[#34D399]' : 'text-[#94A3B8]'
-                  }`}
-                >
-                  {activeLatency || '--'}
-                </span>
-              </>
+                    <span
+                      className={`shrink-0 text-xs font-mono font-medium tabular-nums transition-opacity duration-200 ${
+                        isConnected ? 'text-[#34D399]' : 'text-[#C4CFDD]'
+                      }`}
+                    >
+                      {stageLatency || '--'}
+                    </span>
+                  </>
+                ) : (
+                  <span className="text-xs text-[#B8C6D8] w-full text-center">Выберите или добавьте локацию справа</span>
+                )}
+              </div>
             ) : (
-              <span className="text-xs text-[#64748B] w-full text-center">Добавьте сервер или подписку справа</span>
+              <div className="mt-3.5 w-full vt-panel rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2.5 text-left">
+                {activeProfile ? (
+                  <>
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <ServerIcon country={activeProfile.country} customIcon={activeProfile.customIcon} size="sm" />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-xs font-semibold text-[#F8FAFC] truncate">{activeName}</span>
+                          {autoMode && (
+                            <span className="shrink-0 text-[9px] font-mono uppercase px-1 py-0.5 rounded bg-valtis-cyan/15 text-valtis-cyan border border-valtis-cyan/30">
+                              Auto
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10px] font-mono text-[#B8C6D8] truncate">
+                          <span className={isAegisProfile(activeProfile) ? 'text-[#00FFFF]' : ''}>
+                            {formatProtocolLabel(activeProfile)}
+                          </span>{' '}
+                          · {maskActiveIP ? (activeSubLockedIP ? 'IP скрыт владельцем' : 'IP скрыт') : activeProfile.address}
+                        </div>
+                      </div>
+                    </div>
+                    <span
+                      className={`shrink-0 text-[11px] font-mono font-medium tabular-nums transition-opacity duration-200 ${
+                        isConnected ? 'text-[#34D399]' : 'text-[#C4CFDD]'
+                      }`}
+                    >
+                      {activeLatency || '--'}
+                    </span>
+                  </>
+                ) : (
+                  <span className="text-xs text-[#B8C6D8] w-full text-center">Добавьте сервер или подписку справа</span>
+                )}
+              </div>
             )}
           </div>
 
@@ -613,97 +662,119 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
           )}
         </div>
 
-        {/* 3. Live Exit IP & Service Availability + Protection & Tunnel Dock */}
-        <div className="shrink-0 space-y-1.5">
-          <div className="vt-panel rounded-lg px-3 py-2 space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <Globe2 className="w-3.5 h-3.5 text-valtis-cyan shrink-0" strokeWidth={1.6} />
-                <span className="text-[11px] font-mono text-[#E2E8F0] truncate">
-                  {svcCheck?.exitIp
-                    ? `${svcCheck.exitIp}${svcCheck.countryCode ? ` · ${svcCheck.countryCode}` : ''}`
-                    : 'Выходной IP и сервисы'}
-                </span>
-              </div>
-              <Tooltip content="Проверить реальный Exit IP, YouTube, Discord, ChatGPT и Telegram" side="top">
-                <button
-                  type="button"
-                  disabled={checkingSvc}
-                  aria-label="Проверить выходной IP и сервисы"
-                  onClick={() => void handleCheckServices()}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/[0.06] hover:bg-valtis-cyan/15 border border-white/10 text-[10px] font-mono text-valtis-cyan disabled:opacity-50 shrink-0"
-                >
-                  <RefreshCw className={`w-3 h-3 ${checkingSvc ? 'animate-spin' : ''}`} strokeWidth={1.7} />
-                  <span>{checkingSvc ? '...' : 'Тест'}</span>
-                </button>
-              </Tooltip>
-            </div>
-            {svcCheck && svcCheck.services && svcCheck.services.length > 0 && (
-              <div className="grid grid-cols-2 gap-1 pt-0.5">
-                {svcCheck.services.map((item) => (
-                  <div
-                    key={item.id}
-                    className="flex items-center justify-between gap-1 px-1.5 py-0.5 rounded bg-black/35 border border-white/[0.06] text-[10px] font-mono"
-                  >
-                    <span className="flex items-center gap-1 text-[#CBD5E1] truncate">
-                      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${item.ok ? 'bg-[#34D399]' : 'bg-[#EF4444]'}`} />
-                      {item.name}
-                    </span>
-                    <span className={item.ok ? 'text-[#34D399]' : 'text-[#FCA5A5]'}>
-                      {item.ok ? `${item.latencyMs}ms` : 'ERR'}
+        {/* 3. Bottom Dock: Compact Tunnel Pill in Minimalist vs Full Service/Shield/Tunnel Dock in Pro */}
+        {ui.minimal ? (
+          <Tooltip content={tunnelStatus?.killSwitchWarning || `Режим туннеля: ${tunnelModeUpper}. Нажмите для настройки`} side="top">
+            <button
+              type="button"
+              aria-label={`Настройки туннеля (${tunnelModeUpper})`}
+              onClick={() => onOpenAdvanced('tunnel')}
+              className="vt-btn vt-btn-secondary vt-min-tunnel self-center"
+            >
+              <span className={`w-2 h-2 rounded-full shrink-0 ${bottomDotColor}`} />
+              <span className="text-[11px] font-mono text-[#E2E8F0]">{tunnelModeUpper}</span>
+              <ChevronRight className="w-3.5 h-3.5 text-[#B8C6D8] shrink-0" strokeWidth={1.7} />
+            </button>
+          </Tooltip>
+        ) : (
+          <div className="shrink-0 space-y-1.5">
+            {ui.serviceChecks && (
+              <div className="vt-panel rounded-lg px-3 py-2 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Globe2 className="w-3.5 h-3.5 text-valtis-cyan shrink-0" strokeWidth={1.6} />
+                    <span className="text-[11px] font-mono text-[#E2E8F0] truncate">
+                      {svcCheck?.exitIp
+                        ? `${svcCheck.exitIp}${svcCheck.countryCode ? ` · ${svcCheck.countryCode}` : ''}`
+                        : 'Выходной IP и сервисы'}
                     </span>
                   </div>
-                ))}
+                  <Tooltip content="Проверить реальный Exit IP, YouTube, Discord, ChatGPT и Telegram" side="top">
+                    <button
+                      type="button"
+                      disabled={checkingSvc}
+                      aria-label="Проверить выходной IP и сервисы"
+                      onClick={() => void handleCheckServices()}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/[0.06] hover:bg-valtis-cyan/15 border border-white/10 text-[10px] font-mono text-valtis-cyan disabled:opacity-50 shrink-0"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${checkingSvc ? 'animate-spin' : ''}`} strokeWidth={1.7} />
+                      <span>{checkingSvc ? '...' : 'Тест'}</span>
+                    </button>
+                  </Tooltip>
+                </div>
+                {svcCheck && svcCheck.services && svcCheck.services.length > 0 && (
+                  <div className="grid grid-cols-2 gap-1 pt-0.5">
+                    {svcCheck.services.map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex items-center justify-between gap-1 px-1.5 py-0.5 rounded bg-black/35 border border-white/[0.06] text-[10px] font-mono"
+                      >
+                        <span className="flex items-center gap-1 text-[#CBD5E1] truncate">
+                          <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${item.ok ? 'bg-[#34D399]' : 'bg-[#EF4444]'}`} />
+                          {item.name}
+                        </span>
+                        <span className={item.ok ? 'text-[#34D399]' : 'text-[#FCA5A5]'}>
+                          {item.ok ? `${item.latencyMs}ms` : 'ERR'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
+
+            {ui.protectionDock && (
+              <Tooltip content="Настройки защиты рукопожатия uTLS, 16 КБ ТСПУ/РКН и ON/OFF Guard" side="top">
+                <button
+                  type="button"
+                  aria-label="Открыть настройки защиты ТСПУ"
+                  onClick={() => onOpenAdvanced('security')}
+                  className="vt-btn vt-btn-secondary w-full px-3 py-2 rounded-lg justify-between text-left"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <ShieldCheck
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        shield?.handshakeShield && shield?.anti16kbGuard ? 'text-[#34D399]' : 'text-[#F59E0B]'
+                      }`}
+                      strokeWidth={1.6}
+                    />
+                    <span className="text-[11px] font-mono text-[#CBD5E1] truncate">
+                      {shield?.summaryText || 'ON/OFF · uTLS · 16KB · DNS'}
+                    </span>
+                  </div>
+                  <ChevronRight className="w-3.5 h-3.5 text-[#B8C6D8] shrink-0" strokeWidth={1.6} />
+                </button>
+              </Tooltip>
+            )}
+
+            {ui.tunnelDock && (
+              <Tooltip content={tunnelStatus?.killSwitchWarning || 'Открыть настройки туннеля и 9-шаговую диагностику'} side="top">
+                <button
+                  type="button"
+                  aria-label="Открыть настройки туннеля"
+                  onClick={() => onOpenAdvanced('tunnel')}
+                  className="vt-btn vt-btn-secondary w-full px-3 py-2 rounded-lg justify-between text-left"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className={`w-2 h-2 rounded-full shrink-0 ${bottomDotColor}`} />
+                    <span className="text-[11px] font-mono text-[#E2E8F0] truncate">
+                      {tunnelModeUpper}
+                      {tunnelPortText ? ` ${tunnelPortText}` : ''}
+                    </span>
+                  </div>
+                  <span className="text-[10px] font-mono text-[#B8C6D8] shrink-0">Туннель</span>
+                </button>
+              </Tooltip>
+            )}
           </div>
-
-          <Tooltip content="Настройки защиты рукопожатия uTLS, 16 КБ ТСПУ/РКН и ON/OFF Guard" side="top">
-            <button
-              type="button"
-              aria-label="Открыть настройки защиты ТСПУ"
-              onClick={() => onOpenAdvanced('security')}
-              className="vt-btn vt-btn-secondary w-full px-3 py-2 rounded-lg justify-between text-left"
-            >
-              <div className="flex items-center gap-2 min-w-0">
-                <ShieldCheck
-                  className={`w-3.5 h-3.5 shrink-0 ${
-                    shield?.handshakeShield && shield?.anti16kbGuard ? 'text-[#34D399]' : 'text-[#F59E0B]'
-                  }`}
-                  strokeWidth={1.6}
-                />
-                <span className="text-[11px] font-mono text-[#CBD5E1] truncate">
-                  {shield?.summaryText || 'ON/OFF · uTLS · 16KB · DNS'}
-                </span>
-              </div>
-              <ChevronRight className="w-3.5 h-3.5 text-[#64748B] shrink-0" strokeWidth={1.6} />
-            </button>
-          </Tooltip>
-
-          <Tooltip content={tunnelStatus?.killSwitchWarning || 'Открыть настройки туннеля и 9-шаговую диагностику'} side="top">
-            <button
-              type="button"
-              aria-label="Открыть настройки туннеля"
-              onClick={() => onOpenAdvanced('tunnel')}
-              className="vt-btn vt-btn-secondary w-full px-3 py-2 rounded-lg justify-between text-left"
-            >
-              <div className="flex items-center gap-2 min-w-0">
-                <span className={`w-2 h-2 rounded-full shrink-0 ${bottomDotColor}`} />
-                <span className="text-[11px] font-mono text-[#E2E8F0] truncate">
-                  {tunnelModeUpper}
-                  {tunnelPortText ? ` ${tunnelPortText}` : ''}
-                </span>
-              </div>
-              <span className="text-[10px] font-mono text-[#64748B] shrink-0">Туннель</span>
-            </button>
-          </Tooltip>
-        </div>
+        )}
       </aside>
 
       {/* Right Server Table Column */}
       <ServerList
+        expanded={ui.expanded}
         connected={isConnected}
-        showTrafficBar={appearance.showTrafficBar !== false}
+        showTrafficBar={ui.trafficBar}
         hideServerIps={userHideServerIPs}
         onToggleHideServerIps={async (nextHidden) => {
           try {
@@ -779,8 +850,8 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
         }
         pingErrorStyle={(appearance.pingErrorStyle as 'question' | 'na') || 'question'}
         announcementBadgeStyle={(appearance.announcementBadgeStyle as 'exclamation' | 'count' | 'dot') || 'exclamation'}
-        showProtocolColumn={appearance.showProtocolColumn !== false}
-        showFlags={appearance.showFlags !== false}
+        showProtocolColumn={ui.protocolColumn}
+        showFlags={ui.flags}
         onDisableMaxAnonymity={handleDisableMaxAnonymity}
         onOpenSettingsTab={(tab, subId) => onOpenAdvanced(tab, subId)}
         onOpenAnnouncements={(sub) => setAnnounceModalSubId(sub.id)}

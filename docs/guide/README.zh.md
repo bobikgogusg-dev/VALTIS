@@ -12,7 +12,7 @@
 
 ---
 
-## 1. 在 Windows、Linux 和 macOS 上安装 (v1.5.0)
+## 1. 在 Windows、Linux 和 macOS 上安装 (v1.5.1)
 
 ### 智能一键安装（推荐）
 自动检测操作系统、Linux 发行版和 CPU 架构，自动校验 `SHA256SUMS.txt`，覆盖升级时完整保留所有密钥和设置：
@@ -27,18 +27,18 @@
 
 ### 从 GitHub Releases 手动下载
 - **Windows 10/11 (`x64`, `ARM64`, `x86` 32 位):**
-  - **推荐安装包：** **`VALTIS-1.5.0-x64.msi`**（或 `arm64.msi` / `x86.msi`）。由系统 `msiexec.exe` 安装并自动注册 `ValtisNext` TUN 服务，无需每次右键管理员运行；覆盖升级会记住原安装路径并保留 `%LOCALAPPDATA%\VALTIS_NEXT` 中的全部密钥与设置。
-  - **便携版压缩包：** **`VALTIS-1.5.0-windows-x64-portable.zip`**（内含 `ValtisNext.exe` + 签名 `wintun.dll` + `core\xray.exe`）。
+  - **推荐安装包：** **`VALTIS-1.5.1-x64.msi`**（或 `arm64.msi` / `x86.msi`）。由系统 `msiexec.exe` 安装并自动注册 `ValtisNext` TUN 服务，无需每次右键管理员运行；覆盖升级会记住原安装路径并保留 `%LOCALAPPDATA%\VALTIS_NEXT` 中的全部密钥与设置。
+  - **便携版压缩包：** **`VALTIS-1.5.1-windows-x64-portable.zip`**（内含 `ValtisNext.exe` + 签名 `wintun.dll` + `core\xray.exe`）。
 - **Linux (`x64`, `ARM64`) 与 ChromeOS (Crostini):**
-  - Ubuntu / Debian / Mint / Pop!_OS / **Astra Linux** / **ChromeOS Crostini**: `sudo apt install ./VALTIS-1.5.0-linux-amd64.deb`（ARM64 请换用 `arm64.deb`；自动配置 `cap_net_admin` 实现免 `sudo` TUN；ChromeOS Crostini 中建议使用本地 SOCKS5/HTTP 代理模式）。
-  - Fedora / RHEL / **RED OS** / **ALT Linux** / openSUSE: `sudo dnf install ./VALTIS-1.5.0-linux-amd64.rpm`
-  - Arch / Manjaro / SteamOS / 通用 Linux: `chmod +x VALTIS-1.5.0-linux-amd64.AppImage && ./VALTIS-1.5.0-linux-amd64.AppImage`
-- **macOS (`Apple Silicon`, `Intel`, `Universal`):** 打开 **`VALTIS-1.5.0-macos-universal.dmg`** 将 `VALTIS.app` 拖入应用程序（或运行 `.pkg`）。未签名的免费开源版本首次启动请使用 **右键 -> 打开**。
-- **无头 CLI（13 个架构目标）：** 解压 `VALTIS-1.5.0-cli-headless-all.tar.gz`，运行 `./valtis-cli ping <订阅链接>` 或 `./valtis-cli connect <节点链接>`。
+  - Ubuntu / Debian / Mint / Pop!_OS / **Astra Linux** / **ChromeOS Crostini**: `sudo apt install ./VALTIS-1.5.1-linux-amd64.deb`（ARM64 请换用 `arm64.deb`；自动配置 `cap_net_admin` 实现免 `sudo` TUN；ChromeOS Crostini 中建议使用本地 SOCKS5/HTTP 代理模式）。
+  - Fedora / RHEL / **RED OS** / **ALT Linux** / openSUSE: `sudo dnf install ./VALTIS-1.5.1-linux-amd64.rpm`
+  - Arch / Manjaro / SteamOS / 通用 Linux: `chmod +x VALTIS-1.5.1-linux-amd64.AppImage && ./VALTIS-1.5.1-linux-amd64.AppImage`
+- **macOS (`Apple Silicon`, `Intel`, `Universal`):** 打开 **`VALTIS-1.5.1-macos-universal.dmg`** 将 `VALTIS.app` 拖入应用程序（或运行 `.pkg`）。未签名的免费开源版本首次启动请使用 **右键 -> 打开**。
+- **无头 CLI（13 个架构目标）：** 解压 `VALTIS-1.5.1-cli-headless-all.tar.gz`，运行 `./valtis-cli ping <订阅链接>` 或 `./valtis-cli connect <节点链接>`。
 
 安装前请校验 SHA-256：
 ```powershell
-Get-FileHash .\VALTIS-1.5.0-x64.msi -Algorithm SHA256
+Get-FileHash .\VALTIS-1.5.1-x64.msi -Algorithm SHA256
 ```
 
 ---

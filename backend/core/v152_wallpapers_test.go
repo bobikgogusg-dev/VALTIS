@@ -258,3 +258,73 @@ func TestV152_CustomWallpaperHardeningAndThumbnails(t *testing.T) {
 		t.Fatalf("expected legacy file to be removed after explicit custom delete")
 	}
 }
+
+func TestV152_UIModeDefaultsUpgradeMigrationAndProPrefsPreservation(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), "valtis_uimode.dat")
+	svc := NewCoreService(NewSingBoxEngine(state.NewStateService()))
+	if err := svc.AttachStorage(storePath); err != nil {
+		t.Fatalf("AttachStorage: %v", err)
+	}
+
+	// 1. Fresh install defaults to minimal while keeping all Pro panels pre-configured true.
+	def := svc.GetAppearanceSettings()
+	if def.UIMode != "minimal" {
+		t.Fatalf("expected default UIMode=minimal, got %q", def.UIMode)
+	}
+	if !def.ShowRouteMap || !def.ShowTrafficBar || !def.ShowStatusBar || def.ShowProtocolColumn == nil || !*def.ShowProtocolColumn {
+		t.Fatalf("expected Pro panels true by default in AppearanceSettings: %+v", def)
+	}
+
+	// 2. Simulate legacy storage from <=1.5.0.51 where uiMode field did not exist and user hid route map.
+	legacy := persistedData{
+		Settings: ClientSettings{
+			Appearance: &AppearanceSettings{
+				AccentColor:    "#00FFFF",
+				ShowRouteMap:   false,
+				ShowTrafficBar: true,
+				ShowStatusBar:  true,
+			},
+		},
+	}
+	raw, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatalf("marshal legacy: %v", err)
+	}
+	legacyPath := filepath.Join(t.TempDir(), "legacy_no_uimode.dat")
+	if err := os.WriteFile(legacyPath, raw, 0o600); err != nil {
+		t.Fatalf("write legacy: %v", err)
+	}
+	svcLegacy := NewCoreService(NewSingBoxEngine(state.NewStateService()))
+	if err := svcLegacy.AttachStorage(legacyPath); err != nil {
+		t.Fatalf("AttachStorage legacy: %v", err)
+	}
+	gotLegacy := svcLegacy.GetAppearanceSettings()
+	if gotLegacy.UIMode != "minimal" {
+		t.Fatalf("expected legacy storage without uiMode to default to minimal, got %q", gotLegacy.UIMode)
+	}
+	if gotLegacy.ShowRouteMap || !gotLegacy.ShowTrafficBar {
+		t.Fatalf("expected legacy Pro widget preferences preserved, got %+v", gotLegacy)
+	}
+
+	// 3. Explicit switch to expanded persists across restart and preserves Pro preferences.
+	gotLegacy.UIMode = "expanded"
+	svcLegacy.UpdateAppearanceSettings(gotLegacy)
+	svcReload := NewCoreService(NewSingBoxEngine(state.NewStateService()))
+	if err := svcReload.AttachStorage(legacyPath); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	reloaded := svcReload.GetAppearanceSettings()
+	if reloaded.UIMode != "expanded" || reloaded.ShowRouteMap || !reloaded.ShowTrafficBar {
+		t.Fatalf("reloaded expanded mode mismatch: %+v", reloaded)
+	}
+
+	// 4. Invalid values normalize safely back to minimal; Reset restores minimal + all Pro panels true.
+	reloaded.UIMode = "bogus_mode"
+	if norm := svcReload.UpdateAppearanceSettings(reloaded); norm.UIMode != "minimal" {
+		t.Fatalf("invalid uiMode should normalize to minimal, got %q", norm.UIMode)
+	}
+	reset := svcReload.ResetAppearanceSettings()
+	if reset.UIMode != "minimal" || !reset.ShowRouteMap || !reset.ShowTrafficBar || !reset.ShowStatusBar {
+		t.Fatalf("ResetAppearanceSettings mismatch: %+v", reset)
+	}
+}

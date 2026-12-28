@@ -53,7 +53,7 @@ tasks:
         platforms: [linux, darwin]
     vars:
       SINGBOX_TAGS: 'with_quic,with_wireguard,with_utls,with_clash_api,with_gvisor,with_external_windivert,with_external_usbip_drivers,badlinkname'
-      BUILD_FLAGS: '{{if eq .DEV "true"}}-tags {{.SINGBOX_TAGS}}{{if .EXTRA_TAGS}},{{.EXTRA_TAGS}}{{end}} -buildvcs=true -gcflags=all="-l"{{else}}-tags production,wv2runtime.browser,{{.SINGBOX_TAGS}}{{if .EXTRA_TAGS}},{{.EXTRA_TAGS}}{{end}} -buildvcs=true -ldflags="-H windowsgui -checklinkname=0 -X main.version=1.5.0"{{end}}'
+      BUILD_FLAGS: '{{if eq .DEV "true"}}-tags {{.SINGBOX_TAGS}}{{if .EXTRA_TAGS}},{{.EXTRA_TAGS}}{{end}} -buildvcs=true -gcflags=all="-l"{{else}}-tags production,wv2runtime.browser,{{.SINGBOX_TAGS}}{{if .EXTRA_TAGS}},{{.EXTRA_TAGS}}{{end}} -buildvcs=true -ldflags="-H windowsgui -checklinkname=0 -X main.version=1.5.1"{{end}}'
     env:
       GOOS: windows
       CGO_ENABLED: '{{.CGO_ENABLED | default "0"}}'
@@ -106,7 +106,7 @@ tasks:
       - go-winres make --in winres/winres.json --arch {{.ARCH}} --file-version {{.PE_VERSION}} --product-version {{.PE_VERSION}} --out rsrc
     vars:
       ARCH: '{{.ARCH | default ARCH}}'
-      PE_VERSION: '{{.PE_VERSION | default "1.5.0.0"}}'
+      PE_VERSION: '{{.PE_VERSION | default "1.5.1.0"}}'
 
   create:nsis:installer:
     summary: Creates an NSIS installer

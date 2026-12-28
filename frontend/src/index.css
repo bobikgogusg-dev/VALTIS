@@ -628,70 +628,99 @@ html[data-render-mode="performance"] [class*="backdrop-blur"] {
 }
 
 /* ============================================================
-   VALTIS · Titanium Release Mark (Co-designed with Codex gpt-6.3-astra)
-   Precision Obsidian / Brushed Titanium + Accent Pearl Shimmer
+   VALTIS · Living Liquid Titanium Release Mark (Co-designed with GPT 6.3 Astra)
+   Continuous 2.4s 3-layer liquid shimmer + breathing metallic rim
    ============================================================ */
 
 .vt-beta-badge {
-  --pearl: #e0fffa;
-  --edge: rgb(var(--valtis-primary-rgb) / 0.36);
+  --band: 120px;
+  --alloy: #a7f4ff;
+  --pearl: #edfbff;
 
+  position: relative;
+  isolation: isolate;
   display: inline-flex;
   flex: none;
   align-items: center;
-
-  height: 24px;
-  padding: 0 7px;
+  justify-content: center;
   gap: 6px;
 
-  border: 1px solid transparent;
+  width: var(--band);
+  height: 26px;
+  padding: 0;
+  border: 0;
   border-radius: 6px;
 
-  /* Solid graphite face + brushed titanium accent edge (WCAG AA independent of wallpaper) */
-  background:
-    linear-gradient(
-      180deg,
-      #1b232d,
-      #10151c
-    ) padding-box,
-    linear-gradient(
-      115deg,
-      #485463,
-      var(--edge),
-      #394451
-    ) border-box,
-    #10151c;
+  background: linear-gradient(180deg, #1a222c, #0d1219);
+  box-shadow: inset 0 0 0 1px #536173;
 
-  color: #b8c6d8;
-  font: 600 10px/1 Inter, "Segoe UI", system-ui, sans-serif;
+  font: 600 11px/1 Inter, "Segoe UI", system-ui, sans-serif;
   white-space: nowrap;
   cursor: pointer;
-  transition: filter 180ms var(--ease-ui), box-shadow 180ms var(--ease-ui);
+  transition: box-shadow 140ms var(--ease-ui), background-color 140ms var(--ease-ui);
 }
 
-/* Subtle tint from the currently selected VALTIS theme accent */
 @supports (color: color-mix(in srgb, white, black)) {
   .vt-beta-badge {
-    --pearl: color-mix(
-      in srgb,
-      white 82%,
-      rgb(var(--valtis-primary-rgb))
-    );
+    --alloy: color-mix(in srgb, white 70%, var(--valtis-primary));
+    --pearl: color-mix(in srgb, white 92%, var(--valtis-primary));
   }
 }
 
-.vt-beta-badge:hover {
-  --edge: rgb(var(--valtis-primary-rgb) / 0.62);
-  filter: brightness(1.06);
-}
-
-.vt-beta-badge:active {
-  box-shadow: inset 0 1px 3px rgb(0 0 0 / 0.45);
-}
-
-/* Metallic lettering with travelling theme-tinted pearl shimmer */
-.vt-beta-ink {
+.vt-beta-badge > span {
   position: relative;
+  z-index: 1;
+}
+
+.vt-beta-badge > span:first-child {
+  font: 500 11px/1 "JetBrains Mono", Consolas, monospace;
+  color: #c6d5e5;
+}
+
+/* Titanium rim glow + synchronized specular light wave across face & top edge */
+.vt-beta-badge::before,
+.vt-beta-badge::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.vt-beta-badge::before {
+  border: 1px solid var(--alloy);
+  box-shadow: 0 0 10px rgb(var(--valtis-primary-rgb) / 0.38);
+  opacity: 0.5;
+  animation: vtTiRim 2.4s ease-in-out -0.6s infinite;
+}
+
+.vt-beta-badge::after {
+  background:
+    linear-gradient(
+      90deg,
+      transparent 24%,
+      var(--valtis-primary) 43%,
+      white 50%,
+      var(--alloy) 57%,
+      transparent 76%
+    ) 0 0 / var(--band) 1px repeat-x,
+    linear-gradient(
+      110deg,
+      transparent 25%,
+      rgb(var(--valtis-primary-rgb) / 0.09) 38%,
+      rgb(255 255 255 / 0.14) 47% 53%,
+      transparent 70%
+    ) 0 0 / var(--band) 100% repeat-x;
+  animation: vtTiFlow 2.4s linear -0.6s infinite;
+}
+
+/* Continuous liquid metallic lettering (0% dead pause, 100% seamless tile loop) */
+.vt-beta-ink {
+  --band: 66px;
+
+  width: var(--band);
+  flex: none;
+  text-align: center;
   letter-spacing: 0.04em;
   color: #e2edf7;
 }
@@ -700,121 +729,347 @@ html[data-render-mode="performance"] [class*="backdrop-blur"] {
   .vt-beta-ink {
     background:
       linear-gradient(
-        108deg,
-        transparent 38%,
-        rgb(var(--valtis-primary-rgb) / 0.85) 45%,
-        var(--pearl) 48.5%,
-        #ffffff 50%,
-        var(--pearl) 51.5%,
-        rgb(var(--valtis-primary-rgb) / 0.72) 55%,
-        transparent 62%
-      ) 100% 50% / 260% 100% no-repeat,
-      linear-gradient(
-        160deg,
-        #b8c6d8,
-        #e5f0f8 46%,
-        #b8c6d8
-      );
+        106deg,
+        #a0b4cb 12%,
+        var(--alloy) 30%,
+        var(--pearl) 39%,
+        white 45% 55%,
+        var(--alloy) 70%,
+        #a0b4cb 88%
+      ) 0 0 / var(--band) 100% repeat-x;
     -webkit-background-clip: text;
     background-clip: text;
     color: transparent;
+    animation: vtTiFlow 2.4s linear -0.48s infinite;
   }
 }
 
-/* Synchronized 1px specular gleam along the top edge of the titanium plate */
-.vt-beta-ink::after {
-  content: "";
-  position: absolute;
-  inset: -7px 0 auto;
-  height: 1px;
-  background:
-    linear-gradient(
-      90deg,
-      transparent 38%,
-      rgb(var(--valtis-primary-rgb) / 0.72) 46%,
-      #ffffff99 50%,
-      rgb(var(--valtis-primary-rgb) / 0.52) 54%,
-      transparent 62%
-    ) 100% 50% / 260% 100% no-repeat;
-  pointer-events: none;
+@keyframes vtTiFlow {
+  from {
+    background-position-x: 0;
+  }
+  to {
+    background-position-x: var(--band);
+  }
 }
 
-/* ~2.3s calm brushed titanium rest, ~3.1s silk shimmer sweep */
-@keyframes vtBetaPass {
+@keyframes vtTiRim {
   0%,
-  42% {
-    background-position: 100% 50%;
-  }
   100% {
-    background-position: 0% 50%;
+    opacity: 0.34;
+  }
+  50% {
+    opacity: 0.92;
   }
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .vt-beta-ink,
-  .vt-beta-ink::after {
-    animation: vtBetaPass 5.4s cubic-bezier(0.36, 0, 0.64, 1) -1.8s infinite;
-  }
+.vt-beta-badge:hover {
+  box-shadow: inset 0 0 0 1px white;
+}
+
+.vt-beta-badge:active {
+  background: #0c1118;
+}
+
+.vt-beta-badge:focus-visible {
+  outline: 2px solid #d5e7f7;
+  outline-offset: 2px;
 }
 
 /* Complete animation shutdown when user disables UI animations */
-.vt-no-anim .vt-beta-ink,
-.vt-no-anim .vt-beta-ink::after {
+.vt-no-anim .vt-beta-badge::before,
+.vt-no-anim .vt-beta-badge::after,
+.vt-no-anim .vt-beta-ink {
   animation: none;
 }
 
-/* Windows High Contrast */
-@media (forced-colors: active) {
-  .vt-beta-badge {
-    border-color: ButtonText;
-  }
+.vt-no-anim .vt-beta-badge::after {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce), (forced-colors: active) {
+  .vt-beta-badge::before,
+  .vt-beta-badge::after,
   .vt-beta-ink {
-    background: none;
-    color: ButtonText;
     animation: none;
   }
-  .vt-beta-ink::after {
+  .vt-beta-badge::after {
     display: none;
   }
 }
 
-/* Header layout and release mark container-query responsiveness */
+@media (forced-colors: active) {
+  .vt-beta-badge,
+  .vt-beta-badge:is(:active, :hover) {
+    background: ButtonFace;
+    border: 1px solid ButtonText;
+    box-shadow: none;
+  }
+  .vt-beta-badge::before {
+    display: none;
+  }
+  .vt-beta-badge > span:nth-child(n) {
+    background: none;
+    color: ButtonText;
+  }
+  button.vt-beta-badge:focus-visible {
+    outline: 2px solid Highlight;
+  }
+}
+
+/* ============================================================
+   VALTIS · Adaptive Precision Header & Segmented View Switch
+   ============================================================ */
+
+.vt-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  height: 50px;
+  padding-inline: 16px;
+  gap: 8px;
+  white-space: nowrap;
+}
+
 .vt-identity {
   container: identity / inline-size;
 }
 
-@container identity (max-width: 380px) {
+.vt-brand-name {
+  min-width: 0;
+}
+
+.vt-actions {
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+
+.vt-quick {
+  display: grid;
+  grid-template-columns: 76px 100px 148px 128px;
+  gap: inherit;
+}
+
+.vt-actions .vt-btn {
+  height: 30px;
+  gap: 5px;
+  padding: 0 8px;
+  font: 500 11px/1 Inter, "Segoe UI", system-ui, sans-serif;
+}
+
+.vt-actions .vt-settings {
+  min-width: 108px;
+}
+
+.vt-actions kbd,
+.vt-actions .vt-btn {
+  color: #e2e8f0;
+}
+
+html[data-wallpaper="on"][data-glass="on"] .vt-header.vt-shell {
+  background-image: linear-gradient(rgb(11 16 25 / 0.85), rgb(11 16 25 / 0.85));
+}
+
+/* Segmented Минимал / Профи Switch */
+.vt-mode {
+  display: grid;
+  grid-template-columns: 1.15fr 1fr;
+  width: 144px;
+  height: 30px;
+  padding: 3px;
+  border-radius: 8px;
+  background: #0c1118;
+  box-shadow: inset 0 0 0 1px #384454;
+}
+
+.vt-mode button {
+  padding: 0;
+  border-radius: 5px;
+  font: 600 11px/1 Inter, "Segoe UI", system-ui, sans-serif;
+  color: #b8c6d8;
+  cursor: pointer;
+  transition: color 140ms var(--ease-ui), background-color 140ms var(--ease-ui), box-shadow 140ms var(--ease-ui);
+}
+
+.vt-mode button:hover {
+  color: #f8fafc;
+}
+
+.vt-mode button[aria-pressed="true"] {
+  color: #f8fafc;
+  background: #273344;
+  box-shadow:
+    inset 0 1px #546276,
+    inset 0 -2px var(--valtis-primary);
+}
+
+.vt-mode button:focus-visible {
+  outline: 2px solid #e4f3ff;
+  outline-offset: 0;
+}
+
+@media (forced-colors: active) {
+  .vt-mode button[aria-pressed="true"] {
+    border: 2px solid Highlight;
+  }
+}
+
+@container identity (max-width: 440px) {
   .vt-powered {
     display: none;
   }
 }
 
-@container identity (max-width: 220px) {
-  .vt-brand-logo {
-    display: none;
+@media (max-width: 1119px) {
+  .vt-header {
+    padding-inline: 8px;
   }
+  .vt-actions,
   .vt-brand {
     gap: 4px;
   }
+  .vt-quick {
+    grid-template-columns: repeat(4, 32px);
+  }
+  .vt-quick > button > span,
+  .vt-quick kbd {
+    display: none;
+  }
+  .vt-quick > button.vt-btn {
+    padding: 0;
+  }
+  .vt-brand-logo {
+    width: 24px;
+    height: 24px;
+  }
   .vt-brand-name {
     font-size: 12px;
-    letter-spacing: 0.025em;
-  }
-  .vt-brand .vt-beta-badge {
-    padding-inline: 5px;
-    gap: 4px;
+    letter-spacing: 0.04em;
   }
 }
 
-@media (max-width: 900px) {
-  .vt-header {
-    padding-left: 8px;
+@media (max-width: 679px) {
+  .vt-quick {
+    grid-template-columns: repeat(4, 30px);
+  }
+  .vt-mode {
+    width: 136px;
+  }
+  .vt-actions .vt-settings {
+    min-width: 100px;
   }
 }
 
-@media (max-width: 659px) {
-  .vt-actions kbd {
+/* ============================================================
+   VALTIS · Minimalist Left Stage (Optical Centering 168-224px)
+   ============================================================ */
+
+.vt-min-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  overflow-y: auto;
+}
+
+.vt-min-mobile-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+}
+
+.vt-min-location {
+  min-height: 60px;
+}
+
+.vt-min-tunnel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  padding: 0 12px;
+  gap: 8px;
+  border-radius: 999px;
+  min-width: 92px;
+}
+
+@media (min-width: 768px) {
+  .vt-min-stage {
+    display: grid;
+    grid-template-rows:
+      minmax(0, 0.9fr)
+      max-content
+      minmax(12px, 1.1fr)
+      30px;
+    justify-items: center;
+    padding: 20px 16px;
+    gap: 0;
+  }
+
+  .vt-min-core {
+    grid-row: 2;
+    width: min(100%, 304px);
+    min-width: 0;
+  }
+
+  .vt-min-mobile-row {
+    flex-direction: column;
+    align-items: center;
+    gap: 0;
+  }
+
+  .vt-min-stage .vt-actuator-housing {
+    width: clamp(168px, min(18vw, 27vh), 224px);
+    height: auto;
+    aspect-ratio: 1;
+  }
+
+  .vt-min-stage .vt-actuator-cap {
+    width: 75%;
+    height: 75%;
+  }
+
+  .vt-min-stage .vt-actuator-cap > svg {
+    width: clamp(36px, 3.8vw, 46px);
+    height: auto;
+  }
+
+  .vt-min-stage .vt-actuator-cap > span {
+    font-size: 11px;
+    letter-spacing: 0.09em;
+  }
+
+  .vt-min-location {
+    margin-top: 24px;
+    min-height: 64px;
+    width: 100%;
+  }
+
+  .vt-min-tunnel {
+    grid-row: 4;
+  }
+}
+
+/* ============================================================
+   VALTIS · ServerList Container-Query Responsive Action Bar
+   ============================================================ */
+
+.vt-srv-stage {
+  container: srvstage / inline-size;
+}
+
+@container srvstage (max-width: 680px) {
+  .vt-srv-refresh-lbl {
     display: none;
+  }
+}
+
+@container srvstage (max-width: 560px) {
+  .vt-srv-paste-lbl {
+    display: none;
+  }
+  .vt-srv-ping-short {
+    max-width: 54px;
   }
 }
 

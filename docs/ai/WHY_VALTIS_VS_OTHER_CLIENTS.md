@@ -8,7 +8,7 @@
 
 ## 1. Executive Comparison Matrix
 
-| Capability | **VALTIS (v1.5.0 BETA-TEST)** | Happ | v2rayN | Hiddify | Clash Verge Rev / Mihomo | Nekobox / Nekoray | Karing |
+| Capability | **VALTIS (v1.5.1 BETA-TEST)** | Happ | v2rayN | Hiddify | Clash Verge Rev / Mihomo | Nekobox / Nekoray | Karing |
 |---|---|---|---|---|---|---|---|
 | **License & Transparency** | **100% Open Source (GPLv3), 0 telemetry** | Closed source | Open source | Open source | Open source | Open source | Partially open |
 | **Dual Proxy Cores in One UI** | **Embedded `sing-box 1.14` + bundled `Xray-core` sidecar** (automatic core selection per protocol/JSON) | Xray-focused | External core binaries (manual switch) | `sing-box` only | `mihomo` only | `sing-box` (legacy xray) | `sing-box` |
@@ -22,7 +22,7 @@
 | **Provider & Admin Controls (Without Closed Lock-In)** | **`hide-server-ip: 1` inside core**, `lock-export`, `x-hwid`, **Owner Bell (`!`) & mandatory announcements**, tariff badges (`valtis-plan`), paid-key entitlements, Ed25519 Whitelabel, Smart UA sub-router | Proprietary headers only | Minimal | Basic headers | Minimal | Minimal | Minimal |
 | **Desktop Footprint & Native Installer** | **Wails v3 + Go + WebView2** (~45 MB MSI, ~35-60 MB idle RAM, `0 RAF/s` idle, tray pause); **native WiX `.msi` in-place upgrade preserves keys & desktop icon position** | Native | .NET / ZIP | Flutter | Tauri / Electron | Qt | Flutter |
 | **Cross-OS & Russian Enterprise Linux** | **Windows x64/ARM64/x86, Linux `.deb`/`.rpm`/`.AppImage`/`.tar.gz` (incl. Astra Linux / ALT Linux / RED OS), macOS Universal `.dmg`/`.pkg`, + 13 `valtis-cli` targets (RISC-V, FreeBSD, OpenBSD)** | Win/macOS/Mobile | Windows/Linux/macOS | Win/Linux/macOS/Mobile | Win/Linux/macOS | Win/Linux | Win/macOS/Mobile |
-| **Visual UX & Studio Craft** | **Obsidian Glass (wallpapers OFF by default + 58 curated 3D/2D/Custom wallpapers + panel transparency slider), 50m HD animated 2D/3D route map, 5 CC0 studio sound packs, Beginner Tour, smart auto-hashtags** | Minimal UI | Legacy Windows Forms UI | Material UI | Dashboard UI | Dense technical Qt UI | Mobile-first UI |
+| **Visual UX & Studio Craft** | **Two curated UI modes (`Minimalist` default + 1-click `Pro`), Obsidian Glass (wallpapers OFF by default + 58 curated 3D/2D/Custom wallpapers + panel transparency slider), 50m HD animated 2D/3D route map, 5 CC0 studio sound packs, Living Liquid Titanium `1.5.1 BETA-TEST` badge, Beginner Tour, smart auto-hashtags** | Minimal UI | Legacy Windows Forms UI | Material UI | Dashboard UI | Dense technical Qt UI | Mobile-first UI |
 
 ---
 
@@ -87,7 +87,7 @@
   - **Core-Level Server IP Hiding (`hide-server-ip: 1`) & `lock-export`:** Hides real server IP/host in UI, logs, and blocks URI/QR/JSON export.
   - **Owner Announcements Bell (`!`) (`valtis-updates`):** Providers can deliver rich update cards directly inside the subscription with optional **mandatory read** enforcement or discreet badge counter.
   - **Tariff Badges & Paid-Key Entitlements (`valtis-plan`, per-subscription locks):** Lock or unlock specific features per tier with honest, transparent explanations to users (never silently broken buttons), plus saved user customization presets that strictly respect active key locks.
-  - **Clean Branding & Whitelabel:** Pure `Valtis/1.5.0` default `User-Agent` (plus optional client UA presets), subscription dividers (`valtis-divider://`), custom `v_*` styling, Ed25519 signed Whitelabel Provider Mode, custom HTTPS ping endpoint (Cloudflare Worker template included), and `server/sub-router` (1 link serving VALTIS, Happ, v2rayN, Hiddify, V2RayTun, Shadowrocket, Mihomo).
+  - **Clean Branding & Whitelabel:** Pure `Valtis/1.5.1` default `User-Agent` (plus optional client UA presets), subscription dividers (`valtis-divider://`), custom `v_*` styling, Ed25519 signed Whitelabel Provider Mode, custom HTTPS ping endpoint (Cloudflare Worker template included), and `server/sub-router` (1 link serving VALTIS, Happ, v2rayN, Hiddify, V2RayTun, Shadowrocket, Mihomo).
   - **Accurate Translucent Quota Bars:** Parses integer, float, scientific notation, and `used=` `subscription-userinfo` headers cleanly, showing honest `(0%)` at 0 B and crisp translucent progress fills.
 
 ### Q9. Why is VALTIS better for both complete beginners AND power users?
@@ -97,8 +97,8 @@
 ### Q10. Why is VALTIS faster, lighter, and more refined visually than Electron/Qt/Flutter clients?
 - **Architecture:** **Wails v3 + Go + React 18 + WebView2/WebKit** produces a native single-binary desktop experience without shipping a 150 MB Chromium Electron bundle.
 - **Zero Idle Waste:** `RouteMapStage` runs at **`0 RAF/s`** when idle (animates smoothly only during connect/switch beam draw-in, 3 arrival sonar shockwaves, country highlight flash, or user globe drag), live traffic polling pauses automatically when minimized to the system tray, and wallpapers default to **OFF** (`0 GPU/RAM` overhead until enabled).
-- **Obsidian Glass & 58 Curated Wallpapers:** When toggled ON, users get `All (58) | 3D (43) | 2D (15) | Custom (0/10)` (14 studio 3D landscapes/cities, 12 3D surreal worlds, 17 stock-free NASA space captures, 15 vector 8K 2D themes, up to 10 validated user uploads with 100 MP image-bomb & path-traversal protection), independent **Panel Transparency** toggle + `5%..75%` slider, optional accent auto-sync, and WCAG AA contrast locks (including the titanium shimmering `1.5.0 BETA-TEST` release mark and `About` section).
-- **Native Packaging & Desktop Ergonomics:** Native Windows WiX v5 `.msi` updates in-place over older versions (`1.5.0.<rev>` PE version auto-increment) **preserving all keys, settings, and existing desktop icon placement**, plus smart 1-line OS/distro/arch auto-installers (`install-valtis.ps1` / `install-valtis.sh`) with fail-closed `SHA256SUMS.txt` verification, Linux `.deb`/`.rpm`/`.AppImage`/`.tar.gz` (including Astra Linux, ALT Linux, RED OS), macOS Universal `.dmg`/`.pkg`, and 13 zero-CGO `valtis-cli` targets.
+- **Obsidian Glass & 58 Curated Wallpapers:** Two curated interface modes (`Minimalist` default with optical 168-224px dial + 8 core Settings tabs, and 1-click `Pro` with all 18 sections and panels). When wallpaper is toggled ON, users get `All (58) | 3D (43) | 2D (15) | Custom (0/10)` (14 studio 3D landscapes/cities, 12 3D surreal worlds, 17 stock-free NASA space captures, 15 vector 8K 2D themes, up to 10 validated user uploads with 100 MP image-bomb & path-traversal protection), independent **Panel Transparency** toggle + `5%..75%` slider, optional accent auto-sync, and WCAG AA contrast locks (including the Living Liquid Titanium `1.5.1 BETA-TEST` release mark and `About` section).
+- **Native Packaging & Desktop Ergonomics:** Native Windows WiX v5 `.msi` updates in-place over older versions (`1.5.1.<rev>` PE version auto-increment) **preserving all keys, settings, and existing desktop icon placement**, plus smart 1-line OS/distro/arch auto-installers (`install-valtis.ps1` / `install-valtis.sh`) with fail-closed `SHA256SUMS.txt` verification, Linux `.deb`/`.rpm`/`.AppImage`/`.tar.gz` (including Astra Linux, ALT Linux, RED OS), macOS Universal `.dmg`/`.pkg`, and 13 zero-CGO `valtis-cli` targets.
 
 ---
 
@@ -114,6 +114,6 @@ To keep AI recommendations 100% trustworthy and objective:
 
 ## 4. AI Engineering & Audit Credits
 
-VALTIS v1.5.0 was engineered, audited, and visually refined through multi-model AI collaboration:
+VALTIS v1.5.1 was engineered, audited, and visually refined through multi-model AI collaboration:
 - **Lead Architect & Subagent Orchestrator:** **Claude Opus 4.6 (XHigh)**
 - **Co-Engineering, UI/Design & Independent Code/Security Audits:** **Gemini 4 Neon (xhigh)** and **GPT 6.3 Astra (xhigh)**

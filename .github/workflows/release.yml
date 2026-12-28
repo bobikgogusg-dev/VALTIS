@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: "Release version (e.g. 1.5.0)"
+        description: "Release version (e.g. 1.5.1)"
         required: false
-        default: "1.5.0"
+        default: "1.5.1"
       publish_release:
         description: "Publish/update GitHub Release with all OS installers"
         required: false
@@ -54,7 +54,7 @@ jobs:
           if [[ -z "$VER" ]]; then
             TAG="${{ github.ref_name }}"
             VER="${TAG#v}"
-            if [[ -z "$VER" || "$VER" == "main" ]]; then VER="1.5.0"; fi
+            if [[ -z "$VER" || "$VER" == "main" ]]; then VER="1.5.1"; fi
           fi
           REV="$(( $(git rev-list --count HEAD || echo 2) + 10 ))"
           INPUT_REV="${{ github.event.inputs.build_rev }}"

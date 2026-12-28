@@ -411,8 +411,65 @@ export const CustomizationTab: React.FC = () => {
     })
   }, [dimensionPool, wpCategory, wpSearch])
 
+  const activeUiMode = (appearance.uiMode === 'expanded' ? 'expanded' : 'minimal') as 'minimal' | 'expanded'
+
   return (
     <div className="space-y-5 text-xs">
+      {/* Interface View Mode Selector: Minimalist (Default) vs Maximally Expanded (Pro) */}
+      <section className="vt-panel rounded-xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-sm font-semibold text-[#F8FAFC]">
+            <Layout className="w-4 h-4 text-[var(--valtis-primary)]" strokeWidth={1.7} />
+            <span>Вид интерфейса VALTIS</span>
+          </div>
+          <span className="px-2 py-0.5 rounded-full bg-[rgb(var(--valtis-primary-rgb)/0.14)] border border-[rgb(var(--valtis-primary-rgb)/0.4)] text-[10px] font-mono text-[var(--valtis-primary)]">
+            {activeUiMode === 'minimal' ? 'Минималистичный (по умолчанию)' : 'Максимально расширенный (Профи)'}
+          </span>
+        </div>
+        <p className="text-[11px] text-[#B8C6D8] leading-relaxed">
+          Оба вида заранее настроены для комфортной работы. Переключение мгновенно меняет интерфейс (также доступно в 1 клик в верхней шапке) и не сбрасывает ваши ключи, фон и детальные настройки панелей.
+        </p>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            aria-pressed={activeUiMode === 'minimal'}
+            onClick={() => void updateAppearance({ uiMode: 'minimal' })}
+            className={`p-3.5 rounded-xl border text-left transition-all space-y-1.5 ${
+              activeUiMode === 'minimal'
+                ? 'bg-[rgb(var(--valtis-primary-rgb)/0.14)] border-[rgb(var(--valtis-primary-rgb)/0.55)] text-[#F8FAFC]'
+                : 'bg-[#0B0E13] border-white/10 text-[#B8C6D8] hover:text-[#F8FAFC] hover:border-white/20'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#F8FAFC]">Минималистичный</span>
+              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/[0.07] text-[#C4CFDD]">По умолчанию</span>
+            </div>
+            <div className="text-[11px] text-[#B8C6D8] leading-snug">
+              Крупная сбалансированная кнопка подключения, карточка локации, компактный туннель, одна чистая строка действий, поиск, квоты и 8 основных разделов настроек.
+            </div>
+          </button>
+
+          <button
+            type="button"
+            aria-pressed={activeUiMode === 'expanded'}
+            onClick={() => void updateAppearance({ uiMode: 'expanded' })}
+            className={`p-3.5 rounded-xl border text-left transition-all space-y-1.5 ${
+              activeUiMode === 'expanded'
+                ? 'bg-[rgb(var(--valtis-primary-rgb)/0.14)] border-[rgb(var(--valtis-primary-rgb)/0.55)] text-[#F8FAFC]'
+                : 'bg-[#0B0E13] border-white/10 text-[#B8C6D8] hover:text-[#F8FAFC] hover:border-white/20'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#F8FAFC]">Максимально расширенный (Профи)</span>
+              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/[0.07] text-[#C4CFDD]">Все инструменты</span>
+            </div>
+            <div className="text-[11px] text-[#B8C6D8] leading-snug">
+              3D/2D-карта маршрута, счетчики трафика, проверка Exit IP и сервисов, панель ТСПУ, 2-я строка пинга, хештеги, фильтры протоколов, статус-бар и все 18 разделов настроек.
+            </div>
+          </button>
+        </div>
+      </section>
+
       {/* Curated 58 VALTIS Wallpapers (3D: 43, 2D 8K: 15) + Dedicated Custom Tab */}
       <section className="vt-panel rounded-xl p-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1237,62 +1294,100 @@ export const CustomizationTab: React.FC = () => {
           </div>
         </div>
 
-        {/* Main Screen Widgets */}
-        <div className="divide-y divide-white/[0.06] rounded-lg border border-white/[0.07] bg-[#0B0E13]">
-          <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+        {/* Pro Mode Panels + Global Flag Toggle */}
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <div className="text-[#EDEDED] font-medium">Показывать 3D/2D Карту маршрута</div>
-              <div className="text-[10px] text-[#64748B]">Отключение экономит RAM и место на небольших экранах.</div>
+              <div className="text-[11px] font-medium text-[#E2E8F0]">Панели режима «Профи» и элементы списка</div>
+              {activeUiMode === 'minimal' && (
+                <div className="text-[10px] text-[#B8C6D8] mt-0.5">
+                  Первые 4 тумблера применяются в режиме «Профи» и сохраняются при переключении видов.
+                </div>
+              )}
             </div>
-            <ToggleSwitch
-              checked={appearance.showRouteMap !== false}
-              ariaLabel="Показывать карту маршрута"
-              onChange={(v) => void updateAppearance({ showRouteMap: v })}
-            />
+            <div className="flex flex-wrap items-center gap-1.5">
+              {activeUiMode === 'minimal' && (
+                <button
+                  type="button"
+                  onClick={() => void updateAppearance({ uiMode: 'expanded' })}
+                  className="px-2.5 py-1 rounded-lg bg-[rgb(var(--valtis-primary-rgb)/0.16)] hover:bg-[rgb(var(--valtis-primary-rgb)/0.26)] border border-[rgb(var(--valtis-primary-rgb)/0.45)] text-[10px] font-medium text-[#F8FAFC]"
+                >
+                  Перейти в Профи
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() =>
+                  void updateAppearance({
+                    showRouteMap: true,
+                    showTrafficBar: true,
+                    showProtocolColumn: true,
+                    showStatusBar: true,
+                    showFlags: true,
+                  })
+                }
+                className="px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[10px] text-[#C4CFDD]"
+              >
+                Включить все панели
+              </button>
+            </div>
           </div>
-          <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
-            <div>
-              <div className="text-[#EDEDED] font-medium">Показывать панель счетчиков трафика</div>
-              <div className="text-[10px] text-[#64748B]">Живая скорость, общие байты и до 3 своих счетчиков над списком.</div>
+          <div className="divide-y divide-white/[0.06] rounded-lg border border-white/[0.07] bg-[#0B0E13]">
+            <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+              <div>
+                <div className="text-[#EDEDED] font-medium">Показывать 3D/2D Карту маршрута</div>
+                <div className="text-[10px] text-[#94A3B8]">Отключение экономит RAM и место на небольших экранах (режим Профи).</div>
+              </div>
+              <ToggleSwitch
+                checked={appearance.showRouteMap !== false}
+                ariaLabel="Показывать карту маршрута"
+                onChange={(v) => void updateAppearance({ showRouteMap: v })}
+              />
             </div>
-            <ToggleSwitch
-              checked={appearance.showTrafficBar !== false}
-              ariaLabel="Показывать панель трафика"
-              onChange={(v) => void updateAppearance({ showTrafficBar: v })}
-            />
-          </div>
-          <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
-            <div>
-              <div className="text-[#EDEDED] font-medium">Показывать колонку протоколов</div>
-              <div className="text-[10px] text-[#64748B]">Отключение расширяет названия локаций на компактных экранах.</div>
+            <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+              <div>
+                <div className="text-[#EDEDED] font-medium">Показывать панель счетчиков трафика</div>
+                <div className="text-[10px] text-[#94A3B8]">Живая скорость, общие байты и до 3 своих счетчиков над списком (режим Профи).</div>
+              </div>
+              <ToggleSwitch
+                checked={appearance.showTrafficBar !== false}
+                ariaLabel="Показывать панель трафика"
+                onChange={(v) => void updateAppearance({ showTrafficBar: v })}
+              />
             </div>
-            <ToggleSwitch
-              checked={appearance.showProtocolColumn !== false}
-              ariaLabel="Показывать колонку протоколов"
-              onChange={(v) => void updateAppearance({ showProtocolColumn: v })}
-            />
-          </div>
-          <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
-            <div>
-              <div className="text-[#EDEDED] font-medium">Показывать флаги и иконки стран</div>
-              <div className="text-[10px] text-[#64748B]">Отображение флагов и пользовательских иконок рядом с локациями.</div>
+            <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+              <div>
+                <div className="text-[#EDEDED] font-medium">Показывать колонку протоколов</div>
+                <div className="text-[10px] text-[#94A3B8]">Отображение протокола и транспорта в таблице серверов (режим Профи).</div>
+              </div>
+              <ToggleSwitch
+                checked={appearance.showProtocolColumn !== false}
+                ariaLabel="Показывать колонку протоколов"
+                onChange={(v) => void updateAppearance({ showProtocolColumn: v })}
+              />
             </div>
-            <ToggleSwitch
-              checked={appearance.showFlags !== false}
-              ariaLabel="Показывать флаги и иконки стран"
-              onChange={(v) => void updateAppearance({ showFlags: v })}
-            />
-          </div>
-          <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
-            <div>
-              <div className="text-[#EDEDED] font-medium">Показывать нижнюю строку статуса</div>
-              <div className="text-[10px] text-[#64748B]">Версия, активный туннель, быстрые кнопки логов и диагностики.</div>
+            <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+              <div>
+                <div className="text-[#EDEDED] font-medium">Показывать нижнюю строку статуса</div>
+                <div className="text-[10px] text-[#94A3B8]">Версия, активный туннель, быстрые кнопки логов и диагностики (режим Профи).</div>
+              </div>
+              <ToggleSwitch
+                checked={appearance.showStatusBar !== false}
+                ariaLabel="Показывать нижнюю строку статуса"
+                onChange={(v) => void updateAppearance({ showStatusBar: v })}
+              />
             </div>
-            <ToggleSwitch
-              checked={appearance.showStatusBar !== false}
-              ariaLabel="Показывать нижнюю строку статуса"
-              onChange={(v) => void updateAppearance({ showStatusBar: v })}
-            />
+            <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+              <div>
+                <div className="text-[#EDEDED] font-medium">Показывать флаги и иконки стран</div>
+                <div className="text-[10px] text-[#94A3B8]">Отображение флагов и пользовательских иконок рядом с локациями (оба режима).</div>
+              </div>
+              <ToggleSwitch
+                checked={appearance.showFlags !== false}
+                ariaLabel="Показывать флаги и иконки стран"
+                onChange={(v) => void updateAppearance({ showFlags: v })}
+              />
+            </div>
           </div>
         </div>
 

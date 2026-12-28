@@ -63,8 +63,8 @@ func TestV151_DefaultValtisIdentityAndClickActionPersistence(t *testing.T) {
 	if cfg.ClientIdentityMode != "valtis" {
 		t.Fatalf("expected default ClientIdentityMode=valtis, got %q", cfg.ClientIdentityMode)
 	}
-	if ua, strict := ResolveClientUserAgent(cfg.ClientIdentityMode, cfg.CustomClientName); ua != "Valtis/1.5.0" || strict {
-		t.Fatalf("expected default pure Valtis/1.5.0 UA, got %q strict=%v", ua, strict)
+	if ua, strict := ResolveClientUserAgent(cfg.ClientIdentityMode, cfg.CustomClientName); ua != "Valtis/1.5.1" || strict {
+		t.Fatalf("expected default pure Valtis/1.5.1 UA, got %q strict=%v", ua, strict)
 	}
 	if cfg.LocationClickAction != "switch_when_connected" {
 		t.Fatalf("expected default LocationClickAction=switch_when_connected, got %q", cfg.LocationClickAction)

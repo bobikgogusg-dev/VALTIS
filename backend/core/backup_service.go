@@ -77,7 +77,7 @@ func (s *CoreService) ExportBackupJSON() (string, error) {
 
 	bundle := BackupBundle{
 		FormatVersion:   1,
-		AppVersion:      "1.5.0",
+		AppVersion:      "1.5.1",
 		ExportedAt:      time.Now().Unix(),
 		Subscriptions:   subs,
 		Profiles:        profs,

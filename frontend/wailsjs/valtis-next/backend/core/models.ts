@@ -261,6 +261,11 @@ export class AegisKeyPairBundle {
  */
 export class AppearanceSettings {
     /**
+     * "minimal" (default) | "expanded"
+     */
+    "uiMode": string;
+
+    /**
      * "#00FFFF" default or custom #RRGGBB
      */
     "accentColor": string;
@@ -417,6 +422,9 @@ export class AppearanceSettings {
 
     /** Creates a new AppearanceSettings instance. */
     constructor($$source: Partial<AppearanceSettings> = {}) {
+        if (!("uiMode" in $$source)) {
+            this["uiMode"] = "";
+        }
         if (!("accentColor" in $$source)) {
             this["accentColor"] = "";
         }
@@ -485,10 +493,10 @@ export class AppearanceSettings {
      * Creates a new AppearanceSettings instance from a string or object.
      */
     static createFrom($$source: any = {}): AppearanceSettings {
-        const $$createField30_0 = $$createType4;
+        const $$createField31_0 = $$createType4;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("protocolFilters" in $$parsedSource) {
-            $$parsedSource["protocolFilters"] = $$createField30_0($$parsedSource["protocolFilters"]);
+            $$parsedSource["protocolFilters"] = $$createField31_0($$parsedSource["protocolFilters"]);
         }
         return new AppearanceSettings($$parsedSource as Partial<AppearanceSettings>);
     }

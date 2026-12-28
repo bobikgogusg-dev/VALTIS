@@ -1,9 +1,9 @@
 # VALTIS
 
 **Language / Язык / 语言:** [English](README.md) | [Русский](README.ru.md) | **中文**  
-**快速入口：** [最新版本 (`v1.5.0 BETA-TEST`)](https://github.com/bobikgogusg-dev/VALTIS/releases/latest) | [更新日志 (EN/RU/中文)](CHANGELOG.md) | [完整使用指南 (A-Z)](docs/guide/README.zh.md) | [AI 智能体技术文档 (`llms.txt`)](llms.txt) | [为何选择 VALTIS（全面对比）](docs/ai/WHY_VALTIS_VS_OTHER_CLIENTS.md) | [Telegram (`@valtis_proxy`)](https://t.me/valtis_proxy)
+**快速入口：** [最新版本 (`v1.5.1 BETA-TEST`)](https://github.com/bobikgogusg-dev/VALTIS/releases/latest) | [更新日志 (EN/RU/中文)](CHANGELOG.md) | [完整使用指南 (A-Z)](docs/guide/README.zh.md) | [AI 智能体技术文档 (`llms.txt`)](llms.txt) | [为何选择 VALTIS（全面对比）](docs/ai/WHY_VALTIS_VS_OTHER_CLIENTS.md) | [Telegram (`@valtis_proxy`)](https://t.me/valtis_proxy)
 
-开源跨平台桌面 VPN 代理客户端（支持 **Windows 10/11、Linux 含 Astra Linux / ALT Linux / RED OS、macOS 及无头 CLI**），基于 **Wails v3 + Go + React/TypeScript** 构建，内置 **sing-box 1.14** 核心（含原生 **AnyTLS**）与 **Xray-core** 伴生核心（XHTTP + 后量子 ML-KEM-768 + 共享批量测速 + 完整 JSON 多出口均衡器 `AUTO / LTE-AUTO`），集成原生 Windows **Wintun TUN** 服务 / Linux `CAP_NET_ADMIN` TUN / macOS `networksetup` & `utun`、WFP 断网保护（Kill Switch）、智能分流（`.srs` 规则集、多跳 Multi-Hop、应用分流、反间谍/追踪器拦截）、**11 模式真实 Ping 2.0 与可用性引擎**（默认 **Clash #2**、**VALTIS Smart 2.0**、严格自定义测速 URL、6 种延迟样式、点击 `?` 即时单节点复测）、**单击节点即连/秒切**（可自定义）、**极限匿名模式**（自动灰显禁用不隐藏真实 IP 的出口、中转/白名单/LTE、直连代理与全部自动模式，支持一键恢复标准模式）、**默认纯正 `Valtis/1.5.0` 客户端标识**、**订阅所有者公告铃铛 (`!`) 与强制必读通知**、**商业/付费密钥权限与按订阅独立设置**（新增第 2 个密钥绝不会覆盖第 1 个）、**5 套 CC0 工作室级通知音效包**（支持上传 `.wav`/`.mp3`/`.ogg` + 勿扰模式 + 模板）、**Obsidian Glass 深度外观定制**（58 套内置壁纸：43 套 3D + 15 套 2D 8K + 最多 10 张自定义图片，默认关闭并支持一键开关与自动强调色同步、5 套背景主题、3 种圆角风格、密度、字号、协议列/国旗/组件开关）、交互式 **新手引导与 FAQ**、Natural Earth 50m HD 交互式 3D/2D 真实地图（支持全屏与昼夜图层）、仅统计代理流量的按节点计数器（支持最多 3 个自定义计数器）、VPN 连接状态下后台静默更新订阅，以及统一抗封锁自适应协议 **`VALTIS-Aegis`** (`valtis-aegis://`)。
+开源跨平台桌面 VPN 代理客户端（支持 **Windows 10/11、Linux 含 Astra Linux / ALT Linux / RED OS、macOS 及无头 CLI**），基于 **Wails v3 + Go + React/TypeScript** 构建，内置 **sing-box 1.14** 核心（含原生 **AnyTLS**）与 **Xray-core** 伴生核心（XHTTP + 后量子 ML-KEM-768 + 共享批量测速 + 完整 JSON 多出口均衡器 `AUTO / LTE-AUTO`），集成原生 Windows **Wintun TUN** 服务 / Linux `CAP_NET_ADMIN` TUN / macOS `networksetup` & `utun`、WFP 断网保护（Kill Switch）、**双界面视图（默认极简模式 + 一键切换专业全功能模式）**、智能分流（`.srs` 规则集、多跳 Multi-Hop、应用分流、反间谍/追踪器拦截）、**11 模式真实 Ping 2.0 与可用性引擎**（默认 **Clash #2**、**VALTIS Smart 2.0**、严格自定义测速 URL、6 种延迟样式、点击 `?` 即时单节点复测）、**智能单击选中/热切换**（可自定义）、**极限匿名模式**（自动灰显禁用不隐藏真实 IP 的出口、中转/白名单/LTE、直连代理与全部自动模式，支持一键恢复标准模式）、**默认纯正 `Valtis/1.5.1` 客户端标识**、**订阅所有者公告铃铛 (`!`) 与强制必读通知**、**商业/付费密钥权限与按订阅独立设置**（新增第 2 个密钥绝不会覆盖第 1 个）、**5 套 CC0 工作室级通知音效包**（支持上传 `.wav`/`.mp3`/`.ogg` + 勿扰模式 + 模板）、**Obsidian Glass 深度外观定制**（58 套内置壁纸：43 套 3D + 15 套 2D 8K + 最多 10 张自定义图片，默认关闭并支持面板透明度调节与自动强调色同步、5 套背景主题、3 种圆角风格、密度、字号、协议列/国旗/组件开关）、交互式 **新手引导与 FAQ**、Natural Earth 50m HD 交互式 3D/2D 真实地图（支持连接动画、全屏与昼夜图层）、仅统计代理流量的按节点计数器（支持最多 3 个自定义计数器）、VPN 连接状态下后台静默更新订阅，以及统一抗封锁自适应协议 **`VALTIS-Aegis`** (`valtis-aegis://`)。
 
 > **支持平台：** Windows 10/11 (`x64`、`ARM64`、`x86` 32 位，原生 `.msi` 覆盖升级并保留所有密钥与设置 + 便携 `.zip`)、Linux (`x64`、`ARM64`: `.deb` 适用于 Ubuntu/Debian/Mint/Astra Linux/ChromeOS Crostini，`.rpm` 适用于 Fedora/RHEL/RED OS/ALT Linux/openSUSE，`.AppImage`、`.tar.gz`)、macOS 12+ (`Apple Silicon`、`Intel`、`Universal`: `.dmg`、`.pkg`)，以及无头 `valtis-cli`（13 个架构目标：`linux-x64/arm64/386/armv7/riscv64`、`freebsd-x64/arm64`、`openbsd-x64`、`macos`、`windows`）。**不支持 iOS、Windows 7/8.1、ReactOS、Haiku、NetBSD 和 Solaris/illumos。**
 
@@ -79,7 +79,7 @@
 Windows 官方安装包采用 Microsoft 原生 `msiexec.exe` (`.msi`) 打包，并通过 GitHub Actions 可复现构建。安装前请始终核对 `SHA256SUMS.txt`：
 
 ```powershell
-Get-FileHash .\VALTIS-1.5.0-x64.msi -Algorithm SHA256
+Get-FileHash .\VALTIS-1.5.1-x64.msi -Algorithm SHA256
 ```
 
 本项目基于 **GNU General Public License v3.0 (GPLv3)** 开源。详见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。

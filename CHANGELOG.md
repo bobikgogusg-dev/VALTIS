@@ -2,13 +2,82 @@
 
 Every release has its own unique title, bug-fix breakdown, and usage guide. GitHub Releases automatically pull the matching section from this file.
 
-## [v1.5.0] - 2026-12-28 | BETA-TEST: Obsidian Glass, 58 3D/2D Wallpapers, Animated 3D/2D Map, Happ-Style Tunnel & No-TUN Proxy, 11-Mode Ping 2.0, Maximum Anonymity & Honest Statuses
+## [v1.5.1] - 2026-12-28 | BETA-TEST: Minimalist & Pro UI Modes + Living Liquid Titanium Badge
 
 **Quick Language Switch / Быстрый выбор языка / 快速切换语言:** [English](#english) | [Русский](#russian) | [中文](#chinese)
 
 ---
 
 <a id="english"></a>
+
+### English (v1.5.1 BETA-TEST)
+
+#### What's New
+- **Two Perfectly Tuned Interface Modes: Minimalist (Default) & Maximally Expanded (Pro):**
+  - **Minimalist (`Минимал`, default):** Studio-grade clean desktop workspace out of the box. Optical vertical centering of an enlarged sculpted Connect button (`168-224px`), clean Active Location card (`Selected` / `Connected` + ping), floating compact Tunnel pill (`TUN`), crisp single action bar (`Servers`, `Paste`, `[Ping Test | Mode v]`, `Refresh`, `+ Key`), clean Search bar, subscription quota bars/expiry badges, and **8 essential Settings tabs** with a 1-click **`All Sections (18)`** expander (and automatic reveal for any deep-linked tab).
+  - **Maximally Expanded (`Профи`):** Full power workstation in 1 click from the top header or **Settings -> Customization**: brings back all quick header actions (`Wallpapers`, `Beginner Guide`, `Commands Ctrl+K`, `TSPU Shield`), interactive 3D/2D Route Map, Traffic Counter Bar, Exit IP & Services tester, Protection Dock, Row 2 Ping Mode/Style/Load bar, Hashtags, Protocol & Transport filters, Protocol column, Status Bar, and all 18 Settings tabs without losing search, active ping, or expanded subscriptions.
+  - **Smart State Preservation & Clean Upgrade:** Existing `v1.5.0` installs upgrade cleanly into the new **Minimalist** default while preserving every custom Pro panel toggle (`Route Map`, `Traffic Bar`, `Protocol Column`, `Status Bar`) and preventing hidden Pro filters from silently filtering servers in Minimalist mode.
+- **Lively `1.5.1 BETA-TEST` Living Liquid Titanium Release Mark:**
+  - Upgraded to a continuous `2.4s` zero-pause 3-layer liquid titanium animation (`vtTiFlow` across lettering, polished plate face, and top edge + `vtTiRim` breathing metallic contour adapted to the active theme accent), immediately visible on desktop monitors while shutting down completely under `prefers-reduced-motion` and UI animations OFF.
+- **Responsive Polish & 1-Click Migration Fix Included:**
+  - Refined header & ServerList container-query layouts down to the minimum `640x460` Wails window with zero button overlap or horizontal scroll; includes the automatic upgrade migration from legacy `always_connect` so 1 click selects when VPN is OFF and switches immediately when VPN is ON; pure **`Valtis/1.5.1`** default User-Agent.
+
+#### AI Engineering & Audit Credits
+- **Lead Architect & Subagent Orchestrator:** **Claude Opus 4.6 (XHigh)**
+- **Co-Engineering, Visual Design & Independent Audits:** **Gemini 4 Neon (xhigh)** and **GPT 6.3 Astra (xhigh)**
+- **Official Telegram Channel:** [`https://t.me/valtis_proxy`](https://t.me/valtis_proxy)
+
+---
+
+<a id="russian"></a>
+
+### Русский (v1.5.1 BETA-TEST)
+
+#### Что нового
+- **Два идеально настроенных вида интерфейса: Минималистичный (по умолчанию) и Максимально расширенный (Профи):**
+  - **Минималистичный (`Минимал`, по умолчанию):** чистый спокойный интерфейс без визуального шума сразу после установки. Увеличенная оптически центрированная кнопка подключения (`168-224px`), аккуратная карточка локации (`Выбрано` / `Подключено` + пинг), компактная пилюля туннеля (`TUN`), одна четкая строка действий (`Серверы`, `Из буфера`, `[Тест пинга | режим v]`, `Обновить`, `+ Ключ`), поиск, полоски трафика/срока подписок и **8 основных разделов в Настройках** с кнопкой **`Все разделы (18)`** (а при прямом переходе в любой скрытый раздел он автоматически появляется в списке).
+  - **Максимально расширенный (`Профи`):** переключение в 1 клик прямо в шапке или в **Настройки -> Кастомизация** мгновенно открывает полный набор инструментов: быстрые кнопки шапки (`Фоны`, `Я новичок`, `Команды Ctrl+K`, `Защита ТСПУ`), 3D/2D-карту маршрута, панель счетчиков трафика, проверку Exit IP и сервисов, панель ТСПУ, 2-ю строку режимов/нагрузки пинга, хештеги, фильтры протоколов, колонку протоколов, нижнюю статус-строку и все 18 разделов настроек (без сброса поиска, пинга и раскрытых подписок).
+  - **Безопасное переключение и сохранение настроек:** обновление с `v1.5.0` аккуратно открывается в новом дефолте **Минимал**, сохраняя все ваши индивидуальные тумблеры панелей для режима **Профи**, а активные фильтры из «Профи» не скрывают локации незаметно в режиме «Минимал».
+- **Живая переливающаяся плашка `1.5.1 BETA-TEST` («Живой жидкий титан»):**
+  - Анимация переработана на непрерывный цикл `2.4с` без длинной паузы: 3 синхронных слоя движения (жидкий перелив букв `BETA-TEST`, световая волна по пластине и верхней грани, дыхание металлического контура под акцент темы), хорошо заметна с первого взгляда и полностью останавливается при выключенных анимациях и `prefers-reduced-motion`.
+- **Полировка адаптивности и миграция 1-клика:**
+  - Чистая верстка шапки и панели серверов в обоих режимах вплоть до минимального окна `640x460` без наложений и горизонтального скролла; одноразовая миграция старого авто-дефолта `always_connect` (при выкл. VPN 1 клик выбирает, при вкл. VPN переключает); чистый User-Agent **`Valtis/1.5.1`** по умолчанию.
+
+#### Команда ИИ-разработки и аудита
+- **Ведущий архитектор и руководитель саб-агентов:** **Claude Opus 4.6 (XHigh)**
+- **Помощь в разработке, дизайне и независимом аудите:** **Gemini 4 Neon (xhigh)** и **GPT 6.3 Astra (xhigh)**
+- **Официальный Telegram-канал:** [`https://t.me/valtis_proxy`](https://t.me/valtis_proxy)
+
+---
+
+<a id="chinese"></a>
+
+### 中文 (v1.5.1 BETA-TEST)
+
+#### 新增功能
+- **两套开箱即用的精细界面模式：极简模式（默认）与专业全功能模式：**
+  - **极简模式（`Минимал`，默认）：** 视觉纯净、专注核心连接体验。放大并光学居中的连接按钮（`168-224px`）、简洁节点卡片（状态 + 延迟）、底部紧凑隧道胶囊（`TUN`）、单行操作栏（`服务器`、`剪贴板导入`、`[测速 | 模式 v]`、`刷新`、`+ 密钥`）、简洁搜索栏、订阅流量条与到期标签，以及 **8 个核心设置页签**（附一键展开 **`全部 18 项`**，深链跳转自动显现对应页签）。
+  - **专业全功能模式（`Профи`）：** 在顶栏或 **设置 -> 自定义** 一键切换，完整呈现全部专业面板：顶栏快捷入口（壁纸、新手引导、`Ctrl+K` 命令面板、抗封锁护盾）、3D/2D 路由地图、实时流量统计栏、出口 IP 与服务检测、第二行测速/样式/负载控制栏、智能标签、协议过滤、协议列、底部状态栏以及全部 18 个设置页签，切换时不丢失搜索、测速进度与滚动位置。
+  - **平滑升级与状态保护：** 从 `v1.5.0` 覆盖升级自动进入默认极简模式，同时完整保留您在专业模式中的各项面板开关，且专业模式中的筛选器不会在极简模式下悄悄隐藏节点。
+- **焕新动态 `1.5.1 BETA-TEST` 液态钛金徽章：**
+  - 升级为无停顿 `2.4s` 连续三层动效（液态金属文字流光、表面与顶边镜面光波、随主题强调色呼吸的金属边框），在桌面显示器上一眼可见，且完全遵循 `prefers-reduced-motion` 与关闭动画设置。
+- **小屏自适应与交互优化：**
+  - 优化 `640x460` 最小窗口下的双模式顶栏与工具栏排版，零重叠、零横向溢出；内置旧版单击配置自动迁移（未连接时单击仅选中，已连接时单击即热切换）；默认纯正 **`Valtis/1.5.1`** User-Agent。
+
+#### AI 协同开发与审计致谢
+- **主架构师与子智能体总协调：** **Claude Opus 4.6 (XHigh)**
+- **协同开发、视觉设计与独立安全审计：** **Gemini 4 Neon (xhigh)** 与 **GPT 6.3 Astra (xhigh)**
+- **官方 Telegram 频道：** [`https://t.me/valtis_proxy`](https://t.me/valtis_proxy)
+
+---
+
+## [v1.5.0] - 2026-12-28 | BETA-TEST: Obsidian Glass, 58 3D/2D Wallpapers, Animated 3D/2D Map, Happ-Style Tunnel & No-TUN Proxy, 11-Mode Ping 2.0, Maximum Anonymity & Honest Statuses
+
+**Quick Language Switch / Быстрый выбор языка / 快速切换语言:** [English](#v150-en) | [Русский](#v150-ru) | [中文](#v150-zh)
+
+---
+
+<a id="v150-en"></a>
 
 ### English (v1.5.0 BETA-TEST)
 
@@ -49,7 +118,7 @@ Every release has its own unique title, bug-fix breakdown, and usage guide. GitH
 
 ---
 
-<a id="russian"></a>
+<a id="v150-ru"></a>
 
 ### Русский (v1.5.0 BETA-TEST)
 
@@ -90,7 +159,7 @@ Every release has its own unique title, bug-fix breakdown, and usage guide. GitH
 
 ---
 
-<a id="chinese"></a>
+<a id="v150-zh"></a>
 
 ### 中文 (v1.5.0 BETA-TEST)
 

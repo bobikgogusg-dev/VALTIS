@@ -79,7 +79,7 @@ class LazyPageErrorBoundary extends Component<LazyErrorBoundaryProps, LazyErrorB
     return <div className="flex-1 flex flex-col min-h-0">{this.props.children}</div>
   }
 }
-import { useAppearanceStore } from './stores/useAppearanceStore'
+import { resolveInterface, useAppearanceStore, type UIMode } from './stores/useAppearanceStore'
 import { useConnectionStore } from './stores/useConnectionStore'
 import { useNotificationsStore } from './stores/useNotificationsStore'
 import { useServersStore } from './stores/useServersStore'
@@ -126,6 +126,7 @@ function AppShell() {
   }, [page])
   const [advancedInitialTab, setAdvancedInitialTab] = useState<string>('security')
   const [advancedInitialSubId, setAdvancedInitialSubId] = useState<string>('')
+  const [advNavSeq, setAdvNavSeq] = useState(0)
   const [advRetryKey, setAdvRetryKey] = useState(0)
   const LazyAdvancedPage = useMemo(() => lazy(loadAdvancedPage), [advRetryKey])
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -133,8 +134,10 @@ function AppShell() {
   const [confirmQuitOpen, setConfirmQuitOpen] = useState(false)
   const [tunnelStatus, setTunnelStatus] = useState<TunnelStatus | null>(null)
   const appearance = useAppearanceStore((s) => s.appearance)
+  const updateAppearance = useAppearanceStore((s) => s.update)
   const syncAppearance = useAppearanceStore((s) => s.sync)
   const syncNotifications = useNotificationsStore((s) => s.sync)
+  const ui = useMemo(() => resolveInterface(appearance), [appearance])
 
   const { brand, providerState } = useBranding()
   const { t } = useI18n()
@@ -160,8 +163,20 @@ function AppShell() {
   const openAdvancedTab = useCallback((tab = 'security', subId = '') => {
     setAdvancedInitialTab(tab)
     setAdvancedInitialSubId(subId)
+    setAdvNavSeq((n) => n + 1)
     setPage('advanced')
   }, [])
+
+  const handleSelectUiMode = useCallback(
+    async (mode: UIMode) => {
+      if ((appearance.uiMode || 'minimal') === mode) return
+      const ok = await updateAppearance({ uiMode: mode })
+      if (!ok) {
+        pushToast({ kind: 'error', message: 'Не удалось сохранить режим интерфейса' })
+      }
+    },
+    [appearance.uiMode, updateAppearance],
+  )
 
   const isConnected = status?.state === 'CONNECTED'
   const isConnecting = status?.state === 'CONNECTING' || status?.state === 'RECONNECTING'
@@ -468,7 +483,7 @@ function AppShell() {
       {/* Precision Hardware Top Header */}
       <header
         data-blur="true"
-        className="vt-header relative z-10 shrink-0 h-[50px] px-4 border-b border-white/[0.08] flex items-center justify-between gap-[4px] vt-shell vt-glass shadow-[inset_0_-1px_0_rgba(0,0,0,0.45)]"
+        className="vt-header relative z-10 shrink-0 border-b border-white/[0.08] items-center vt-shell vt-glass shadow-[inset_0_-1px_0_rgba(0,0,0,0.45)]"
       >
         <div className="vt-identity flex flex-1 items-center gap-2 min-w-0 whitespace-nowrap">
           {page === 'advanced' && (
@@ -509,12 +524,8 @@ function AppShell() {
                     openAdvancedTab('system')
                   }}
                 >
-                  <span className="font-mono font-normal text-[#9FB1C5]">
-                    {version}
-                  </span>
-                  <span className="vt-beta-ink">
-                    BETA-TEST
-                  </span>
+                  <span>{version}</span>
+                  <span className="vt-beta-ink">BETA-TEST</span>
                 </button>
               </Tooltip>
             ) : (
@@ -530,72 +541,105 @@ function AppShell() {
           </div>
         </div>
 
-        <div className="vt-actions flex shrink-0 items-center gap-2 whitespace-nowrap">
-          <Tooltip
-            content={`Выбрать фон (${WALLPAPER_PRESETS.length}: ${WALLPAPER_COUNT_3D} в 3D и ${WALLPAPER_COUNT_2D} в 2D) и авто-подстройку темы`}
-            side="bottom"
-          >
-            <button
-              type="button"
-              aria-label="Выбрать фон и тему VALTIS"
-              onClick={() => openAdvancedTab('custom')}
-              className="vt-btn vt-btn-secondary px-2 py-1 text-[11px] font-medium rounded-lg text-[#CBD5E1] hover:text-[#F8FAFC]"
-            >
-              <ImageIcon className="w-3.5 h-3.5 text-[var(--valtis-primary)] shrink-0" strokeWidth={1.7} />
-              <span className="hidden lg:inline">Фоны</span>
-            </button>
-          </Tooltip>
+        <div className="vt-actions flex shrink-0 items-center whitespace-nowrap">
+          {ui.headerQuickActions && (
+            <div className="vt-quick">
+              <Tooltip
+                content={`Выбрать фон (${WALLPAPER_PRESETS.length}: ${WALLPAPER_COUNT_3D} в 3D и ${WALLPAPER_COUNT_2D} в 2D) и авто-подстройку темы`}
+                side="bottom"
+              >
+                <button
+                  type="button"
+                  aria-label="Выбрать фон и тему VALTIS"
+                  onClick={() => openAdvancedTab('custom')}
+                  className="vt-btn vt-btn-secondary rounded-lg text-[#CBD5E1] hover:text-[#F8FAFC]"
+                >
+                  <ImageIcon className="w-3.5 h-3.5 text-[var(--valtis-primary)] shrink-0" strokeWidth={1.7} />
+                  <span>Фоны</span>
+                </button>
+              </Tooltip>
 
-          <Tooltip content="Пошаговый гид для новичков и ответы на частые вопросы (FAQ)" side="bottom">
-            <button
-              type="button"
-              aria-label="Я новичок: открыть пошаговый гид и FAQ"
-              onClick={() => setGuideOpen(true)}
-              className="vt-btn vt-btn-secondary px-2.5 py-1 text-[11px] font-medium rounded-lg text-[var(--valtis-primary)] border-[var(--valtis-primary)]/30 hover:border-[var(--valtis-primary)]/55"
-            >
-              <HelpCircle className="w-3.5 h-3.5 shrink-0" strokeWidth={1.7} />
-              <span>Я новичок</span>
-            </button>
-          </Tooltip>
+              <Tooltip content="Пошаговый гид для новичков и ответы на частые вопросы (FAQ)" side="bottom">
+                <button
+                  type="button"
+                  aria-label="Я новичок: открыть пошаговый гид и FAQ"
+                  onClick={() => setGuideOpen(true)}
+                  className="vt-btn vt-btn-secondary rounded-lg text-[var(--valtis-primary)] border-[var(--valtis-primary)]/30 hover:border-[var(--valtis-primary)]/55"
+                >
+                  <HelpCircle className="w-3.5 h-3.5 shrink-0" strokeWidth={1.7} />
+                  <span>Я новичок</span>
+                </button>
+              </Tooltip>
 
-          <Tooltip content="Быстрый поиск локаций, настроек и действий" shortcut="Ctrl+K" side="bottom">
-            <button
-              type="button"
-              aria-label="Открыть палитру команд"
-              onClick={() => setPaletteOpen(true)}
-              className="vt-btn vt-btn-secondary px-2.5 py-1 text-[11px] font-mono rounded-lg text-[#94A3B8]"
-            >
-              <Search className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />
-              <span className="hidden md:inline">Команды</span>
-              <kbd className="px-1 py-0.5 rounded bg-[#0B0E13] border border-white/10 text-[9px] text-[#64748B]">
-                Ctrl+K
-              </kbd>
-            </button>
-          </Tooltip>
+              <Tooltip content="Быстрый поиск локаций, настроек и действий" shortcut="Ctrl+K" side="bottom">
+                <button
+                  type="button"
+                  aria-label="Открыть палитру команд"
+                  onClick={() => setPaletteOpen(true)}
+                  className="vt-btn vt-btn-secondary font-mono rounded-lg text-[#C4CFDD]"
+                >
+                  <Search className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />
+                  <span>Команды</span>
+                  <kbd className="px-1 py-0.5 rounded bg-[#0B0E13] border border-white/10 text-[9px] text-[#B8C6D8]">
+                    Ctrl+K
+                  </kbd>
+                </button>
+              </Tooltip>
 
-          <Tooltip content="Панель защиты: ON/OFF Guard, Рукопожатие uTLS и ТСПУ 16 КБ" side="bottom">
-            <button
-              type="button"
-              aria-label="Открыть панель защиты ТСПУ"
-              onClick={() => openAdvancedTab('security')}
-              className={`vt-btn px-2.5 py-1 text-[11px] font-mono rounded-lg border ${
-                isConnected
-                  ? 'bg-[#10B981]/10 border-[#10B981]/35 text-[#34D399]'
-                  : 'bg-[#141922] border-white/[0.08] text-[#94A3B8] hover:text-[#F8FAFC] hover:border-white/15'
-              }`}
-            >
-              <ShieldCheck className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />
-              <span className="hidden sm:inline">{isConnected ? 'Щит активен' : 'Защита ТСПУ'}</span>
-            </button>
-          </Tooltip>
+              <Tooltip content="Панель защиты: ON/OFF Guard, Рукопожатие uTLS и ТСПУ 16 КБ" side="bottom">
+                <button
+                  type="button"
+                  aria-label="Открыть панель защиты ТСПУ"
+                  onClick={() => openAdvancedTab('security')}
+                  className={`vt-btn font-mono rounded-lg border ${
+                    isConnected
+                      ? 'bg-[#10B981]/10 border-[#10B981]/35 text-[#34D399]'
+                      : 'bg-[#141922] border-white/[0.08] text-[#C4CFDD] hover:text-[#F8FAFC] hover:border-white/15'
+                  }`}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />
+                  <span>{isConnected ? 'Щит активен' : 'Защита ТСПУ'}</span>
+                </button>
+              </Tooltip>
+            </div>
+          )}
+
+          {/* Instant 1-click Минимал / Профи Switcher */}
+          <div className="vt-mode" role="group" aria-label="Режим интерфейса">
+            {(
+              [
+                ['minimal', 'Минимал'],
+                ['expanded', 'Профи'],
+              ] as const
+            ).map(([mode, label]) => (
+              <Tooltip
+                key={mode}
+                side="bottom"
+                content={
+                  mode === 'minimal'
+                    ? 'Минималистичный вид: чистый экран, только подключение и локации'
+                    : 'Максимально расширенный вид: карта 3D/2D, счетчики трафика, фильтры и все 18 разделов'
+                }
+              >
+                <button
+                  type="button"
+                  aria-pressed={(appearance.uiMode || 'minimal') === mode}
+                  onClick={() => void handleSelectUiMode(mode)}
+                >
+                  {label}
+                </button>
+              </Tooltip>
+            ))}
+          </div>
 
           <Tooltip content={page === 'main' ? 'Открыть настройки' : 'Вернуться к серверам'} shortcut="Ctrl+," side="bottom">
             <TactileButton
+              className="vt-settings"
               variant={page === 'advanced' ? 'accent' : 'secondary'}
               size="sm"
               aria-label={page === 'main' ? 'Настройки' : 'К серверам'}
               onClick={() => (page === 'main' ? openAdvancedTab('security') : setPage('main'))}
-              icon={<Settings className="w-3.5 h-3.5" strokeWidth={1.6} />}
+              icon={<Settings className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />}
             >
               <span>{page === 'main' ? 'Настройки' : 'К серверам'}</span>
             </TactileButton>
@@ -624,6 +668,7 @@ function AppShell() {
                 aboutRef={aboutRef}
                 initialTab={advancedInitialTab}
                 initialSubId={advancedInitialSubId}
+                navigationSeq={advNavSeq}
                 onBack={() => setPage('main')}
               />
             </Suspense>
@@ -631,8 +676,8 @@ function AppShell() {
         )}
       </div>
 
-      {/* V4.9 24px Persistent Status Bar */}
-      {appearance.showStatusBar !== false && (
+      {/* V4.9 24px Persistent Status Bar (Pro mode only) */}
+      {ui.statusBar && (
         <StatusBar
           brandLabel={displayBrandName}
           version={version}

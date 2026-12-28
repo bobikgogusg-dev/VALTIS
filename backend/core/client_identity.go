@@ -17,13 +17,13 @@ var ClientIdentityPresets = []ClientIdentityPreset{
 	{
 		ID:          "valtis",
 		Label:       "VALTIS (по умолчанию)",
-		UserAgent:   "Valtis/1.5.0",
+		UserAgent:   "Valtis/1.5.1",
 		Description: "Родной User-Agent Valtis (по умолчанию выдает себя строго как Valtis; совместимый фолбэк срабатывает только при отказе панели)",
 	},
 	{
 		ID:          "valtis_compat",
 		Label:       "VALTIS + Совместимость (Happ/sing-box)",
-		UserAgent:   "Valtis/1.5.0 (Happ/4.7.2; sing-box; v2rayN; HiddifyNext)",
+		UserAgent:   "Valtis/1.5.1 (Happ/4.7.2; sing-box; v2rayN; HiddifyNext)",
 		Description: "Гибридный User-Agent для панелей, которые отдают JSON/AUTO только при наличии Happ/sing-box в заголовке",
 	},
 	{

@@ -12,6 +12,7 @@ import type { AppearanceSettings, CustomWallpaperMeta } from '../../wailsjs/valt
 import { WALLPAPER_BY_ID } from '../data/wallpapers'
 
 const DEFAULT_APPEARANCE: AppearanceSettings = {
+  uiMode: 'minimal',
   accentColor: '#00FFFF',
   themePreset: 'obsidian',
   cornerRadius: 'rounded',
@@ -53,6 +54,28 @@ function hexToRgbTriplet(hex: string, fallback = '6 229 229'): string {
   const b = Number.parseInt(clean.slice(4, 6), 16)
   if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return fallback
   return `${r} ${g} ${b}`
+}
+
+export type UIMode = 'minimal' | 'expanded'
+
+export function resolveInterface(a: AppearanceSettings) {
+  const expanded = a.uiMode === 'expanded'
+  return {
+    expanded,
+    minimal: !expanded,
+    headerQuickActions: expanded,
+    routeMap: expanded && a.showRouteMap !== false,
+    trafficBar: expanded && a.showTrafficBar !== false,
+    protocolColumn: expanded && a.showProtocolColumn !== false,
+    statusBar: expanded && a.showStatusBar !== false,
+    serviceChecks: expanded,
+    protectionDock: expanded,
+    tunnelDock: expanded,
+    pingToolbar: expanded,
+    advancedFilters: expanded,
+    advancedActions: expanded,
+    flags: a.showFlags !== false,
+  }
 }
 
 export function resolveEffectiveTheme(cfg: AppearanceSettings): {
@@ -110,6 +133,7 @@ export function applyAppearanceToDocument(cfg: AppearanceSettings): void {
   root.classList.add(`vt-radius-${rad}`)
 
   // Wallpaper & Obsidian Glass CSS contract (translucency active ONLY when wallpaper is ON and glass is enabled)
+  root.dataset.uiMode = cfg.uiMode === 'expanded' ? 'expanded' : 'minimal'
   root.dataset.wallpaper = eff.wallpaperActive ? 'on' : 'off'
   root.dataset.glass = eff.glassActive ? 'on' : 'off'
   root.dataset.renderMode = cfg.wallpaperPerformanceMode ? 'performance' : 'quality'

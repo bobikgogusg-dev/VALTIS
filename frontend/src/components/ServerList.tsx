@@ -96,6 +96,7 @@ import { InfoButton } from './ui/InfoButton'
 import { Tooltip } from './ui/Tooltip'
 
 interface ServerListProps {
+  expanded?: boolean
   connected?: boolean
   showTrafficBar?: boolean
   hideServerIps?: boolean
@@ -330,6 +331,7 @@ export const ServerList: React.FC<ServerListProps> = ({
   onOpenProbeDetails,
   onImport,
   onRefresh,
+  expanded = true,
   showTrafficBar = true,
   activePingMode = 'clash_unified',
   activePingLoadMode = 'default',
@@ -556,14 +558,18 @@ export const ServerList: React.FC<ServerListProps> = ({
     return Array.isArray(saved) && saved.length > 0 ? saved : DEFAULT_PROTOCOL_FILTERS
   }, [appearance.protocolFilters])
 
+  const effectiveProtocol = expanded ? protocolFilter : 'ALL'
+  const effectiveTag = expanded ? tagFilter : 'ALL'
+  const effectiveSub = expanded ? subFilter : 'ALL'
+
   const { filtered, hiddenByPingFilterCount } = useMemo(() => {
-    const activeChip = protocolFilterChips.find((c) => c.id === protocolFilter)
+    const activeChip = protocolFilterChips.find((c) => c.id === effectiveProtocol)
     let base =
-      protocolFilter === 'ALL' || !activeChip
+      effectiveProtocol === 'ALL' || !activeChip
         ? profiles
         : profiles.filter((p) => matchesProtocolFilterChip(p, activeChip))
-    if (tagFilter !== 'ALL') {
-      base = base.filter((p) => tagsByProfileId.get(p.id)?.has(tagFilter))
+    if (effectiveTag !== 'ALL') {
+      base = base.filter((p) => tagsByProfileId.get(p.id)?.has(effectiveTag))
     }
     const q = searchQuery.trim().toLowerCase()
     if (q) {
@@ -648,9 +654,9 @@ export const ServerList: React.FC<ServerListProps> = ({
   }, [
     profiles,
     subscriptions,
-    protocolFilter,
+    effectiveProtocol,
     protocolFilterChips,
-    tagFilter,
+    effectiveTag,
     searchQuery,
     overrides,
     probeResults,
@@ -910,10 +916,10 @@ export const ServerList: React.FC<ServerListProps> = ({
   }, [subscriptions, profiles, filtered, probeResults, activeProfileId, manualPinned, manualCollapsed])
 
   const visibleSections = useMemo(() => {
-    if (subFilter === 'ALL') return sections
-    const match = sections.filter((s) => s.id === subFilter)
+    if (effectiveSub === 'ALL') return sections
+    const match = sections.filter((s) => s.id === effectiveSub)
     return match.length > 0 ? match : sections
-  }, [sections, subFilter])
+  }, [sections, effectiveSub])
 
   const flatVisibleProfiles = useMemo(() => {
     const out: Profile[] = []
@@ -931,7 +937,7 @@ export const ServerList: React.FC<ServerListProps> = ({
     [sections],
   )
 
-  const hasActiveFilter = Boolean(searchQuery.trim() || protocolFilter !== 'ALL' || tagFilter !== 'ALL' || subFilter !== 'ALL')
+  const hasActiveFilter = Boolean(searchQuery.trim() || effectiveProtocol !== 'ALL' || effectiveTag !== 'ALL' || effectiveSub !== 'ALL')
 
   const resetAllFilters = () => {
     setSearchQuery('')
@@ -1310,18 +1316,18 @@ export const ServerList: React.FC<ServerListProps> = ({
   }
 
   return (
-    <section className="flex flex-col min-h-0 overflow-hidden vt-server-stage">
-      {/* Happ/Incy-style Live + Cumulative Traffic Counter Strip (above locations) */}
+    <section className="vt-srv-stage flex flex-col min-h-0 overflow-hidden vt-server-stage">
+      {/* Happ/Incy-style Live + Cumulative Traffic Counter Strip (Pro mode) */}
       {showTrafficBar && <TrafficCounterBar connected={connected} />}
 
-      {/* Top Toolbar Row 1: Primary Actions (clean single-line buttons, zero mid-word wrapping) */}
-      <div className="shrink-0 px-4 py-2 border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-2 vt-shell">
-        <div className="flex items-center gap-2 min-w-0">
+      {/* Top Toolbar Row 1: Primary Actions (clean single-line in Minimal, safe wrap in Pro on narrow windows) */}
+      <div className={`shrink-0 px-4 py-2 border-b border-white/[0.06] flex items-center justify-between gap-2 vt-shell min-h-[46px] ${expanded ? 'flex-wrap' : 'flex-nowrap'}`}>
+        <div className="flex items-center gap-2 min-w-0 flex-nowrap shrink-0">
           <h2 className="text-[13px] font-semibold text-[#F8FAFC] whitespace-nowrap">Серверы</h2>
-          <span className="px-1.5 py-0.5 rounded bg-[#151A22] border border-white/[0.08] text-[11px] font-mono text-[#94A3B8] tabular-nums shrink-0">
+          <span className="px-1.5 py-0.5 rounded bg-[#151A22] border border-white/[0.08] text-[11px] font-mono text-[#B8C6D8] tabular-nums shrink-0">
             {filtered.length}
           </span>
-          {onToggleHideServerIps && (
+          {expanded && onToggleHideServerIps && (
             <div className="inline-flex items-center gap-1 shrink-0">
               <Tooltip content={hideServerIps ? 'Показать IP локаций (для разрешенных ключей)' : 'Скрыть IP локаций'} side="bottom">
                 <button
@@ -1331,7 +1337,7 @@ export const ServerList: React.FC<ServerListProps> = ({
                   className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-mono whitespace-nowrap transition-colors ${
                     hideServerIps
                       ? 'bg-[#141A24] border-[#00FFFF]/30 text-[#00FFFF]'
-                      : 'bg-[#151A22] border-white/10 text-[#94A3B8] hover:text-[#F8FAFC]'
+                      : 'bg-[#151A22] border-white/10 text-[#B8C6D8] hover:text-[#F8FAFC]'
                   }`}
                 >
                   {hideServerIps ? <EyeOff className="w-3 h-3 shrink-0" strokeWidth={1.7} /> : <Eye className="w-3 h-3 shrink-0" strokeWidth={1.7} />}
@@ -1349,14 +1355,14 @@ export const ServerList: React.FC<ServerListProps> = ({
               />
             </div>
           )}
-          {subHealthText && (
+          {expanded && subHealthText && (
             <Tooltip content={subHealthText} side="bottom">
-              <span className="text-[11px] font-mono text-[#64748B] truncate max-w-[180px]">· {subHealthText}</span>
+              <span className="text-[11px] font-mono text-[#B8C6D8] truncate max-w-[180px]">· {subHealthText}</span>
             </Tooltip>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className={`flex items-center gap-1.5 ${expanded ? 'flex-wrap' : 'flex-nowrap shrink-0'}`}>
           <Tooltip content="Вставить подписку или ключ VPN из буфера обмена" side="bottom">
             <TactileButton
               variant="accent"
@@ -1367,20 +1373,22 @@ export const ServerList: React.FC<ServerListProps> = ({
               onClick={() => void handlePasteClipboard()}
               icon={<ClipboardPaste className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />}
             >
-              <span>{busyImport ? 'Загрузка...' : 'Из буфера'}</span>
+              <span className="vt-srv-paste-lbl">{busyImport ? 'Загрузка...' : 'Из буфера'}</span>
             </TactileButton>
           </Tooltip>
 
-          <Tooltip content="Сканировать QR-код с экрана или файла / зашифровать ссылку" side="bottom">
-            <TactileButton
-              variant="secondary"
-              size="sm"
-              aria-label="QR-код: сканирование и экспорт"
-              onClick={() => setQrState({ open: true, mode: 'scan', profile: null })}
-              className="px-2 shrink-0"
-              icon={<QrCode className="w-3.5 h-3.5 text-[#00FFFF]" strokeWidth={1.6} />}
-            />
-          </Tooltip>
+          {expanded && (
+            <Tooltip content="Сканировать QR-код с экрана или файла / зашифровать ссылку" side="bottom">
+              <TactileButton
+                variant="secondary"
+                size="sm"
+                aria-label="QR-код: сканирование и экспорт"
+                onClick={() => setQrState({ open: true, mode: 'scan', profile: null })}
+                className="px-2 shrink-0"
+                icon={<QrCode className="w-3.5 h-3.5 text-[#00FFFF]" strokeWidth={1.6} />}
+              />
+            </Tooltip>
+          )}
 
           {busyPing ? (
             <Tooltip content="Остановить текущую проверку задержек" side="bottom">
@@ -1430,7 +1438,7 @@ export const ServerList: React.FC<ServerListProps> = ({
                       onClick={() => setPingMenuOpen((v) => !v)}
                       className="vt-btn vt-btn-secondary h-7 px-2 rounded-l-none rounded-r-lg border-l border-white/15 text-[10px] font-mono text-[var(--valtis-primary)] hover:text-white gap-1 shrink-0"
                     >
-                      <span className="max-w-[78px] truncate">{activePingShort}</span>
+                      <span className="vt-srv-ping-short max-w-[78px] truncate">{activePingShort}</span>
                       <ChevronDown className={`w-3 h-3 transition-transform ${pingMenuOpen ? 'rotate-180' : ''}`} strokeWidth={1.9} />
                     </button>
                   </Tooltip>
@@ -1442,7 +1450,7 @@ export const ServerList: React.FC<ServerListProps> = ({
                     aria-label="Выбор типа проверки пинга"
                     className="absolute right-0 top-full mt-1.5 z-50 w-72 rounded-xl bg-[#0D1118]/98 border border-white/15 shadow-[0_18px_48px_rgba(0,0,0,0.85)] backdrop-blur-md p-1.5 space-y-0.5"
                   >
-                    <div className="px-2 py-1 text-[10px] font-mono uppercase tracking-wider text-[#94A3B8] border-b border-white/[0.07] mb-1">
+                    <div className="px-2 py-1 text-[10px] font-mono uppercase tracking-wider text-[#B8C6D8] border-b border-white/[0.07] mb-1">
                       Тип проверки пинга (смена и запуск)
                     </div>
                     {PING_MODE_ITEMS.map((item) => {
@@ -1466,7 +1474,7 @@ export const ServerList: React.FC<ServerListProps> = ({
                             <div className={`text-[11px] font-mono truncate ${isSel ? 'text-[var(--valtis-primary)] font-semibold' : 'text-[#F1F5F9]'}`}>
                               {item.label}
                             </div>
-                            <div className="text-[10px] text-[#94A3B8] truncate">{item.hint}</div>
+                            <div className="text-[10px] text-[#B8C6D8] truncate">{item.hint}</div>
                           </div>
                           {isSel && <Check className="w-3.5 h-3.5 text-[var(--valtis-primary)] shrink-0 mt-0.5" strokeWidth={2.2} />}
                         </button>
@@ -1476,7 +1484,7 @@ export const ServerList: React.FC<ServerListProps> = ({
                 )}
               </div>
 
-              {(onRunAvailabilityOnce || onPingWithMode) && (
+              {expanded && (onRunAvailabilityOnce || onPingWithMode) && (
                 <Tooltip
                   content={
                     profiles.length === 0
@@ -1501,26 +1509,28 @@ export const ServerList: React.FC<ServerListProps> = ({
                 </Tooltip>
               )}
 
-              <Tooltip
-                content={
-                  profiles.length === 0
-                    ? 'Недоступно: список серверов пуст'
-                    : 'Сбросить сетевой кэш пинга и заново проверить все локации (история сохраняется)'
-                }
-                side="bottom"
-              >
-                <span className="shrink-0">
-                  <TactileButton
-                    variant="secondary"
-                    size="sm"
-                    disabled={profiles.length === 0}
-                    aria-label="Force refresh пинга"
-                    onClick={() => void onForceRefreshPing()}
-                    className="px-2 shrink-0"
-                    icon={<RotateCcw className="w-3.5 h-3.5 text-[#94A3B8]" strokeWidth={1.6} />}
-                  />
-                </span>
-              </Tooltip>
+              {expanded && (
+                <Tooltip
+                  content={
+                    profiles.length === 0
+                      ? 'Недоступно: список серверов пуст'
+                      : 'Сбросить сетевой кэш пинга и заново проверить все локации (история сохраняется)'
+                  }
+                  side="bottom"
+                >
+                  <span className="shrink-0">
+                    <TactileButton
+                      variant="secondary"
+                      size="sm"
+                      disabled={profiles.length === 0}
+                      aria-label="Force refresh пинга"
+                      onClick={() => void onForceRefreshPing()}
+                      className="px-2 shrink-0"
+                      icon={<RotateCcw className="w-3.5 h-3.5 text-[#B8C6D8]" strokeWidth={1.6} />}
+                    />
+                  </span>
+                </Tooltip>
+              )}
             </>
           )}
 
@@ -1531,14 +1541,16 @@ export const ServerList: React.FC<ServerListProps> = ({
               disabled={busyImport}
               aria-label="Обновить подписки"
               onClick={() => void onRefresh()}
-              className="px-2 shrink-0"
+              className="whitespace-nowrap shrink-0"
               icon={
                 <RefreshCw
-                  className={`w-3.5 h-3.5 ${busyImport ? 'animate-spin text-valtis-cyan' : 'text-[#94A3B8]'}`}
+                  className={`w-3.5 h-3.5 shrink-0 ${busyImport ? 'animate-spin text-valtis-cyan' : 'text-[#B8C6D8]'}`}
                   strokeWidth={1.6}
                 />
               }
-            />
+            >
+              {!expanded && <span className="vt-srv-refresh-lbl">Обновить</span>}
+            </TactileButton>
           </Tooltip>
 
           <Tooltip content="Добавить подписку или ключ вручную" side="bottom">
@@ -1556,8 +1568,8 @@ export const ServerList: React.FC<ServerListProps> = ({
         </div>
       </div>
 
-      {/* Top Toolbar Row 2: Dedicated Compact Ping Mode / Display Style / Load Strip (translucent glass compatible) */}
-      {(onPingWithMode || onPingDisplayStyleChange || onPingLoadModeChange) && (
+      {/* Top Toolbar Row 2: Dedicated Compact Ping Mode / Display Style / Load Strip (Pro mode only) */}
+      {expanded && (onPingWithMode || onPingDisplayStyleChange || onPingLoadModeChange) && (
         <div className="shrink-0 px-4 py-1.5 border-b border-white/[0.08] vt-shell flex flex-wrap items-center gap-x-3 gap-y-1.5">
           {onPingWithMode && (
             <div className="inline-flex items-center gap-1.5 min-w-0 flex-wrap">
@@ -1671,61 +1683,78 @@ export const ServerList: React.FC<ServerListProps> = ({
       <div className="shrink-0 px-4 py-2 border-b border-white/[0.08] vt-shell space-y-2">
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative flex-1 min-w-[180px]">
-            <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-2.5 top-2" strokeWidth={1.6} />
+            <Search className="w-3.5 h-3.5 text-[#B8C6D8] absolute left-2.5 top-2" strokeWidth={1.6} />
             <input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Поиск по имени, IP, тегу или группе..."
+              placeholder={expanded ? 'Поиск по имени, IP, тегу или группе...' : 'Поиск локаций...'}
               aria-label="Поиск локаций"
-              className="vt-input w-full pl-8 pr-3 py-1.5 text-xs placeholder-[#64748B]"
+              className="vt-input w-full pl-8 pr-3 py-1.5 text-xs placeholder-[#94A3B8]"
             />
           </div>
 
-          <div className="flex items-center gap-1 flex-wrap">
-            {tagFilter !== 'ALL' && (
-              <button
-                type="button"
-                onClick={() => setTagFilter('ALL')}
-                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-mono rounded-md border border-white/15 bg-white/[0.06] text-[#CBD5E1] hover:text-white transition-colors"
-              >
-                Все теги
-              </button>
-            )}
-            {tagChips.map((chip) => {
-              const active = tagFilter === chip.tag
-              return (
-                <Tooltip key={chip.tag} content={chip.tooltip}>
-                  <button
-                    type="button"
-                    onClick={() => setTagFilter(active ? 'ALL' : chip.tag)}
-                    className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-mono rounded-md border transition-colors ${tagToneClasses(chip.tone, active)}`}
-                  >
-                    <span>#{chip.tag}</span>
-                    <span className={`text-[10px] tabular-nums ${active ? 'opacity-90' : 'opacity-60'}`}>
-                      {chip.count}
-                    </span>
-                  </button>
-                </Tooltip>
-              )
-            })}
+          {!expanded && hiddenByPingFilterCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setRevealHiddenByPing((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-mono border transition-colors shrink-0 ${
+                revealHiddenByPing
+                  ? 'bg-[#00FFFF]/15 border-[#00FFFF]/40 text-[#00FFFF]'
+                  : 'bg-[#F59E0B]/10 border-[#F59E0B]/35 text-[#FBBF24] hover:bg-[#F59E0B]/20'
+              }`}
+            >
+              <span>{revealHiddenByPing ? `Скрыть (${hiddenByPingFilterCount})` : `Скрыто: ${hiddenByPingFilterCount}`}</span>
+            </button>
+          )}
 
-            {deletedList.length > 0 && onRestoreDeleted && (
-              <Tooltip content="Показать удаленные локации (доступно восстановление в течение 7 дней)">
+          {expanded && (
+            <div className="flex items-center gap-1 flex-wrap">
+              {tagFilter !== 'ALL' && (
                 <button
                   type="button"
-                  onClick={() => setShowRestore((v) => !v)}
-                  className="vt-btn px-2 py-1 rounded-md bg-[#F59E0B]/10 border border-[#F59E0B]/35 text-[#FBBF24] text-[11px] font-mono hover:bg-[#F59E0B]/15"
+                  onClick={() => setTagFilter('ALL')}
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-mono rounded-md border border-white/15 bg-white/[0.06] text-[#CBD5E1] hover:text-white transition-colors"
                 >
-                  <History className="w-3 h-3" strokeWidth={1.6} />
-                  <span>Архив ({deletedList.length})</span>
+                  Все теги
                 </button>
-              </Tooltip>
-            )}
-          </div>
+              )}
+              {tagChips.map((chip) => {
+                const active = tagFilter === chip.tag
+                return (
+                  <Tooltip key={chip.tag} content={chip.tooltip}>
+                    <button
+                      type="button"
+                      onClick={() => setTagFilter(active ? 'ALL' : chip.tag)}
+                      className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-mono rounded-md border transition-colors ${tagToneClasses(chip.tone, active)}`}
+                    >
+                      <span>#{chip.tag}</span>
+                      <span className={`text-[10px] tabular-nums ${active ? 'opacity-90' : 'opacity-60'}`}>
+                        {chip.count}
+                      </span>
+                    </button>
+                  </Tooltip>
+                )
+              })}
+
+              {deletedList.length > 0 && onRestoreDeleted && (
+                <Tooltip content="Показать удаленные локации (доступно восстановление в течение 7 дней)">
+                  <button
+                    type="button"
+                    onClick={() => setShowRestore((v) => !v)}
+                    className="vt-btn px-2 py-1 rounded-md bg-[#F59E0B]/10 border border-[#F59E0B]/35 text-[#FBBF24] text-[11px] font-mono hover:bg-[#F59E0B]/15"
+                  >
+                    <History className="w-3 h-3" strokeWidth={1.6} />
+                    <span>Архив ({deletedList.length})</span>
+                  </button>
+                </Tooltip>
+              )}
+            </div>
+          )}
         </div>
 
-        {/* Customizable Protocol & Transport filter chips */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        {/* Customizable Protocol & Transport filter chips (Pro mode only) */}
+        {expanded && (
+          <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1">
             {protocolFilterChips.map((f) => {
               if (f.hidden && protocolFilter !== f.id) return null
@@ -1838,11 +1867,12 @@ export const ServerList: React.FC<ServerListProps> = ({
               )}
             </div>
           )}
-        </div>
+          </div>
+        )}
       </div>
 
-      {/* Customizable Protocol & Transport Filter Editor Panel */}
-      {showFilterEditor && (
+      {/* Customizable Protocol & Transport Filter Editor Panel (Pro mode only) */}
+      {expanded && showFilterEditor && (
         <div className="shrink-0 px-4 py-2.5 border-b border-[#262626] bg-[#11151E] space-y-2.5 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-[11px] font-semibold text-[#F8FAFC]">
@@ -2316,7 +2346,14 @@ export const ServerList: React.FC<ServerListProps> = ({
         {initialLoading && profiles.length === 0 ? (
           <div aria-busy="true" aria-label="Загрузка списка серверов" className="divide-y divide-[#262626]">
             {[0, 1, 2, 3, 4].map((idx) => (
-              <div key={idx} className="px-3 lg:px-4 py-3 grid grid-cols-[minmax(0,1fr)_auto_36px] sm:grid-cols-[minmax(0,1fr)_minmax(110px,160px)_minmax(160px,auto)_48px] xl:grid-cols-[minmax(0,1fr)_minmax(150px,200px)_minmax(180px,auto)_52px] items-center gap-3">
+              <div
+                key={idx}
+                className={`px-3 lg:px-4 py-3 grid items-center gap-3 ${
+                  showProtocolColumn
+                    ? 'grid-cols-[minmax(0,1fr)_auto_36px] sm:grid-cols-[minmax(0,1fr)_minmax(110px,160px)_minmax(160px,auto)_48px] xl:grid-cols-[minmax(0,1fr)_minmax(150px,200px)_minmax(180px,auto)_52px]'
+                    : 'grid-cols-[minmax(0,1fr)_auto_36px] sm:grid-cols-[minmax(0,1fr)_minmax(160px,auto)_48px] xl:grid-cols-[minmax(0,1fr)_minmax(180px,auto)_52px]'
+                }`}
+              >
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div className="w-6 h-4 rounded vt-skeleton shrink-0" />
                   <div className="space-y-1.5 flex-1 min-w-0">
@@ -2716,7 +2753,7 @@ export const ServerList: React.FC<ServerListProps> = ({
                           </button>
                         </Tooltip>
                       )}
-                      {!sec.isManual && onUpdateSubscriptionTags && sec.tags.length === 0 && editingSubTagsId !== sec.id && (
+                      {expanded && !sec.isManual && onUpdateSubscriptionTags && sec.tags.length === 0 && editingSubTagsId !== sec.id && (
                         <Tooltip content="Добавить хештег к подписке (#VIP, #LTE и др.)">
                           <button
                             type="button"
@@ -2885,7 +2922,7 @@ export const ServerList: React.FC<ServerListProps> = ({
                     </div>
                   </div>
 
-                  {!sec.isManual && (sec.tags.length > 0 || editingSubTagsId === sec.id) && (
+                  {expanded && !sec.isManual && (sec.tags.length > 0 || editingSubTagsId === sec.id) && (
                     <div className="pl-6 flex flex-wrap items-center gap-1.5">
                       {sec.tags.map((tg) => (
                         <span
@@ -3405,9 +3442,11 @@ export const ServerList: React.FC<ServerListProps> = ({
                                           ? 'IP скрыт владельцем ключа'
                                           : '•••.•••.•••.•••'}
                                     </span>
-                                    <span className={`sm:hidden shrink-0 text-[10px] ${isAegisProfile(p) ? 'text-[#00FFFF]' : 'text-[#B8C6D8]'}`}>
-                                      · {formatProtocolLabel(p)}
-                                    </span>
+                                    {showProtocolColumn && (
+                                      <span className={`sm:hidden shrink-0 text-[10px] ${isAegisProfile(p) ? 'text-[#00FFFF]' : 'text-[#B8C6D8]'}`}>
+                                        · {formatProtocolLabel(p)}
+                                      </span>
+                                    )}
                                   </div>
                                 </div>
                               </div>

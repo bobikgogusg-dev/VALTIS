@@ -69,7 +69,7 @@ jobs:
           $gitCommit = (git rev-parse --short HEAD)
           $gitUnix = (git show -s --format=%ct HEAD)
           $buildDate = [DateTimeOffset]::FromUnixTimeSeconds([long]$gitUnix).UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ")
-          $ldflags = "-H windowsgui -checklinkname=0 -X main.version=1.5.0 -X main.commit=$gitCommit -X main.buildDate=$buildDate"
+          $ldflags = "-H windowsgui -checklinkname=0 -X main.version=1.5.1 -X main.commit=$gitCommit -X main.buildDate=$buildDate"
           try {
             go-winres make --in winres/winres.json --arch amd64 --out rsrc
             $env:CGO_ENABLED = "0"

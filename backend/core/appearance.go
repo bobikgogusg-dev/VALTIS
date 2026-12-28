@@ -43,6 +43,7 @@ func DefaultProtocolFilters() []ProtocolFilterChip {
 // AppearanceSettings stores user UI customization preferences persisted in DPAPI storage.
 // These settings are global to the desktop client (never tied to a single subscription).
 type AppearanceSettings struct {
+	UIMode                 string               `json:"uiMode"`                           // "minimal" (default) | "expanded"
 	AccentColor            string               `json:"accentColor"`                      // "#00FFFF" default or custom #RRGGBB
 	ThemePreset            string               `json:"themePreset,omitempty"`            // "obsidian" (default) | "midnight" | "carbon" | "slate" | "amoled"
 	CornerRadius           string               `json:"cornerRadius,omitempty"`           // "rounded" (default) | "sharp" | "soft"
@@ -119,6 +120,7 @@ func DefaultAppearanceSettings() AppearanceSettings {
 	tSyncTheme := true
 	tGlass := true
 	return AppearanceSettings{
+		UIMode:                   "minimal",
 		AccentColor:              "#00FFFF",
 		ThemePreset:              "obsidian",
 		CornerRadius:             "rounded",
@@ -205,6 +207,12 @@ func normalizeProtocolFilters(in []ProtocolFilterChip) []ProtocolFilterChip {
 
 func normalizeAppearanceSettings(in AppearanceSettings) AppearanceSettings {
 	out := in
+	switch strings.ToLower(strings.TrimSpace(out.UIMode)) {
+	case "expanded":
+		out.UIMode = "expanded"
+	default:
+		out.UIMode = "minimal"
+	}
 	out.AccentColor = strings.ToUpper(strings.TrimSpace(out.AccentColor))
 	if !hexColorRe.MatchString(out.AccentColor) {
 		out.AccentColor = "#00FFFF"

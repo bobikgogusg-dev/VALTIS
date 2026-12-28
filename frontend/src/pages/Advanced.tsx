@@ -5,6 +5,8 @@ import {
   BarChart3,
   Bell,
   Building2,
+  ChevronDown,
+  ChevronUp,
   Cpu,
   Globe,
   KeyRound,
@@ -105,7 +107,7 @@ import { SegmentControl, TactileButton, ToggleSwitch } from '../components/ui/Co
 import { InfoButton } from '../components/ui/InfoButton'
 import { Tooltip } from '../components/ui/Tooltip'
 import { useI18n } from '../i18n'
-import { useAppearanceStore } from '../stores/useAppearanceStore'
+import { resolveInterface, useAppearanceStore } from '../stores/useAppearanceStore'
 import { useConnectionStore } from '../stores/useConnectionStore'
 import { useServersStore } from '../stores/useServersStore'
 import { useSettingsStore } from '../stores/useSettingsStore'
@@ -124,6 +126,7 @@ interface AdvancedPageProps {
   aboutRef?: React.Ref<HTMLElement>
   initialTab?: string
   initialSubId?: string
+  navigationSeq?: number
   onBack: () => void
 }
 
@@ -198,20 +201,39 @@ const SIDEBAR_GROUPS: { group: string; items: { id: AdvTab; label: string; icon:
   },
 ]
 
+const ESSENTIAL_TABS = new Set<AdvTab>([
+  'security',
+  'tunnel',
+  'keyinfo',
+  'routing',
+  'split',
+  'custom',
+  'notifications',
+  'system',
+])
+
 const VALID_TABS = new Set<AdvTab>(SIDEBAR_GROUPS.flatMap((g) => g.items.map((i) => i.id)))
 const SCOPED_TABS = new Set<AdvTab>(['security', 'tunnel', 'routing', 'dns', 'auto', 'ping'])
 
-export const AdvancedPage: React.FC<AdvancedPageProps> = ({ aboutRef, initialTab, initialSubId, onBack }) => {
+export const AdvancedPage: React.FC<AdvancedPageProps> = ({ aboutRef, initialTab, initialSubId, navigationSeq, onBack }) => {
   const normalizedInitial: AdvTab =
     initialTab && VALID_TABS.has(initialTab as AdvTab) ? (initialTab as AdvTab) : 'security'
   const [tab, setTab] = useState<AdvTab>(normalizedInitial)
   const [selectedSubId, setSelectedSubId] = useState<string>(initialSubId || '')
+  const [showAllTabs, setShowAllTabs] = useState(false)
+  const appearance = useAppearanceStore((s) => s.appearance)
+  const { expanded: uiExpanded } = resolveInterface(appearance)
+  const fullNavigation = uiExpanded || showAllTabs
+  const visibleGroups = SIDEBAR_GROUPS.map((group) => ({
+    ...group,
+    items: group.items.filter((item) => fullNavigation || ESSENTIAL_TABS.has(item.id) || item.id === tab),
+  })).filter((group) => group.items.length > 0)
 
   useEffect(() => {
     if (initialTab && VALID_TABS.has(initialTab as AdvTab)) {
       setTab(initialTab as AdvTab)
     }
-  }, [initialTab])
+  }, [initialTab, navigationSeq])
 
   useEffect(() => {
     if (initialSubId !== undefined) {
@@ -279,7 +301,6 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ aboutRef, initialTab
   const [customUrlTesting, setCustomUrlTesting] = useState(false)
   const [customUrlTestRes, setCustomUrlTestRes] = useState<CustomPingTestResult | null>(null)
   const customUrlTestSeqRef = useRef(0)
-  const appearance = useAppearanceStore((s) => s.appearance)
   const updateAppearance = useAppearanceStore((s) => s.update)
 
   // Packet Tuning
@@ -567,38 +588,59 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ aboutRef, initialTab
         aria-label="Разделы настроек"
         className="md:hidden shrink-0 border-b border-white/[0.08] vt-shell px-2.5 py-2 flex items-center gap-1.5 overflow-x-auto"
       >
-        {SIDEBAR_GROUPS.flatMap((grp) => grp.items).map((item) => {
+        {visibleGroups.flatMap((grp) => grp.items).map((item) => {
           const Icon = item.icon
           const active = tab === item.id
           return (
             <button
               key={item.id}
               type="button"
+              aria-current={active ? 'page' : undefined}
               onClick={() => setTab(item.id)}
               className={`vt-btn shrink-0 px-2.5 py-1.5 rounded-lg text-[11px] ${
                 active
                   ? 'bg-[#171C24] text-[#F8FAFC] font-medium border border-valtis-cyan/35'
-                  : 'text-[#94A3B8] hover:text-[#F8FAFC] bg-transparent border border-white/[0.06]'
+                  : 'text-[#B8C6D8] hover:text-[#F8FAFC] bg-transparent border border-white/[0.06]'
               }`}
             >
               <Icon
-                className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-valtis-cyan' : 'text-[#64748B]'}`}
+                className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-valtis-cyan' : 'text-[#94A3B8]'}`}
                 strokeWidth={1.6}
               />
               <span>{item.label}</span>
             </button>
           )
         })}
+        {!uiExpanded && (
+          <button
+            type="button"
+            aria-expanded={showAllTabs}
+            onClick={() => setShowAllTabs((v) => !v)}
+            className="vt-btn shrink-0 px-2.5 py-1.5 rounded-lg text-[11px] text-[var(--valtis-primary)] border border-[rgb(var(--valtis-primary-rgb)/0.35)] bg-[rgb(var(--valtis-primary-rgb)/0.08)]"
+          >
+            {showAllTabs ? (
+              <>
+                <ChevronUp className="w-3.5 h-3.5 shrink-0" strokeWidth={1.7} />
+                <span>Только основные</span>
+              </>
+            ) : (
+              <>
+                <ChevronDown className="w-3.5 h-3.5 shrink-0" strokeWidth={1.7} />
+                <span>Все разделы (18)</span>
+              </>
+            )}
+          </button>
+        )}
       </nav>
 
       {/* Left Precision Sidebar (Desktop md+) */}
       <aside
         data-blur="true"
-        className="hidden md:block w-[196px] lg:w-[220px] shrink-0 border-r border-white/[0.08] vt-shell vt-glass overflow-y-auto py-3 px-2.5 space-y-4"
+        className="hidden md:flex md:flex-col w-[196px] lg:w-[220px] shrink-0 border-r border-white/[0.08] vt-shell vt-glass overflow-y-auto py-3 px-2.5 space-y-4"
       >
-        {SIDEBAR_GROUPS.map((grp) => (
+        {visibleGroups.map((grp) => (
           <div key={grp.group} className="space-y-0.5">
-            <div className="px-2.5 pb-1 text-[10px] font-mono uppercase tracking-wider text-[#64748B]">
+            <div className="px-2.5 pb-1 text-[10px] font-mono uppercase tracking-wider text-[#94A3B8]">
               {grp.group}
             </div>
             {grp.items.map((item) => {
@@ -608,15 +650,16 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ aboutRef, initialTab
                 <button
                   key={item.id}
                   type="button"
+                  aria-current={active ? 'page' : undefined}
                   onClick={() => setTab(item.id)}
                   className={`vt-btn w-full justify-start px-2.5 py-2 rounded-lg text-xs ${
                     active
                       ? 'bg-[#171C24] text-[#F8FAFC] font-medium border border-white/10 shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_1px_3px_rgba(0,0,0,0.45)]'
-                      : 'text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.04] border border-transparent'
+                      : 'text-[#B8C6D8] hover:text-[#F8FAFC] hover:bg-white/[0.04] border border-transparent'
                   }`}
                 >
                   <Icon
-                    className={`w-4 h-4 shrink-0 ${active ? 'text-valtis-cyan' : 'text-[#64748B]'}`}
+                    className={`w-4 h-4 shrink-0 ${active ? 'text-valtis-cyan' : 'text-[#94A3B8]'}`}
                     strokeWidth={1.6}
                   />
                   <span className="truncate">{item.label}</span>
@@ -625,6 +668,28 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ aboutRef, initialTab
             })}
           </div>
         ))}
+        {!uiExpanded && (
+          <div className="pt-2 border-t border-white/[0.08]">
+            <button
+              type="button"
+              aria-expanded={showAllTabs}
+              onClick={() => setShowAllTabs((v) => !v)}
+              className="vt-btn w-full justify-start px-2.5 py-2 rounded-lg text-xs text-[var(--valtis-primary)] hover:bg-[rgb(var(--valtis-primary-rgb)/0.10)] border border-[rgb(var(--valtis-primary-rgb)/0.28)]"
+            >
+              {showAllTabs ? (
+                <>
+                  <ChevronUp className="w-4 h-4 shrink-0" strokeWidth={1.7} />
+                  <span className="truncate">Только основные</span>
+                </>
+              ) : (
+                <>
+                  <ChevronDown className="w-4 h-4 shrink-0" strokeWidth={1.7} />
+                  <span className="truncate">Все разделы (18)</span>
+                </>
+              )}
+            </button>
+          </div>
+        )}
       </aside>
 
       {/* Right Scrollable Settings Content Pane */}
@@ -2037,7 +2102,7 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ aboutRef, initialTab
                       {(idPresets.length > 0
                         ? idPresets
                         : [
-                            { id: 'valtis', label: 'VALTIS (по умолчанию · Valtis/1.5.0)', userAgent: '', description: '' },
+                            { id: 'valtis', label: 'VALTIS (по умолчанию · Valtis/1.5.1)', userAgent: '', description: '' },
                             { id: 'valtis_compat', label: 'VALTIS + Совместимость (Happ/sing-box)', userAgent: '', description: '' },
                             { id: 'happ', label: 'Happ', userAgent: '', description: '' },
                             { id: 'hiddify', label: 'Hiddify Next', userAgent: '', description: '' },
