@@ -71,6 +71,16 @@ func (m *SystemProxyManager) Restore() error {
 	if !m.applied {
 		return nil
 	}
+	if cur, rerr := m.store.Read(); rerr == nil {
+		curSrv := strings.TrimSpace(cur.Server)
+		appliedSrv := strings.TrimSpace(m.appliedAddr)
+		if cur.Enable != 0 && curSrv != "" && appliedSrv != "" && !strings.EqualFold(curSrv, appliedSrv) {
+			m.applied = false
+			m.appliedAddr = ""
+			m.hasSnapshot = false
+			return nil
+		}
+	}
 	if err := m.store.Write(m.snapshot); err != nil {
 		return fmt.Errorf("tunnel: failed to restore system proxy: %w", err)
 	}
