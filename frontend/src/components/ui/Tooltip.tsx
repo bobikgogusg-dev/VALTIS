@@ -64,46 +64,58 @@ export const Tooltip: React.FC<TooltipProps> = ({
     setCoords({ top, left, actualSide })
   }, [side])
 
-  const clearTimer = () => {
+  const listenersRef = useRef<AbortController | null>(null)
+
+  const handleClose = useCallback(() => {
+    listenersRef.current?.abort()
+    listenersRef.current = null
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current)
       timerRef.current = null
     }
-  }
-
-  const handleOpen = (immediate = false) => {
-    if (!hasContent) return
-    clearTimer()
-    if (immediate || delayMs <= 0) {
-      computePos()
-      setOpen(true)
-      return
-    }
-    timerRef.current = window.setTimeout(() => {
-      computePos()
-      setOpen(true)
-    }, delayMs)
-  }
-
-  const handleClose = () => {
-    clearTimer()
     setOpen(false)
-  }
-
-  useEffect(() => {
-    return () => clearTimer()
   }, [])
 
   useEffect(() => {
-    if (!open) return
-    const onScrollOrResize = () => setOpen(false)
-    window.addEventListener('scroll', onScrollOrResize, true)
-    window.addEventListener('resize', onScrollOrResize)
+    if (!hasContent) handleClose()
     return () => {
-      window.removeEventListener('scroll', onScrollOrResize, true)
-      window.removeEventListener('resize', onScrollOrResize)
+      listenersRef.current?.abort()
+      listenersRef.current = null
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current)
+        timerRef.current = null
+      }
     }
-  }, [open])
+  }, [hasContent, handleClose])
+
+  const handleOpen = (immediate = false) => {
+    if (!hasContent) return
+    handleClose()
+    const controller = new AbortController()
+    listenersRef.current = controller
+    const opts: AddEventListenerOptions = { capture: true, signal: controller.signal }
+    window.addEventListener(
+      'keydown',
+      (e) => {
+        if (e.key === 'Escape') handleClose()
+      },
+      opts,
+    )
+    for (const type of ['pointerdown', 'click', 'scroll', 'resize', 'blur']) {
+      window.addEventListener(type, handleClose, opts)
+    }
+    const show = () => {
+      timerRef.current = null
+      if (controller.signal.aborted || !triggerRef.current) return
+      computePos()
+      setOpen(true)
+    }
+    if (immediate || delayMs <= 0) {
+      show()
+      return
+    }
+    timerRef.current = window.setTimeout(show, delayMs)
+  }
 
   if (!hasContent) {
     return children
@@ -131,7 +143,10 @@ export const Tooltip: React.FC<TooltipProps> = ({
     },
     onFocus: (e: React.FocusEvent) => {
       ;(childProps.onFocus as ((ev: React.FocusEvent) => void) | undefined)?.(e)
-      handleOpen(true)
+      // Open on keyboard focus (:focus-visible) ONLY so clicking a button with mouse never sticks tooltip open!
+      if (e.currentTarget.matches(':focus-visible')) {
+        handleOpen(true)
+      }
     },
     onBlur: (e: React.FocusEvent) => {
       ;(childProps.onBlur as ((ev: React.FocusEvent) => void) | undefined)?.(e)

@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"valtis-next/backend/speedtest"
@@ -41,6 +42,14 @@ func (s *CoreService) RunFullSpeedTest() (speedtest.Result, error) {
 	}
 	for _, p := range s.profiles {
 		if p.ID == targetID {
+			if locked, reason := s.isSubSpeedTestLockedLocked(p.SubID); locked {
+				cancel()
+				if s.speedRunSeq == mySeq {
+					s.speedCancel = nil
+				}
+				s.mu.Unlock()
+				return speedtest.Result{}, errors.New(reason)
+			}
 			proto = p.Protocol
 			srvName = p.Name
 			if s.isSubIPLockedLocked(p.SubID) {

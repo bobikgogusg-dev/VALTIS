@@ -3,10 +3,20 @@ package probe
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 )
+
+var ipv4LogRedactRe = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b`)
+
+func redactIPv4InText(s string) string {
+	if s == "" {
+		return s
+	}
+	return ipv4LogRedactRe.ReplaceAllString(s, "<hidden>")
+}
 
 const (
 	DefaultFullLayerTimeout = 3 * time.Second
@@ -204,6 +214,10 @@ func (f *FullProber) ProbeStreamWithMask(ctx context.Context, target TargetSpec,
 		logAddr := fmt.Sprintf("%s:%d", target.Address, target.Port)
 		if redactIP {
 			logAddr = "<hidden>"
+			if target.Address != "" {
+				locLabel = strings.ReplaceAll(locLabel, target.Address, "<hidden>")
+			}
+			locLabel = redactIPv4InText(locLabel)
 		}
 		emit := func(lr LayerResult) bool {
 			if ctx.Err() != nil {

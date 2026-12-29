@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -153,7 +154,51 @@ func (s *WFPServiceServer) handleConn(conn net.Conn) {
 	writeIPCResponse(conn, resp)
 }
 
+func isPipeNotFoundError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "file not found") ||
+		strings.Contains(low, "cannot find the file") ||
+		strings.Contains(low, "the system cannot find the file") ||
+		strings.Contains(low, "не удается найти указанный файл") ||
+		strings.Contains(low, "no such file")
+}
+
 func (s *WFPServiceServer) dispatch(req IPCRequest) IPCResponse {
+	// Fast read-only telemetry/status commands read TUNHost (which has its own lock) without blocking behind slow WFP/TUN mutations.
+	if req.Cmd == "tun_metrics" {
+		s.mu.Lock()
+		th := s.tunHost
+		act := s.active
+		s.mu.Unlock()
+		tunAct, tunIface := false, ""
+		if th != nil {
+			tunAct, tunIface = th.TUNStatus()
+		}
+		if !tunAct {
+			return IPCResponse{OK: false, Active: act, TUNActive: false, Error: "tun session inactive", ServiceName: WindowsServiceName}
+		}
+		snap := th.TUNMetrics()
+		return IPCResponse{OK: true, Active: act, TUNActive: true, TUNInterface: tunIface, Traffic: &snap, ServiceName: WindowsServiceName}
+	}
+	if req.Cmd == "tun_status" {
+		s.mu.Lock()
+		th := s.tunHost
+		act := s.active
+		fc := s.filterCountLocked()
+		s.mu.Unlock()
+		tunAct, tunIface := false, ""
+		if th != nil {
+			tunAct, tunIface = th.TUNStatus()
+		}
+		return IPCResponse{OK: true, Active: act, TUNActive: tunAct, TUNInterface: tunIface, FilterCount: fc, ServiceName: WindowsServiceName}
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -370,11 +415,12 @@ func (c *ServiceFirewallBackend) InstallKillSwitch(allowedServerIP string, tunIn
 }
 
 // RemoveKillSwitch asks the LocalSystem ValtisNext service to delete active WFP filters.
-// If the service is already stopped, returns nil because stopping the service drops its dynamic WFP session.
+// Only treats genuine pipe-not-found (service stopped -> dynamic WFP session already gone) as success;
+// propagates timeouts, EOF, broken pipe, and access-denied errors truthfully!
 func (c *ServiceFirewallBackend) RemoveKillSwitch() error {
 	resp, err := c.roundTrip(IPCRequest{Cmd: "disable"})
 	if err != nil {
-		if errors.Is(err, ErrServiceUnavailable) {
+		if errors.Is(err, ErrServiceUnavailable) && isPipeNotFoundError(err) {
 			return nil
 		}
 		return err
@@ -488,8 +534,9 @@ func (r *ServiceTUNRunner) StopTUN() error {
 	// Timeout (12s) exceeds the service's 8s adapter teardown wait so normal teardown never falsely times out.
 	resp, err := r.roundTrip(IPCRequest{Cmd: "tun_stop"}, 12*time.Second)
 	if err != nil {
-		// Only treat a genuinely absent/stopped pipe as already-stopped; propagate timeouts/I/O errors!
-		if errors.Is(err, ErrServiceUnavailable) && !strings.Contains(strings.ToLower(err.Error()), "timeout") && !strings.Contains(strings.ToLower(err.Error()), "deadline") {
+		// Only treat a genuinely absent/stopped pipe (ERROR_FILE_NOT_FOUND) as already-stopped;
+		// propagate timeouts, EOF, broken pipe, and access-denied errors!
+		if errors.Is(err, ErrServiceUnavailable) && isPipeNotFoundError(err) {
 			return nil
 		}
 		return err

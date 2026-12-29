@@ -924,7 +924,10 @@ func parseSubMetadata(h http.Header, rawBody string, sub *Subscription) {
 			strings.HasPrefix(k, "tunnel-") || strings.HasPrefix(k, "hide-") ||
 			strings.HasPrefix(k, "update-") || strings.HasPrefix(k, "announce-") ||
 			strings.HasPrefix(k, "quota-") || strings.HasPrefix(k, "traffic-") ||
-			strings.HasPrefix(k, "expiry-") {
+			strings.HasPrefix(k, "expiry-") || strings.HasPrefix(k, "allow-") ||
+			strings.HasPrefix(k, "allowed-") || strings.HasPrefix(k, "key-") ||
+			strings.HasPrefix(k, "owner-") || strings.HasPrefix(k, "provider-") ||
+			strings.HasPrefix(k, "force-") || strings.HasPrefix(k, "auto-") {
 			return true
 		}
 		switch k {
@@ -1058,7 +1061,7 @@ func parseSubMetadata(h http.Header, rawBody string, sub *Subscription) {
 			sub.Tags = append([]string(nil), parsedTags...)
 		}
 	}
-	if rProf := strings.ToLower(strings.TrimSpace(pickMeta("profile-routing", "routing-profile", "x-valtis-routing", "routing"))); rProf != "" {
+	if rProf := strings.ToLower(strings.TrimSpace(pickMeta("profile-routing", "routing-profile", "x-valtis-routing", "valtis-routing", "routing"))); rProf != "" {
 		switch rProf {
 		case "global", "direct", "ru_direct", "smart", "custom":
 			sub.RoutingProfile = rProf

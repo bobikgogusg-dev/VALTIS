@@ -113,6 +113,14 @@ func (s *CoreService) RunConnectionDiagnostics() diagnostics.DiagReport {
 			return cachedProbe.ProtocolWorking, strings.ToUpper(strings.TrimPrefix(cachedProbe.Protocol, "valtis-")), cachedProbe.ProtocolDetail
 		},
 		CheckSpeed: func(c context.Context) (bool, float64, string) {
+			if activeProf != nil {
+				s.mu.RLock()
+				locked, reason := s.isSubSpeedTestLockedLocked(activeProf.SubID)
+				s.mu.RUnlock()
+				if locked {
+					return false, 0, reason
+				}
+			}
 			sp := probe.RunSpeedTest(c, 100, s.probeOrch.Settings().ProviderEndpoint, probe.DefaultSpeedTestTimeout, s.vpnAwareDataGetFunc())
 			if sp.Success {
 				s.diagStats.RecordSpeed(sp.ThroughputMbps)

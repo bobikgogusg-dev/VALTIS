@@ -103,6 +103,11 @@ func (s *CoreService) sampleAndAccumulateTraffic(forceFlush bool) Metrics {
 		m = s.engine.Metrics()
 	}
 	s.accumulateTrafficDelta(m.TotalUp, m.TotalDown, m.UpBps, m.DownBps, forceFlush)
+	s.mu.RLock()
+	if m.State == "CONNECTED" || m.State == "CONNECTING" || m.State == "RECONNECTING" {
+		m.RunningProfileID = s.runningProfileID
+	}
+	s.mu.RUnlock()
 	return m
 }
 
@@ -201,10 +206,16 @@ func (s *CoreService) accumulateTrafficDelta(sessionUp, sessionDown, upBps, down
 		}
 	}
 
+	if changed {
+		s.trafficDirty = true
+	}
+
 	now := time.Now()
-	if (changed && (forceFlush || s.lastTrafficPersist.IsZero() || now.Sub(s.lastTrafficPersist) >= 25*time.Second)) || (forceFlush && changed) {
-		s.lastTrafficPersist = now
-		s.saveToDiskLocked()
+	if s.trafficDirty && (forceFlush || s.lastTrafficPersist.IsZero() || now.Sub(s.lastTrafficPersist) >= 25*time.Second) {
+		if err := s.saveToDiskLockedErr(); err == nil {
+			s.lastTrafficPersist = now
+			s.trafficDirty = false
+		}
 	}
 }
 

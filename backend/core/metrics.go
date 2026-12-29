@@ -39,20 +39,34 @@ import (
 
 // Metrics holds runtime telemetry surfaced to React via Wails v3 bindings.
 type Metrics struct {
-	State         state.ConnectionState `json:"state"`
-	ActiveProfile string                `json:"activeProfile"`
-	Protocol      string                `json:"protocol"`
-	LatencyMs     int                   `json:"latencyMs"`
-	DownBps       int64                 `json:"downBps"`
-	UpBps         int64                 `json:"upBps"`
-	TotalDown     int64                 `json:"totalDown"`
-	TotalUp       int64                 `json:"totalUp"`
-	DirectDown    int64                 `json:"directDown,omitempty"`
-	DirectUp      int64                 `json:"directUp,omitempty"`
+	State            state.ConnectionState `json:"state"`
+	ActiveProfile    string                `json:"activeProfile"`
+	RunningProfileID string                `json:"runningProfileId,omitempty"`
+	Protocol         string                `json:"protocol"`
+	LatencyMs        int                   `json:"latencyMs"`
+	DownBps          int64                 `json:"downBps"`
+	UpBps            int64                 `json:"upBps"`
+	TotalDown        int64                 `json:"totalDown"`
+	TotalUp          int64                 `json:"totalUp"`
+	DirectDown       int64                 `json:"directDown,omitempty"`
+	DirectUp         int64                 `json:"directUp,omitempty"`
 	ActiveConns      int                   `json:"activeConns"`
 	UptimeSec        int64                 `json:"uptimeSec"`
 	KillSwitchLocked bool                  `json:"killSwitchLocked,omitempty"`
 	LastError        string                `json:"lastError"`
+}
+
+// MaxAnonPrevState stores the user's prior settings before activating Maximum Anonymity Mode
+// so switching back to Standard mode restores Kill Switch, routing, DNS, and Split Tunneling cleanly.
+type MaxAnonPrevState struct {
+	KillSwitch     bool     `json:"killSwitch"`
+	RoutingProfile string   `json:"routingProfile,omitempty"`
+	RUDirect       bool     `json:"ruDirect"`
+	DNSMode        string   `json:"dnsMode,omitempty"`
+	CustomDNS      string   `json:"customDns,omitempty"`
+	RUDirectDNS    bool     `json:"ruDirectDns"`
+	SplitMode      string   `json:"splitMode,omitempty"`
+	SplitProcesses []string `json:"splitProcesses,omitempty"`
 }
 
 // ClientSettings holds user-configurable desktop settings stored strictly in Go backend.
@@ -85,6 +99,7 @@ type ClientSettings struct {
 	DefaultChainEntryID string                         `json:"defaultChainEntryId,omitempty"`
 	ServiceToggles      *routing.ServiceRoutingToggles `json:"serviceToggles,omitempty"`
 	Appearance          *AppearanceSettings            `json:"appearance,omitempty"`
+	MaxAnonSnapshot     *MaxAnonPrevState              `json:"maxAnonSnapshot,omitempty"`
 }
 
 // DefaultClientSettings returns safe VALTIS defaults.
@@ -277,6 +292,7 @@ type CoreService struct {
 	lastTrackedSessionUp   int64
 	lastTrackedSessionDown int64
 	lastTrafficPersist     time.Time
+	trafficDirty           bool
 	downHistoryBps         []int64
 	upHistoryBps           []int64
 	bgSub                  *bgSubRefreshState
@@ -415,12 +431,16 @@ func (s *CoreService) SetAllSubscriptionsCollapsed(collapsed bool) []Subscriptio
 }
 
 // RefreshSingleSubscription re-fetches one saved remote subscription by ID without affecting others.
+// Captures subRefreshSeq before network I/O and commits via replaceSubscriptionProfilesIfFresh so deleting
+// the subscription mid-refresh can never resurrect it (P1-12).
 func (s *CoreService) RefreshSingleSubscription(subID string) ([]Profile, error) {
 	s.mu.RLock()
 	var targetURL string
+	var seq uint64
 	for _, sub := range s.subscriptions {
 		if sub.ID == subID {
 			targetURL = sub.URL
+			seq = s.getSubRefreshSeqLocked(subID)
 			break
 		}
 	}
@@ -428,7 +448,27 @@ func (s *CoreService) RefreshSingleSubscription(subID string) ([]Profile, error)
 	if targetURL == "" {
 		return s.GetProfiles(), fmt.Errorf("subscription: %q not found", subID)
 	}
-	return s.ImportProfiles(targetURL)
+	opts := s.buildFetchOptions()
+	s.engine.AppendLog("INFO", fmt.Sprintf("Обновление подписки (HWID=%v): %s", opts.SendHWID, redactURLForLog(targetURL)))
+	sub, profs, err := FetchSubscription(targetURL, opts)
+	if err != nil {
+		s.engine.AppendLog("ERR", "Ошибка подписки: "+err.Error())
+		s.NotifyUser("error", "Ошибка загрузки подписки", err.Error())
+		return s.GetProfiles(), err
+	}
+	applied, _, _ := s.replaceSubscriptionProfilesIfFresh(subID, seq, *sub, profs)
+	if !applied {
+		return s.GetProfiles(), nil
+	}
+	if sub.RoutingLink != "" {
+		if _, rerr := s.importCustomRuleSetInternal(sub.RoutingLink, sub.Name+" · Маршруты", string(routing.ActionProxy), subID, false, true); rerr != nil && s.engine != nil {
+			s.engine.AppendLog("WARN", "[ROUTING] Не удалось загрузить маршрутизацию из подписки: "+rerr.Error())
+		}
+	}
+	s.InvalidateProbeCache()
+	s.NotifyUser("subscription", "Подписка обновлена", fmt.Sprintf("%s: загружено %d локаций", sub.Name, len(profs)))
+	s.engine.AppendLog("INFO", fmt.Sprintf("Подписка %q обновлена: %d локаций", sub.Name, len(profs)))
+	return s.GetProfiles(), nil
 }
 
 // DeleteSubscription removes one subscription and archives its profiles into the 7-day deleted cache.
@@ -459,7 +499,9 @@ func (s *CoreService) DeleteSubscription(subID string) ([]Profile, error) {
 			}
 			removedIDs = append(removedIDs, p.ID)
 			archived = append(archived, custom.DeletedLocation{
-				ID: p.ID, SubID: subID, HideServerIP: removedSub.HideServerIP,
+				ID: p.ID, SubID: subID,
+				HideServerIP: removedSub.HideServerIP,
+				LockExport:   removedSub.OwnerPolicy != nil && removedSub.OwnerPolicy.LockExport,
 				Name: p.Name, Protocol: p.Protocol,
 				Address: p.Address, Port: p.Port, RawURI: p.RawURI, RawXrayJSON: p.RawXrayJSON, Country: p.Country,
 			})
@@ -736,6 +778,9 @@ func (s *CoreService) startProfileLocked(uriOrID string, silent bool) (Metrics, 
 	effSplitProcs := splitCopy.Processes
 	effTogglesPtr := &togglesCopy
 	effCustomRuleSets := s.GetCustomRuleSets()
+	s.mu.RLock()
+	subSplitLocked, _ := s.isSubSplitTunnelingLockedLocked(chosen.SubID)
+	s.mu.RUnlock()
 	if subRoutingLocked {
 		// Enforce OwnerPolicy.LockRouting end-to-end: isolate locked subscription from user Split Tunneling,
 		// global 1-click toggles, and user-imported global custom rule-sets!
@@ -749,6 +794,10 @@ func (s *CoreService) startProfileLocked(uriOrID string, silent bool) (Metrics, 
 			}
 		}
 		effCustomRuleSets = subOnly
+	} else if subSplitLocked {
+		// P0-10: Enforce independent OwnerPolicy.LockSplitTunneling even when LockRouting is false.
+		effSplitMode = "off"
+		effSplitProcs = nil
 	}
 	blockWebRTC := cfgSettings.BlockWebRTCSTUN == nil || *cfgSettings.BlockWebRTCSTUN
 	allowLAN := useTunnelEngine && preparedTunnel.AllowLAN
@@ -835,9 +884,13 @@ func (s *CoreService) startProfileLocked(uriOrID string, silent bool) (Metrics, 
 	}
 	s.resetSessionTrafficBaseline()
 	if !silent {
-		connectDetail := chosen.Name
+		notifyName := chosen.Name
+		if hideIP {
+			notifyName = scrubLockedProfileName(notifyName, chosen.Address)
+		}
+		connectDetail := notifyName
 		if chosen.LatencyMs > 0 {
-			connectDetail = fmt.Sprintf("%s · %dms", chosen.Name, chosen.LatencyMs)
+			connectDetail = fmt.Sprintf("%s · %dms", notifyName, chosen.LatencyMs)
 		}
 		s.NotifyUser("connect", "Подключено", "Подключено к "+connectDetail)
 	}
@@ -850,33 +903,52 @@ func (s *CoreService) startProfileLocked(uriOrID string, silent bool) (Metrics, 
 func (s *CoreService) Stop() error {
 	s.connectMu.Lock()
 	defer s.connectMu.Unlock()
+	tStart := time.Now()
 	_ = s.sampleAndAccumulateTraffic(true)
+	tTraffic := time.Since(tStart).Milliseconds()
 	s.stopAegisAutopilot()
 	wasActive := s.engine.Status().State != state.StateIdle
 	s.mu.Lock()
 	tEng := s.tunnelEng
+	prevRunningID := s.runningProfileID
+	prevRunningMode := s.runningTunnelMode
 	s.runningProfileID = ""
 	s.runningTunnelMode = ""
 	s.mu.Unlock()
 	var stopErr error
+	tProxy0 := time.Now()
 	if tEng != nil {
 		if terr := tEng.Stop(); terr != nil {
 			stopErr = terr
 			s.engine.AppendLog("WARN", "[SHIELD] Tunnel/System Proxy cleanup warning: "+terr.Error())
 		}
 	}
+	tProxy := time.Since(tProxy0).Milliseconds()
+	tCore0 := time.Now()
 	err := s.engine.Stop()
+	tCore := time.Since(tCore0).Milliseconds()
 	if err == nil {
 		err = stopErr
 	}
+	if err != nil && s.engine.Status().State != state.StateIdle {
+		s.mu.Lock()
+		s.runningProfileID = prevRunningID
+		s.runningTunnelMode = prevRunningMode
+		s.mu.Unlock()
+	}
 	s.resetSessionTrafficBaseline()
 	if err != nil {
-		s.engine.AppendLog("WARN", "[SHIELD] Disconnect finished with warning: "+err.Error())
+		s.engine.AppendLog("WARN", fmt.Sprintf("[SHIELD] Disconnect finished with error (total=%dms traffic=%dms proxy=%dms core=%dms): %v",
+			time.Since(tStart).Milliseconds(), tTraffic, tProxy, tCore, err))
+		if wasActive {
+			s.NotifyUser("error", "Ошибка отключения", "Не удалось полностью завершить очистку: "+err.Error())
+		}
 	} else {
-		s.engine.AppendLog("INFO", "[SHIELD] Clean disconnect: proxy restored, core stopped, filters cleared")
-	}
-	if wasActive {
-		s.NotifyUser("disconnect", "Отключено", "Туннель остановлен, системный прокси восстановлен")
+		s.engine.AppendLog("INFO", fmt.Sprintf("[SHIELD] Clean disconnect (total=%dms traffic=%dms proxy=%dms core=%dms): proxy restored, core stopped, filters cleared",
+			time.Since(tStart).Milliseconds(), tTraffic, tProxy, tCore))
+		if wasActive {
+			s.NotifyUser("disconnect", "Отключено", "Туннель остановлен, системный прокси восстановлен")
+		}
 	}
 	s.triggerTrayRefresh()
 	return err
@@ -1101,9 +1173,109 @@ func (s *CoreService) replaceSubscriptionProfilesLocked(sub Subscription, incomi
 						sub.OwnerTSPU = &cp
 					}
 				}
-				if prev.OwnerPolicy != nil && sub.OwnerPolicy == nil {
-					cp := *prev.OwnerPolicy
-					sub.OwnerPolicy = &cp
+				if prev.OwnerPolicy != nil {
+					if sub.OwnerPolicy == nil {
+						cp := *prev.OwnerPolicy
+						sub.OwnerPolicy = &cp
+					} else {
+						// P1-10: Preserve sticky owner lock flags field-by-field even when fallback UA returned partial branding!
+						pOp := prev.OwnerPolicy
+						nOp := sub.OwnerPolicy
+						if pOp.LockPing && !nOp.LockPing {
+							nOp.LockPing = true
+							if nOp.PingMode == "" {
+								nOp.PingMode = pOp.PingMode
+							}
+							if nOp.PingEndpoint == "" {
+								nOp.PingEndpoint = pOp.PingEndpoint
+							}
+							if nOp.LockPingReason == "" {
+								nOp.LockPingReason = pOp.LockPingReason
+							}
+						}
+						if pOp.LockRouting && !nOp.LockRouting {
+							nOp.LockRouting = true
+							if nOp.RoutingProfile == "" {
+								nOp.RoutingProfile = pOp.RoutingProfile
+							}
+							if nOp.LockRoutingReason == "" {
+								nOp.LockRoutingReason = pOp.LockRoutingReason
+							}
+						}
+						if pOp.LockDNS && !nOp.LockDNS {
+							nOp.LockDNS = true
+							if nOp.DNSMode == "" {
+								nOp.DNSMode = pOp.DNSMode
+							}
+							if nOp.CustomDNS == "" {
+								nOp.CustomDNS = pOp.CustomDNS
+							}
+							if nOp.LockDNSReason == "" {
+								nOp.LockDNSReason = pOp.LockDNSReason
+							}
+						}
+						if pOp.LockTunnel && !nOp.LockTunnel {
+							nOp.LockTunnel = true
+							if nOp.TunnelMode == "" {
+								nOp.TunnelMode = pOp.TunnelMode
+							}
+							if nOp.LockTunnelReason == "" {
+								nOp.LockTunnelReason = pOp.LockTunnelReason
+							}
+						}
+						if pOp.LockAutoRefresh && !nOp.LockAutoRefresh {
+							nOp.LockAutoRefresh = true
+							if nOp.AutoUpdateEnabled == nil && pOp.AutoUpdateEnabled != nil {
+								v := *pOp.AutoUpdateEnabled
+								nOp.AutoUpdateEnabled = &v
+							}
+							if nOp.UpdateIntervalHours == 0 {
+								nOp.UpdateIntervalHours = pOp.UpdateIntervalHours
+							}
+							if nOp.LockAutoRefreshReason == "" {
+								nOp.LockAutoRefreshReason = pOp.LockAutoRefreshReason
+							}
+						}
+						if pOp.LockExport && !nOp.LockExport {
+							nOp.LockExport = true
+							if nOp.LockExportReason == "" {
+								nOp.LockExportReason = pOp.LockExportReason
+							}
+						}
+						if pOp.LockSpeedTest && !nOp.LockSpeedTest {
+							nOp.LockSpeedTest = true
+							if nOp.LockSpeedTestReason == "" {
+								nOp.LockSpeedTestReason = pOp.LockSpeedTestReason
+							}
+						}
+						if pOp.LockCustomization && !nOp.LockCustomization {
+							nOp.LockCustomization = true
+							if nOp.LockCustomizationReason == "" {
+								nOp.LockCustomizationReason = pOp.LockCustomizationReason
+							}
+						}
+						if pOp.LockAutoSwitch && !nOp.LockAutoSwitch {
+							nOp.LockAutoSwitch = true
+							if nOp.LockAutoSwitchReason == "" {
+								nOp.LockAutoSwitchReason = pOp.LockAutoSwitchReason
+							}
+						}
+						if pOp.LockSplitTunneling && !nOp.LockSplitTunneling {
+							nOp.LockSplitTunneling = true
+							if nOp.LockSplitTunnelingReason == "" {
+								nOp.LockSplitTunnelingReason = pOp.LockSplitTunnelingReason
+							}
+						}
+						if pOp.LockUpdatesHide && !nOp.LockUpdatesHide {
+							nOp.LockUpdatesHide = true
+						}
+						if len(pOp.AllowedProtocols) > 0 && len(nOp.AllowedProtocols) == 0 {
+							nOp.AllowedProtocols = append([]string(nil), pOp.AllowedProtocols...)
+							if nOp.AllowedProtocolsReason == "" {
+								nOp.AllowedProtocolsReason = pOp.AllowedProtocolsReason
+							}
+						}
+					}
 				}
 			}
 			// Preserve user manual pin/order/collapse choices without silently resetting them on refresh!
@@ -1286,7 +1458,9 @@ func (s *CoreService) replaceSubscriptionProfilesLocked(sub Subscription, incomi
 					}
 					removedNames = append(removedNames, rName)
 					removed = append(removed, custom.DeletedLocation{
-						ID: p.ID, SubID: sub.ID, HideServerIP: sub.HideServerIP,
+						ID: p.ID, SubID: sub.ID,
+						HideServerIP: sub.HideServerIP,
+						LockExport:   sub.OwnerPolicy != nil && sub.OwnerPolicy.LockExport,
 						Name: p.Name, Protocol: p.Protocol,
 						Address: p.Address, Port: p.Port, RawURI: p.RawURI, RawXrayJSON: p.RawXrayJSON, Country: p.Country,
 					})
@@ -1618,8 +1792,11 @@ func (s *CoreService) DeleteProfile(id string) []Profile {
 			if p.ID == s.runningProfileID {
 				wasRunning = true
 			}
+			lockExp, _ := s.isSubExportLockedLocked(p.SubID)
 			removed = append(removed, custom.DeletedLocation{
-				ID: p.ID, SubID: p.SubID, HideServerIP: s.isSubIPLockedLocked(p.SubID),
+				ID: p.ID, SubID: p.SubID,
+				HideServerIP: s.isSubIPLockedLocked(p.SubID),
+				LockExport:   lockExp,
 				Name: p.Name, Protocol: p.Protocol,
 				Address: p.Address, Port: p.Port, RawURI: p.RawURI, RawXrayJSON: p.RawXrayJSON, Country: p.Country,
 			})
@@ -1731,6 +1908,10 @@ func (s *CoreService) SetSubscriptionIcon(subID, customIcon string) ([]Subscript
 		return nil, err
 	}
 	s.mu.Lock()
+	if locked, reason := s.isSubCustomizationLockedLocked(subID); locked {
+		s.mu.Unlock()
+		return nil, errors.New(reason)
+	}
 	found := false
 	for i := range s.subscriptions {
 		if s.subscriptions[i].ID == subID {
@@ -1838,6 +2019,10 @@ func (s *CoreService) SetSubscriptionUpdatesState(subID string, hidden bool, mar
 // expiry overrides, and tags for a subscription back to the exact original values provided by the key.
 func (s *CoreService) ResetSubscriptionCustomizations(subID string) ([]Profile, error) {
 	s.mu.Lock()
+	if locked, reason := s.isSubCustomizationLockedLocked(subID); locked {
+		s.mu.Unlock()
+		return s.GetProfiles(), errors.New(reason)
+	}
 	found := false
 	for i := range s.subscriptions {
 		if s.subscriptions[i].ID == subID {
@@ -1914,9 +2099,12 @@ func (s *CoreService) GetSettings() ClientSettings {
 	return cp
 }
 
-// UpdateSettings updates backend settings cleanly.
+// UpdateSettings updates backend settings cleanly and hot-reloads the live session when
+// runtime security flags (Kill Switch or WebRTC/STUN block) change while connected (P0-08).
 func (s *CoreService) UpdateSettings(next ClientSettings) ClientSettings {
 	s.mu.Lock()
+	prevKillSwitch := s.settings.KillSwitch
+	prevBlockWebRTC := s.settings.BlockWebRTCSTUN == nil || *s.settings.BlockWebRTCSTUN
 	if next.MixedPort <= 0 {
 		next.MixedPort = 2080
 	}
@@ -1994,9 +2182,17 @@ func (s *CoreService) UpdateSettings(next ClientSettings) ClientSettings {
 	} else if s.settings.LocationClickActionExplicit {
 		next.LocationClickActionExplicit = true
 	}
+	if next.MaxAnonSnapshot == nil {
+		next.MaxAnonSnapshot = s.settings.MaxAnonSnapshot
+	}
+	newBlockWebRTC := next.BlockWebRTCSTUN == nil || *next.BlockWebRTCSTUN
+	needReload := next.KillSwitch != prevKillSwitch || newBlockWebRTC != prevBlockWebRTC
 	s.settings = next
 	s.saveToDiskLocked()
 	s.mu.Unlock()
+	if needReload {
+		s.hotReloadIfConnected()
+	}
 	return s.GetSettings()
 }
 

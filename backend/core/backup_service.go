@@ -23,12 +23,13 @@ import (
 
 // BackupBundle is a self-contained portable `.valtis-backup` archive containing all client state.
 type BackupBundle struct {
-	FormatVersion   int                  `json:"formatVersion"`
-	AppVersion      string               `json:"appVersion"`
-	ExportedAt      int64                `json:"exportedAt"`
-	Subscriptions   []Subscription       `json:"subscriptions"`
-	Profiles        []Profile            `json:"profiles"`
-	ActiveProfileID string               `json:"activeProfileId,omitempty"`
+	FormatVersion         int                  `json:"formatVersion"`
+	AppVersion            string               `json:"appVersion"`
+	ExportedAt            int64                `json:"exportedAt"`
+	Subscriptions         []Subscription       `json:"subscriptions"`
+	ExcludedProtectedSubs []string             `json:"excludedProtectedSubs,omitempty"`
+	Profiles              []Profile            `json:"profiles"`
+	ActiveProfileID       string               `json:"activeProfileId,omitempty"`
 	Settings        ClientSettings       `json:"settings"`
 	PacketTuning    *packet.TuningConfig `json:"packetTuning,omitempty"`
 	UserRules       []routing.Rule       `json:"userRules,omitempty"`
@@ -59,14 +60,35 @@ func (s *CoreService) ExportBackupJSON() (string, error) {
 	s.ensureDNSManager()
 
 	s.mu.RLock()
-	subs := append([]Subscription(nil), s.subscriptions...)
+	protectedSubIDs := make(map[string]bool)
+	subs := make([]Subscription, 0, len(s.subscriptions))
+	var excludedProtected []string
+	for _, sub := range s.subscriptions {
+		if sub.HideServerIP || (sub.OwnerPolicy != nil && sub.OwnerPolicy.LockExport) {
+			protectedSubIDs[sub.ID] = true
+			excludedProtected = append(excludedProtected, sub.Name)
+			continue
+		}
+		subs = append(subs, sub)
+	}
 	activeID := s.activeProfileID
 	settings := s.settings
 	pt := s.packetTuning
 	tEng := s.tunnelEng
 	s.mu.RUnlock()
-	// Use GetProfiles() so subscriptions with owner hide-server-ip=1 never leak RawXrayJSON/RawURI/IPs into backups!
-	profs := s.GetProfiles()
+	// Exclude profiles belonging to hide-server-ip / lock-export subscriptions so secret URLs/configs never leak
+	// and backup restore never imports unusable redacted profiles.
+	allProfs := s.GetProfiles()
+	profs := make([]Profile, 0, len(allProfs))
+	for _, p := range allProfs {
+		if p.SubID != "" && protectedSubIDs[p.SubID] {
+			if p.ID == activeID {
+				activeID = ""
+			}
+			continue
+		}
+		profs = append(profs, p)
+	}
 
 	dnsCfg := s.dnsMgr.Config()
 	var tunCfg *tunnel.TunnelConfig
@@ -76,12 +98,13 @@ func (s *CoreService) ExportBackupJSON() (string, error) {
 	}
 
 	bundle := BackupBundle{
-		FormatVersion:   1,
-		AppVersion:      "1.5.1",
-		ExportedAt:      time.Now().Unix(),
-		Subscriptions:   subs,
-		Profiles:        profs,
-		ActiveProfileID: activeID,
+		FormatVersion:         1,
+		AppVersion:            "1.5.1",
+		ExportedAt:            time.Now().Unix(),
+		Subscriptions:         subs,
+		ExcludedProtectedSubs: excludedProtected,
+		Profiles:              profs,
+		ActiveProfileID:       activeID,
 		Settings:        settings,
 		PacketTuning:    &pt,
 		UserRules:       s.routingEng.UserRules(),

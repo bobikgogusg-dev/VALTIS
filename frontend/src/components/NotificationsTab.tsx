@@ -54,8 +54,9 @@ export const NotificationsTab: React.FC = () => {
   const [uploadingEv, setUploadingEv] = useState<string | null>(null)
   const [templateDrafts, setTemplateDrafts] = useState<Record<string, string>>({})
   const [durationDraft, setDurationDraft] = useState<number>(cfg.toastDurationSec || 4)
-  const [volumeDraft, setVolumeDraft] = useState<number>(cfg.soundVolume ?? 75)
+  const [volumeDraft, setVolumeDraft] = useState<number>(typeof cfg.soundVolume === 'number' ? cfg.soundVolume : 70)
   const sliderTimerRef = useRef<number | null>(null)
+  const pendingSliderPatchRef = useRef<Partial<NotificationSettings>>({})
   const fileInputRefs = useRef<Record<string, HTMLInputElement | null>>({})
 
   useEffect(() => {
@@ -63,7 +64,7 @@ export const NotificationsTab: React.FC = () => {
   }, [cfg.toastDurationSec])
 
   useEffect(() => {
-    setVolumeDraft(cfg.soundVolume ?? 75)
+    setVolumeDraft(typeof cfg.soundVolume === 'number' ? cfg.soundVolume : 70)
   }, [cfg.soundVolume])
 
   useEffect(() => {
@@ -73,10 +74,13 @@ export const NotificationsTab: React.FC = () => {
   }, [])
 
   const scheduleSliderPatch = (patch: Partial<NotificationSettings>) => {
+    pendingSliderPatchRef.current = { ...pendingSliderPatchRef.current, ...patch }
     if (sliderTimerRef.current !== null) window.clearTimeout(sliderTimerRef.current)
     sliderTimerRef.current = window.setTimeout(() => {
       sliderTimerRef.current = null
-      void applyUpdate(patch)
+      const merged = pendingSliderPatchRef.current
+      pendingSliderPatchRef.current = {}
+      void applyUpdate(merged)
     }, 220)
   }
 

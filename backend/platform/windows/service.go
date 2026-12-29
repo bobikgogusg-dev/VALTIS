@@ -18,6 +18,9 @@ type PlatformManager struct {
 	wasConnected bool
 	lastURI      string
 	reconnects   int
+	sleepCycle   uint64
+	resumedCycle uint64
+	userOffSeq   uint64
 }
 
 // NewPlatformManager wires Windows platform integration into CoreService.
@@ -128,8 +131,10 @@ func (pm *PlatformManager) onCoreStateChange(st state.ConnectionState, cfg core.
 			pm.lastURI = cfg.Profile.RawURI
 		}
 	case state.StateIdle:
+		// Explicit disconnect ALWAYS cancels any pending wake reconnect (even during sleep grace!).
+		pm.wasConnected = false
+		pm.userOffSeq++
 		if !pm.killSwitch.IsSuspended() {
-			pm.wasConnected = false
 			return pm.killSwitch.Disable()
 		}
 	}
@@ -138,29 +143,54 @@ func (pm *PlatformManager) onCoreStateChange(st state.ConnectionState, cfg core.
 
 func (pm *PlatformManager) handlePowerEvent(ev PowerEvent) {
 	pm.mu.Lock()
-	defer pm.mu.Unlock()
-
 	switch ev {
 	case PowerSuspend:
-		// Enter sleep grace: prevent false kill-switch lockouts while NIC goes down.
+		// Advance sleep cycle and enter sleep grace to prevent false kill-switch lockouts while NIC goes down.
+		pm.sleepCycle++
 		pm.killSwitch.SuspendForSleep()
-		if pm.coreSvc != nil && pm.coreSvc.Engine() != nil {
-			pm.coreSvc.Engine().AppendLog("INFO", "Windows WM_POWERBROADCAST: SUSPEND (sleep grace active)")
+		svc := pm.coreSvc
+		pm.mu.Unlock()
+		if svc != nil && svc.Engine() != nil {
+			svc.Engine().AppendLog("INFO", "Windows WM_POWERBROADCAST: SUSPEND (sleep grace active)")
 		}
+		return
 	case PowerResume:
-		_ = pm.killSwitch.ResumeFromWake()
-		if pm.coreSvc != nil && pm.coreSvc.Engine() != nil {
-			pm.coreSvc.Engine().AppendLog("INFO", "Windows WM_POWERBROADCAST: RESUME (restoring tunnel)")
+		// Coalesce duplicate PBT_APMRESUMEAUTOMATIC + PBT_APMRESUMESUSPEND for the same sleep cycle into ONE resume!
+		cycle := pm.sleepCycle
+		if cycle > 0 && pm.resumedCycle == cycle {
+			pm.mu.Unlock()
+			return
 		}
-		if pm.wasConnected && pm.lastURI != "" && pm.coreSvc != nil {
+		pm.resumedCycle = cycle
+		shouldReconnect := pm.wasConnected && pm.lastURI != "" && pm.coreSvc != nil
+		uri := pm.lastURI
+		offSeq := pm.userOffSeq
+		svc := pm.coreSvc
+		ks := pm.killSwitch
+		if shouldReconnect {
 			pm.reconnects++
-			// Re-establish tunnel cleanly without blocking Win32 message thread.
-			uri := pm.lastURI
+		}
+		pm.mu.Unlock()
+
+		// Restore WFP kill-switch state cleanly (powerWndProc already dispatches off the Win32 thread).
+		_ = ks.ResumeFromWake()
+		if svc != nil && svc.Engine() != nil {
+			svc.Engine().AppendLog("INFO", "Windows WM_POWERBROADCAST: RESUME (restoring tunnel)")
+		}
+		if shouldReconnect && svc != nil {
 			go func() {
-				_, _ = pm.coreSvc.StartProfile(uri)
+				pm.mu.Lock()
+				stillAllowed := pm.wasConnected && pm.userOffSeq == offSeq
+				pm.mu.Unlock()
+				if !stillAllowed {
+					return
+				}
+				_, _ = svc.StartProfile(uri)
 			}()
 		}
+		return
 	}
+	pm.mu.Unlock()
 }
 
 // Start begins listening for Windows WM_POWERBROADCAST events.

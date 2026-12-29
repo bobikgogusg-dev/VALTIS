@@ -288,7 +288,26 @@ func (s *CoreService) ApplyMaximumPrivacyPreset() (MaxPrivacySummary, error) {
 	tMode := "proxy"
 	s.mu.Lock()
 	s.ensureTunnelEngineLocked()
+	s.ensureSplitTunnelLocked()
 	tEng := s.tunnelEng
+	// Snapshot pre-MaxAnon settings once so switching back to Standard mode restores user state cleanly.
+	if !s.isMaxAnonymityActiveLocked() && s.settings.MaxAnonSnapshot == nil {
+		prevDNS := s.dnsMgr.Config()
+		prevToggles := routing.DefaultServiceRoutingToggles()
+		if s.settings.ServiceToggles != nil {
+			prevToggles = *s.settings.ServiceToggles
+		}
+		s.settings.MaxAnonSnapshot = &MaxAnonPrevState{
+			KillSwitch:     s.settings.KillSwitch,
+			RoutingProfile: string(s.routingEng.ActiveProfileID()),
+			RUDirect:       prevToggles.RUDirect,
+			DNSMode:        string(prevDNS.Mode),
+			CustomDNS:      prevDNS.CustomURL,
+			RUDirectDNS:    prevDNS.RUDirectDNS,
+			SplitMode:      s.splitState.Mode,
+			SplitProcesses: append([]string(nil), s.splitState.Processes...),
+		}
+	}
 	s.mu.Unlock()
 
 	var lockNotes []string

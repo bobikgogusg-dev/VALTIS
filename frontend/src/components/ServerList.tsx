@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   Activity,
   AlertTriangle,
@@ -130,6 +131,7 @@ interface ServerListProps {
   error?: string
   notice?: string
   onSelect: (id: string) => void
+  onHighlightOnly?: (id: string) => void
   onConnectProfile?: (id: string) => void
   onQuickRename?: (profile: Profile, nextName: string) => Promise<void>
   onSelectAuto?: () => void
@@ -155,6 +157,7 @@ interface ServerListProps {
   onRestoreDeleted?: (ids: string[]) => Promise<void>
   onOpenProbeDetails: (profile: Profile) => void
   onImport: (raw: string) => Promise<boolean>
+  onImportAndConnect?: (raw: string) => Promise<boolean>
   onRefresh: () => Promise<void>
   activePingMode?: string
   activePingLoadMode?: string
@@ -162,6 +165,7 @@ interface ServerListProps {
   customPingUrl?: string
   onPingAll: () => Promise<void>
   onRunAvailabilityOnce?: () => Promise<void>
+  onSelectPingModeOnly?: (mode: string) => Promise<boolean>
   onPingWithMode?: (mode: string) => Promise<void>
   onPingLoadModeChange?: (loadMode: string) => Promise<void>
   onPingDisplayStyleChange?: (style: string) => void
@@ -305,6 +309,7 @@ export const ServerList: React.FC<ServerListProps> = ({
   error,
   notice,
   onSelect,
+  onHighlightOnly,
   onConnectProfile,
   onQuickRename,
   onSelectAuto,
@@ -330,6 +335,7 @@ export const ServerList: React.FC<ServerListProps> = ({
   onRestoreDeleted,
   onOpenProbeDetails,
   onImport,
+  onImportAndConnect,
   onRefresh,
   expanded = true,
   showTrafficBar = true,
@@ -339,6 +345,7 @@ export const ServerList: React.FC<ServerListProps> = ({
   customPingUrl = '',
   onPingAll,
   onRunAvailabilityOnce,
+  onSelectPingModeOnly,
   onPingWithMode,
   onPingLoadModeChange,
   onPingDisplayStyleChange,
@@ -360,24 +367,58 @@ export const ServerList: React.FC<ServerListProps> = ({
   const [customUrlResult, setCustomUrlResult] = useState<CustomPingTestResult | null>(null)
   const [customUrlErr, setCustomUrlErr] = useState('')
   const [pingMenuOpen, setPingMenuOpen] = useState(false)
+  const [pingMenuPos, setPingMenuPos] = useState<{ top: number; left: number; width: number; maxHeight: number }>({
+    top: 56,
+    left: 16,
+    width: 344,
+    maxHeight: 460,
+  })
   const pingMenuRef = useRef<HTMLDivElement | null>(null)
+  const pingPopoverRef = useRef<HTMLDivElement | null>(null)
   const customUrlTestSeqRef = useRef(0)
 
   useEffect(() => {
     if (!pingMenuOpen) return
-    const onDocDown = (e: MouseEvent) => {
-      if (pingMenuRef.current && !pingMenuRef.current.contains(e.target as Node)) {
-        setPingMenuOpen(false)
+    const updatePosition = () => {
+      const anchor = pingMenuRef.current
+      if (!anchor) return
+      const rect = anchor.getBoundingClientRect()
+      const pad = 10
+      const vw = window.innerWidth
+      const vh = window.innerHeight
+      const width = Math.min(344, Math.max(260, vw - pad * 2))
+      const left = Math.max(pad, Math.min(rect.right - width, vw - width - pad))
+      const spaceBelow = vh - rect.bottom - pad
+      const spaceAbove = rect.top - pad
+      const openAbove = spaceBelow < 280 && spaceAbove > spaceBelow
+      const avail = openAbove ? spaceAbove - 6 : spaceBelow - 6
+      const maxHeight = Math.max(220, Math.min(520, avail))
+      const top = openAbove ? Math.max(pad, rect.top - maxHeight - 6) : Math.min(vh - maxHeight - pad, rect.bottom + 6)
+      setPingMenuPos({ top, left, width, maxHeight })
+    }
+    updatePosition()
+    const onDocDown = (e: PointerEvent) => {
+      const target = e.target as Node | null
+      if (
+        target &&
+        (pingMenuRef.current?.contains(target) || pingPopoverRef.current?.contains(target))
+      ) {
+        return
       }
+      setPingMenuOpen(false)
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setPingMenuOpen(false)
     }
-    document.addEventListener('mousedown', onDocDown)
+    document.addEventListener('pointerdown', onDocDown)
     document.addEventListener('keydown', onKey)
+    window.addEventListener('resize', updatePosition)
+    window.addEventListener('scroll', updatePosition, true)
     return () => {
-      document.removeEventListener('mousedown', onDocDown)
+      document.removeEventListener('pointerdown', onDocDown)
       document.removeEventListener('keydown', onKey)
+      window.removeEventListener('resize', updatePosition)
+      window.removeEventListener('scroll', updatePosition, true)
     }
   }, [pingMenuOpen])
 
@@ -965,6 +1006,34 @@ export const ServerList: React.FC<ServerListProps> = ({
     }
   }
 
+  const handlePasteAndConnect = async () => {
+    setClipErr('')
+    const runner = onImportAndConnect || onImport
+    if (draft.trim()) {
+      const ok = await runner(draft.trim())
+      if (ok) {
+        setDraft('')
+        setShowAdd(false)
+      }
+      return
+    }
+    try {
+      const text = await navigator.clipboard.readText()
+      if (!text || !text.trim()) {
+        setClipErr('Буфер обмена пуст. Вставьте ссылку подписки или ключ VPN в поле ниже.')
+        return
+      }
+      const ok = await runner(text)
+      if (ok) {
+        setDraft('')
+        setShowAdd(false)
+      }
+    } catch {
+      setShowAdd(true)
+      setClipErr('Нажмите Ctrl+V в поле ниже и нажмите «Подключить».')
+    }
+  }
+
   const handleAdd = async () => {
     if (!draft.trim()) return
     setClipErr('')
@@ -1270,13 +1339,19 @@ export const ServerList: React.FC<ServerListProps> = ({
     if (e.key === 'ArrowDown') {
       e.preventDefault()
       const next = flatVisibleProfiles[(curIdx + 1) % flatVisibleProfiles.length]
-      if (next) onSelect(next.id)
+      if (next) {
+        if (onHighlightOnly) onHighlightOnly(next.id)
+        else onSelect(next.id)
+      }
       return
     }
     if (e.key === 'ArrowUp') {
       e.preventDefault()
       const prev = flatVisibleProfiles[(curIdx - 1 + flatVisibleProfiles.length) % flatVisibleProfiles.length]
-      if (prev) onSelect(prev.id)
+      if (prev) {
+        if (onHighlightOnly) onHighlightOnly(prev.id)
+        else onSelect(prev.id)
+      }
       return
     }
     if (e.key === 'Enter' && curIdx >= 0) {
@@ -1286,7 +1361,7 @@ export const ServerList: React.FC<ServerListProps> = ({
       else onSelect(cur.id)
       return
     }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && curIdx >= 0) {
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'c' && curIdx >= 0) {
       const selText = window.getSelection()?.toString()
       if (!selText) {
         e.preventDefault()
@@ -1320,8 +1395,8 @@ export const ServerList: React.FC<ServerListProps> = ({
       {/* Happ/Incy-style Live + Cumulative Traffic Counter Strip (Pro mode) */}
       {showTrafficBar && <TrafficCounterBar connected={connected} />}
 
-      {/* Top Toolbar Row 1: Primary Actions (clean single-line in Minimal, safe wrap in Pro on narrow windows) */}
-      <div className={`shrink-0 px-4 py-2 border-b border-white/[0.06] flex items-center justify-between gap-2 vt-shell min-h-[46px] ${expanded ? 'flex-wrap' : 'flex-nowrap'}`}>
+      {/* Top Toolbar Row 1: Primary Actions (clean single-line on desktop, graceful wrap on narrow windows) */}
+      <div className="shrink-0 px-4 py-2 border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-2 vt-shell min-h-[46px]">
         <div className="flex items-center gap-2 min-w-0 flex-nowrap shrink-0">
           <h2 className="text-[13px] font-semibold text-[#F8FAFC] whitespace-nowrap">Серверы</h2>
           <span className="px-1.5 py-0.5 rounded bg-[#151A22] border border-white/[0.08] text-[11px] font-mono text-[#B8C6D8] tabular-nums shrink-0">
@@ -1362,7 +1437,7 @@ export const ServerList: React.FC<ServerListProps> = ({
           )}
         </div>
 
-        <div className={`flex items-center gap-1.5 ${expanded ? 'flex-wrap' : 'flex-nowrap shrink-0'}`}>
+        <div className="flex flex-wrap items-center gap-1.5">
           <Tooltip content="Вставить подписку или ключ VPN из буфера обмена" side="bottom">
             <TactileButton
               variant="accent"
@@ -1444,44 +1519,153 @@ export const ServerList: React.FC<ServerListProps> = ({
                   </Tooltip>
                 )}
 
-                {pingMenuOpen && onPingWithMode && (
-                  <div
-                    role="menu"
-                    aria-label="Выбор типа проверки пинга"
-                    className="absolute right-0 top-full mt-1.5 z-50 w-72 rounded-xl bg-[#0D1118]/98 border border-white/15 shadow-[0_18px_48px_rgba(0,0,0,0.85)] backdrop-blur-md p-1.5 space-y-0.5"
-                  >
-                    <div className="px-2 py-1 text-[10px] font-mono uppercase tracking-wider text-[#B8C6D8] border-b border-white/[0.07] mb-1">
-                      Тип проверки пинга (смена и запуск)
-                    </div>
-                    {PING_MODE_ITEMS.map((item) => {
-                      const isSel = activePingMode === item.id
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setPingMenuOpen(false)
-                            void onPingWithMode(item.id)
-                          }}
-                          className={`w-full text-left px-2.5 py-1.5 rounded-lg transition-colors flex items-start justify-between gap-2 ${
-                            isSel
-                              ? 'bg-[rgb(var(--valtis-primary-rgb)/0.16)] border border-[rgb(var(--valtis-primary-rgb)/0.45)]'
-                              : 'hover:bg-white/[0.06] border border-transparent'
-                          }`}
-                        >
-                          <div className="min-w-0">
-                            <div className={`text-[11px] font-mono truncate ${isSel ? 'text-[var(--valtis-primary)] font-semibold' : 'text-[#F1F5F9]'}`}>
-                              {item.label}
+                {pingMenuOpen &&
+                  onPingWithMode &&
+                  createPortal(
+                    <div
+                      ref={pingPopoverRef}
+                      role="dialog"
+                      aria-label="Выбор типа проверки пинга"
+                      style={{
+                        position: 'fixed',
+                        top: pingMenuPos.top,
+                        left: pingMenuPos.left,
+                        width: pingMenuPos.width,
+                        maxHeight: pingMenuPos.maxHeight,
+                        zIndex: 9990,
+                      }}
+                      className="rounded-xl bg-[#0D1118]/98 border border-white/15 shadow-[0_20px_54px_rgba(0,0,0,0.88)] backdrop-blur-md flex flex-col overflow-hidden"
+                    >
+                      <div className="shrink-0 px-3 py-2 border-b border-white/[0.08] flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-mono uppercase tracking-wider text-[#B8C6D8]">
+                          Режим теста пинга (11)
+                        </span>
+                        <span className="text-[10px] font-mono text-[#7C8BA1]">Клик выбирает · ▶ тест</span>
+                      </div>
+
+                      <div className="flex-1 min-h-0 overflow-y-auto p-1.5 space-y-0.5">
+                        {PING_MODE_ITEMS.map((item) => {
+                          const isSel = activePingMode === item.id
+                          return (
+                            <div
+                              key={item.id}
+                              className={`rounded-lg transition-colors flex items-center gap-1 pr-1 ${
+                                isSel
+                                  ? 'bg-[rgb(var(--valtis-primary-rgb)/0.15)] border border-[rgb(var(--valtis-primary-rgb)/0.45)]'
+                                  : 'hover:bg-white/[0.06] border border-transparent'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (onSelectPingModeOnly) {
+                                    void onSelectPingModeOnly(item.id)
+                                  } else {
+                                    setPingMenuOpen(false)
+                                    void onPingWithMode(item.id)
+                                  }
+                                }}
+                                className="flex-1 min-w-0 text-left px-2.5 py-1.5 flex items-start justify-between gap-2"
+                              >
+                                <div className="min-w-0">
+                                  <div className={`text-[11px] font-mono truncate ${isSel ? 'text-[var(--valtis-primary)] font-semibold' : 'text-[#F1F5F9]'}`}>
+                                    {item.label}
+                                  </div>
+                                  <div className="text-[10px] text-[#94A3B8] truncate">{item.hint}</div>
+                                </div>
+                                {isSel && <Check className="w-3.5 h-3.5 text-[var(--valtis-primary)] shrink-0 mt-0.5" strokeWidth={2.2} />}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={profiles.length === 0 || busyPing}
+                                aria-label={`Запустить тест: ${item.short}`}
+                                onClick={() => {
+                                  setPingMenuOpen(false)
+                                  void onPingWithMode(item.id)
+                                }}
+                                className="w-6 h-6 rounded-md flex items-center justify-center text-[#94A3B8] hover:text-[var(--valtis-primary)] hover:bg-white/[0.08] disabled:opacity-35 shrink-0 transition-colors"
+                              >
+                                <Play className="w-3 h-3 fill-current" strokeWidth={1.8} />
+                              </button>
                             </div>
-                            <div className="text-[10px] text-[#B8C6D8] truncate">{item.hint}</div>
+                          )
+                        })}
+                      </div>
+
+                      {(onPingDisplayStyleChange || onPingLoadModeChange || onRunAvailabilityOnce || onOpenSettingsTab) && (
+                        <div className="shrink-0 p-2.5 border-t border-white/[0.08] bg-[#0A0D13] space-y-2">
+                          {(onPingDisplayStyleChange || onPingLoadModeChange) && (
+                            <div className="grid grid-cols-2 gap-1.5">
+                              {onPingDisplayStyleChange && (
+                                <label className="space-y-0.5 min-w-0">
+                                  <span className="block text-[9px] font-mono uppercase tracking-wider text-[#7C8BA1]">Вид отклика</span>
+                                  <select
+                                    aria-label="Вид отображения отклика пинга"
+                                    value={pingDisplayStyle}
+                                    onChange={(e) => onPingDisplayStyleChange(e.target.value)}
+                                    className="w-full h-7 px-1.5 rounded-md bg-[#141922] border border-white/10 text-[10px] font-mono text-[#CBD5E1] focus:outline-none focus:border-[#00FFFF]"
+                                  >
+                                    {PING_DISPLAY_STYLE_OPTIONS.map((opt) => (
+                                      <option key={opt.id} value={opt.id}>
+                                        {opt.shortLabel}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </label>
+                              )}
+                              {onPingLoadModeChange && (
+                                <label className="space-y-0.5 min-w-0">
+                                  <span className="block text-[9px] font-mono uppercase tracking-wider text-[#7C8BA1]">Нагрузка</span>
+                                  <select
+                                    aria-label="Режим нагрузки теста пинга"
+                                    value={activePingLoadMode}
+                                    onChange={(e) => void onPingLoadModeChange(e.target.value)}
+                                    className="w-full h-7 px-1.5 rounded-md bg-[#141922] border border-white/10 text-[10px] font-mono text-[#CBD5E1] focus:outline-none focus:border-[#00FFFF]"
+                                  >
+                                    <option value="default">По умолчанию</option>
+                                    <option value="blocks">Блоками (мягко)</option>
+                                    <option value="medium">Средний</option>
+                                    <option value="all_at_once">Все сразу</option>
+                                  </select>
+                                </label>
+                              )}
+                            </div>
+                          )}
+
+                          <div className="flex items-center justify-between gap-1.5 pt-0.5">
+                            {onRunAvailabilityOnce && (
+                              <button
+                                type="button"
+                                disabled={profiles.length === 0 || busyPing}
+                                onClick={() => {
+                                  setPingMenuOpen(false)
+                                  void onRunAvailabilityOnce()
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#22C55E]/12 hover:bg-[#22C55E]/20 border border-[#22C55E]/35 text-[10px] font-mono text-[#4ADE80] disabled:opacity-40 transition-colors"
+                              >
+                                <Check className="w-3 h-3 shrink-0" strokeWidth={2} />
+                                <span>Доступность (3.5с)</span>
+                              </button>
+                            )}
+                            {onOpenSettingsTab && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPingMenuOpen(false)
+                                  onOpenSettingsTab('ping')
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-[10px] font-mono text-[#CBD5E1] hover:text-white ml-auto transition-colors"
+                              >
+                                <span>Настройки пинга</span>
+                                <ChevronRight className="w-3 h-3 shrink-0" strokeWidth={1.8} />
+                              </button>
+                            )}
                           </div>
-                          {isSel && <Check className="w-3.5 h-3.5 text-[var(--valtis-primary)] shrink-0 mt-0.5" strokeWidth={2.2} />}
-                        </button>
-                      )
-                    })}
-                  </div>
-                )}
+                        </div>
+                      )}
+                    </div>,
+                    document.body,
+                  )}
               </div>
 
               {expanded && (onRunAvailabilityOnce || onPingWithMode) && (
@@ -1568,32 +1752,13 @@ export const ServerList: React.FC<ServerListProps> = ({
         </div>
       </div>
 
-      {/* Top Toolbar Row 2: Dedicated Compact Ping Mode / Display Style / Load Strip (Pro mode only) */}
+      {/* Top Toolbar Row 2: Dedicated Compact Ping Quick Chips / Display Style / Load Strip (Pro mode only) */}
       {expanded && (onPingWithMode || onPingDisplayStyleChange || onPingLoadModeChange) && (
         <div className="shrink-0 px-4 py-1.5 border-b border-white/[0.08] vt-shell flex flex-wrap items-center gap-x-3 gap-y-1.5">
           {onPingWithMode && (
             <div className="inline-flex items-center gap-1.5 min-w-0 flex-wrap">
-              <span className="text-[10px] font-mono text-[#94A3B8] shrink-0">Режим:</span>
-              <select
-                aria-label="Быстрый выбор режима теста пинга"
-                disabled={busyPing}
-                value={activePingMode}
-                onChange={(e) => void onPingWithMode(e.target.value)}
-                className="h-7 px-2 rounded-lg bg-[#141922]/90 border border-white/[0.1] text-[11px] font-mono text-[#CBD5E1] focus:outline-none focus:border-[#00FFFF] max-w-[235px]"
-              >
-                <option value="clash_unified">Топ #2 · Clash Unified (по умолч.)</option>
-                <option value="smart_universal">Топ #1 · VALTIS Smart 2.0</option>
-                <option value="happ_proxy">Топ #3 · Happ Via Proxy (cold)</option>
-                <option value="cloudflare_204">Топ #4 · Karing / CF 204</option>
-                <option value="gstatic_204">Топ #5 · v2rayN / Google 204</option>
-                <option value="cloudflare_trace">Hiddify · CF Trace + IP</option>
-                <option value="dual_real">Incy / Throne · Dual 204</option>
-                <option value="custom_cloudflare">Свой URL / Worker</option>
-                <option value="availability_only">Доступность (3.5с)</option>
-                <option value="protocol_handshake">Handshake (TLS / QUIC)</option>
-                <option value="tcp_only">Happ / v2rayN · TCP (порт)</option>
-              </select>
-              <div className="hidden xl:inline-flex items-center gap-1">
+              <span className="text-[10px] font-mono text-[#94A3B8] shrink-0">Быстрый пинг:</span>
+              <div className="inline-flex items-center gap-1 flex-wrap">
                 {[
                   { id: 'clash_unified', label: 'Clash #2' },
                   { id: 'smart_universal', label: 'Smart 2.0' },
@@ -2044,8 +2209,8 @@ export const ServerList: React.FC<ServerListProps> = ({
         </div>
       )}
 
-      {/* Restore Archived Locations Panel */}
-      {showRestore && deletedList.length > 0 && onRestoreDeleted && (
+      {/* Restore Archived Locations Panel (Pro mode only) */}
+      {expanded && showRestore && deletedList.length > 0 && onRestoreDeleted && (
         <div className="shrink-0 px-4 py-2.5 border-b border-[#262626] bg-[#141414] space-y-2 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[#F59E0B] font-medium">Удаленные локации (хранятся 7 дней · {deletedList.length})</span>
@@ -2377,21 +2542,53 @@ export const ServerList: React.FC<ServerListProps> = ({
             className="py-14 px-6 text-center space-y-3"
           >
             {profiles.length === 0 ? (
-              <>
-                <div className="text-xs text-[#EDEDED] font-medium">Нет подписок и серверов</div>
-                <div className="text-[11px] text-[#8A8A8A]">
-                  Добавьте ссылку подписки или вставьте VPN-ключ из буфера обмена.
+              <div className="max-w-md mx-auto rounded-2xl border border-white/[0.08] bg-[#10141C]/90 p-5 text-left space-y-3.5 shadow-[0_14px_40px_rgba(0,0,0,0.45)]">
+                <div className="flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-xl bg-[rgb(var(--valtis-primary-rgb)/0.12)] border border-[rgb(var(--valtis-primary-rgb)/0.3)] flex items-center justify-center shrink-0">
+                    <KeyRound className="w-4 h-4 text-[var(--valtis-primary)]" strokeWidth={1.75} />
+                  </div>
+                  <div className="min-w-0 space-y-1">
+                    <div className="text-[13px] text-[#F8FAFC] font-semibold">Вставьте ключ или подписку VPN</div>
+                    <div className="text-[11px] text-[#94A3B8] leading-relaxed">
+                      Подходят ссылки подписок (https://..., happ://...) и прямые ключи (VLESS, VALTIS-Aegis, Trojan, Hysteria2, AnyTLS, WireGuard). Оптимальные настройки TUN, DNS и пинга уже включены.
+                    </div>
+                  </div>
                 </div>
-                <div className="flex items-center justify-center gap-2 pt-1">
-                  <TactileButton variant="primary" size="sm" onClick={() => setShowAdd(true)}>
-                    Добавить подписку
+                <input
+                  type="text"
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && draft.trim()) {
+                      e.preventDefault()
+                      void handlePasteAndConnect()
+                    }
+                  }}
+                  placeholder="Вставьте ссылку подписки или ключ (можно сразу нажать кнопку ниже)"
+                  aria-label="Ссылка подписки или ключ VPN для быстрого старта"
+                  className="vt-input w-full px-3 py-2 text-xs font-mono placeholder-[#64748B] select-text"
+                />
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <TactileButton
+                    variant="accent"
+                    size="sm"
+                    loading={busyImport}
+                    icon={<Zap className="w-3.5 h-3.5 shrink-0" strokeWidth={1.8} />}
+                    onClick={() => void handlePasteAndConnect()}
+                  >
+                    <span>{draft.trim() ? 'Импортировать и подключиться' : 'Вставить и подключиться'}</span>
                   </TactileButton>
-                  <TactileButton variant="accent" size="sm" onClick={() => void handlePasteClipboard()}>
-                    Вставить из буфера
+                  <TactileButton
+                    variant="secondary"
+                    size="sm"
+                    disabled={busyImport}
+                    icon={<ClipboardPaste className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />}
+                    onClick={() => void (draft.trim() ? handleAdd() : handlePasteClipboard())}
+                  >
+                    <span>Добавить без подключения</span>
                   </TactileButton>
                 </div>
-                {hwidText && <div className="text-[10px] font-mono text-[#5A5A5A] pt-1">x-hwid: {hwidText}</div>}
-              </>
+              </div>
             ) : (
               <>
                 <div className="text-xs text-[#EDEDED]">

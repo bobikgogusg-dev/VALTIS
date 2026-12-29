@@ -510,24 +510,18 @@ function AppShell() {
               {displayBrandName}
             </span>
             {page === 'main' ? (
-              <Tooltip
-                side="bottom"
-                delayMs={400}
-                content={`Публичная бета-сборка VALTIS ${version}. Нажмите, чтобы открыть «О программе»`}
+              <button
+                type="button"
+                className="vt-beta-badge"
+                aria-label={`VALTIS ${version} BETA. О программе`}
+                onClick={() => {
+                  aboutPending.current = true
+                  openAdvancedTab('system')
+                }}
               >
-                <button
-                  type="button"
-                  className="vt-beta-badge"
-                  aria-label={`VALTIS ${version} BETA-TEST. О программе`}
-                  onClick={() => {
-                    aboutPending.current = true
-                    openAdvancedTab('system')
-                  }}
-                >
-                  <span>{version}</span>
-                  <span className="vt-beta-ink">BETA-TEST</span>
-                </button>
-              </Tooltip>
+                <span>{version}</span>
+                <span className="vt-beta-ink">BETA</span>
+              </button>
             ) : (
               <span className="shrink-0 rounded bg-[#141922] border border-white/[0.08] px-1.5 py-0.5 font-mono text-[10px] text-[#B8C6D8]">
                 {version}

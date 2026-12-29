@@ -292,15 +292,24 @@ func (s *CoreService) buildKeyAndLocationSummary(now time.Time) KeyAndLocationSu
 		})
 	}
 
-	// Redact deleted archive entries whenever the archived item itself came from a hide-server-ip=1 sub
-	// OR any active subscription enforces owner IP hiding (fail-closed across RawURI AND RawXrayJSON!).
-	anyLockedIP := len(lockedSubIP) > 0
+	// Redact deleted archive entries strictly per-record / per-subscription (HideServerIP or LockExport)
+	// without over-masking unrelated manual or unlocked subscription entries.
+	lockedSubExport := make(map[string]bool, len(subs))
+	for _, sub := range subs {
+		if sub.HideServerIP || (sub.OwnerPolicy != nil && sub.OwnerPolicy.LockExport) {
+			lockedSubExport[sub.ID] = true
+		}
+	}
 	safeDeleted := make([]custom.DeletedLocation, len(deleted))
 	for i, d := range deleted {
-		if d.HideServerIP || anyLockedIP || (d.SubID != "" && lockedSubIP[d.SubID]) {
+		hideIP := d.HideServerIP || (d.SubID != "" && lockedSubIP[d.SubID])
+		lockExp := d.LockExport || hideIP || (d.SubID != "" && lockedSubExport[d.SubID])
+		if hideIP {
 			d.Name = scrubLockedProfileName(d.Name, d.Address)
 			d.Address = "IP скрыт владельцем"
 			d.Port = 0
+		}
+		if lockExp {
 			d.RawURI = ""
 			d.RawXrayJSON = ""
 		}

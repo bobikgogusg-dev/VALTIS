@@ -534,9 +534,12 @@ func (e *SingBoxEngine) stopLocked() error {
 }
 
 func (e *SingBoxEngine) stopLockedWithOptions(keepKillSwitch bool) error {
+	stopStart := time.Now()
 	e.sessionGen++
 	var firstErr error
+	var tunStopMs, xrayStopMs, wfpMs int64
 	if e.remoteActive && e.remoteTUN != nil {
+		t0 := time.Now()
 		if err := e.remoteTUN.StopTUN(); err != nil {
 			firstErr = fmt.Errorf("stop service TUN failed: %w", err)
 			e.appendLogLocked("ERR", "[TUN] "+firstErr.Error())
@@ -544,13 +547,17 @@ func (e *SingBoxEngine) stopLockedWithOptions(keepKillSwitch bool) error {
 			e.remoteActive = false
 			e.remoteFailCount = 0
 		}
+		tunStopMs = time.Since(t0).Milliseconds()
 	}
 	if e.trafficMgr != nil {
 		e.trafficMgr.CloseAllConnections()
 		e.trafficMgr = nil
 	}
 	if e.inst != nil {
-		_ = e.inst.Close()
+		if cerr := e.inst.Close(); cerr != nil && firstErr == nil {
+			firstErr = fmt.Errorf("sing-box close failed: %w", cerr)
+			e.appendLogLocked("WARN", "[CORE] "+firstErr.Error())
+		}
 		e.inst = nil
 	}
 	if e.cancel != nil {
@@ -558,8 +565,10 @@ func (e *SingBoxEngine) stopLockedWithOptions(keepKillSwitch bool) error {
 		e.cancel = nil
 	}
 	if e.xraySidecar != nil {
+		t1 := time.Now()
 		e.xraySidecar.Stop()
 		e.xraySidecar = nil
+		xrayStopMs = time.Since(t1).Milliseconds()
 	}
 	_, _ = e.stateSvc.Transition(state.EventDisconnect, "")
 	e.metrics.State = state.StateIdle
@@ -572,11 +581,14 @@ func (e *SingBoxEngine) stopLockedWithOptions(keepKillSwitch bool) error {
 	e.metrics.ActiveConns = 0
 	e.lastUpBytes = 0
 	e.lastDnBytes = 0
-	e.appendLogLocked("INFO", "sing-box core stopped")
+	if firstErr != nil {
+		e.metrics.LastError = firstErr.Error()
+	}
 
 	// During atomic hot-reload, autopilot gear shift, or unexpected Xray crash with Kill Switch ON,
 	// keep WFP Kill Switch ARMED fail-closed (never drop firewall to StateIdle until explicit Disconnect!).
 	if !e.reloading && !keepKillSwitch {
+		t2 := time.Now()
 		hookFailed := false
 		for _, h := range e.hooks {
 			if herr := h(state.StateIdle, e.lastCfg); herr != nil {
@@ -587,6 +599,7 @@ func (e *SingBoxEngine) stopLockedWithOptions(keepKillSwitch bool) error {
 				e.appendLogLocked("ERR", "[KILLSWITCH] disarm failed: "+herr.Error())
 			}
 		}
+		wfpMs = time.Since(t2).Milliseconds()
 		if !hookFailed {
 			e.killSwitchArmed = false
 			e.metrics.KillSwitchLocked = false
@@ -597,6 +610,8 @@ func (e *SingBoxEngine) stopLockedWithOptions(keepKillSwitch bool) error {
 		e.killSwitchArmed = true
 		e.metrics.KillSwitchLocked = true
 	}
+	e.appendLogLocked("INFO", fmt.Sprintf("sing-box core stopped (total=%dms tun=%dms xray=%dms wfp=%dms err=%v)",
+		time.Since(stopStart).Milliseconds(), tunStopMs, xrayStopMs, wfpMs, firstErr != nil))
 	return firstErr
 }
 
@@ -656,6 +671,9 @@ func (e *SingBoxEngine) TrafficSnapshot() TrafficSnapshot {
 		// Perform LocalSystem named-pipe IPC strictly OUTSIDE e.mu.Lock() so UI/Stop never stall on IPC!
 		snap, err := remoteClient.TUNMetrics()
 		if err != nil {
+			// Telemetry MUST be strictly read-only: NEVER call StopTUN() from TrafficSnapshot()!
+			// Only an explicit "tun session inactive" response from the service proves remote TUN loss;
+			// slow/transient IPC timeouts keep the session active and return last known fallback telemetry.
 			confirmedDead := strings.Contains(strings.ToLower(err.Error()), "tun session inactive")
 			if !confirmedDead {
 				e.mu.Lock()
@@ -671,8 +689,13 @@ func (e *SingBoxEngine) TrafficSnapshot() TrafficSnapshot {
 				if fails < 2 {
 					return fallbackSnap
 				}
-				// Verify with explicit TUNStatus before tearing down so two slow telemetry timeouts never kill a healthy TUN!
-				if act, _, serr := remoteClient.TUNStatus(); serr == nil && act {
+				// Confirm explicitly via TUNStatus: ONLY transition to crash/idle when the service responds OK with active=false!
+				act, _, serr := remoteClient.TUNStatus()
+				if serr != nil {
+					// Transient IPC timeout / busy service: preserve active tunnel and return cached snapshot!
+					return fallbackSnap
+				}
+				if act {
 					e.mu.Lock()
 					if e.sessionGen == gen {
 						e.remoteFailCount = 0
@@ -680,8 +703,6 @@ func (e *SingBoxEngine) TrafficSnapshot() TrafficSnapshot {
 					e.mu.Unlock()
 					return fallbackSnap
 				}
-				// Best-effort cleanup of any wedged service TUN before transitioning out of CONNECTED
-				_ = remoteClient.StopTUN()
 			}
 			var crashCB func(string)
 			var crashMsg string
@@ -706,12 +727,16 @@ func (e *SingBoxEngine) TrafficSnapshot() TrafficSnapshot {
 			}
 			e.mu.Unlock()
 			if crashCB != nil {
-				e.mu.Lock()
-				stillSame := e.sessionGen == gen && e.metrics.State == state.StateIdle
-				e.mu.Unlock()
-				if stillSame {
-					crashCB(crashMsg)
-				}
+				// Dispatch crash cleanup asynchronously AFTER releasing telemetry locks so callers holding
+				// CoreService.connectMu (e.g. Stop() -> sampleAndAccumulateTraffic -> TrafficSnapshot) NEVER deadlock!
+				go func(cb func(string), msg string, expectedGen uint64) {
+					e.mu.Lock()
+					stillSame := e.sessionGen == expectedGen && e.metrics.State == state.StateIdle
+					e.mu.Unlock()
+					if stillSame {
+						cb(msg)
+					}
+				}(crashCB, crashMsg, gen)
 			}
 			return TrafficSnapshot{Connections: []ActiveConnection{}}
 		}

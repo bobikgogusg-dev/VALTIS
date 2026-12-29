@@ -64,8 +64,15 @@ func (s *CoreService) GetRoutingState() RoutingSnapshot {
 // and hot-reloads sing-box without restarting the app, rolling back on persistence or reload failure.
 func (s *CoreService) SetRoutingProfile(profileID string) (RoutingSnapshot, error) {
 	s.ensureRoutingEngine()
+	reqProf := routing.ProfileID(strings.TrimSpace(profileID))
+	s.mu.RLock()
+	maxAnon := s.isMaxAnonymityActiveLocked()
+	s.mu.RUnlock()
+	if maxAnon && reqProf != routing.ProfileGlobal {
+		return s.GetRoutingState(), fmt.Errorf("в режиме Максимальной анонимности разрешен только Global (без обхода трафика); переключите режим в Настройках -> Безопасность")
+	}
 	prevProfile := s.routingEng.ActiveProfileID()
-	if err := s.routingEng.SetProfile(routing.ProfileID(strings.TrimSpace(profileID))); err != nil {
+	if err := s.routingEng.SetProfile(reqProf); err != nil {
 		return s.GetRoutingState(), err
 	}
 	s.mu.Lock()
@@ -194,7 +201,32 @@ func (s *CoreService) SyncSingBoxRuleSets() (SRSSyncSnapshot, error) {
 
 // SetServiceRoutingToggles updates 1-click YouTube/Discord/ChatGPT/Telegram/RU/Ads routing toggles and hot-reloads sing-box.
 func (s *CoreService) SetServiceRoutingToggles(toggles routing.ServiceRoutingToggles) (SRSSyncSnapshot, error) {
+	s.ensureRoutingEngine()
+	if s.routingEng.IsProfileLocked() {
+		return s.GetRuleSetSnapshot(), fmt.Errorf("правила маршрутизации сервисов заблокированы политикой провайдера")
+	}
 	s.mu.Lock()
+	if s.isMaxAnonymityActiveLocked() && toggles.RUDirect {
+		s.mu.Unlock()
+		return s.GetRuleSetSnapshot(), fmt.Errorf("в режиме Максимальной анонимности нельзя включать прямой обход РФ (RU Direct); переключите режим в Настройках -> Безопасность")
+	}
+	activeSub := ""
+	for _, p := range s.profiles {
+		if p.ID == s.activeProfileID {
+			activeSub = p.SubID
+			break
+		}
+	}
+	if activeSub != "" {
+		if sub := s.findSubByIDLocked(activeSub); sub != nil && sub.OwnerPolicy != nil && sub.OwnerPolicy.LockRouting {
+			reason := sub.OwnerPolicy.LockRoutingReason
+			if reason == "" {
+				reason = fmt.Sprintf("Владелец ключа «%s» зафиксировал маршрутизацию и правила сервисов.", subOwnerDisplayName(*sub))
+			}
+			s.mu.Unlock()
+			return s.GetRuleSetSnapshot(), fmt.Errorf("%s", reason)
+		}
+	}
 	var prev *routing.ServiceRoutingToggles
 	if s.settings.ServiceToggles != nil {
 		cpPrev := *s.settings.ServiceToggles

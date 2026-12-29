@@ -174,6 +174,7 @@ func (s *CoreService) nextEffectiveSubRefreshDelay(lastFailed bool) (time.Durati
 	}
 	now := time.Now()
 	anyEnabled := false
+	haveMin := false
 	minWait := time.Duration(0)
 	for _, sub := range subs {
 		enabled, subInterval := s.isSubAutoRefreshDue(sub, cfg.SubAutoUpdate, cfg.SubIntervalHours)
@@ -195,8 +196,9 @@ func (s *CoreService) nextEffectiveSubRefreshDelay(lastFailed bool) (time.Durati
 				rem = subInterval - elapsed
 			}
 		}
-		if minWait == 0 || rem < minWait {
+		if !haveMin || rem < minWait {
 			minWait = rem
+			haveMin = true
 		}
 	}
 	if !anyEnabled {

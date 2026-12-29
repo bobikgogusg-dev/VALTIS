@@ -1,5 +1,4 @@
 import React from 'react'
-import { Tooltip } from './ui/Tooltip'
 
 interface ConnectButtonProps {
   state: string
@@ -19,19 +18,15 @@ export const ConnectButton: React.FC<ConnectButtonProps> = ({ state, busy, hasEr
 
   return (
     <div className="vt-actuator-stage relative flex items-center justify-center">
-      <Tooltip
-        content={isConnected ? 'Отключить защищенный туннель' : isConnecting ? 'Отменить подключение' : 'Подключить выбранный VPN-сервер'}
-        shortcut="Ctrl+Shift+C"
-        side="bottom"
+      <button
+        type="button"
+        onClick={onToggle}
+        data-state={dataState}
+        aria-label={isConnected ? 'Отключить VPN' : isConnecting ? 'Отменить подключение VPN' : 'Подключить VPN'}
+        aria-keyshortcuts="Control+Shift+C"
+        aria-busy={isConnecting}
+        className="vt-actuator-housing w-[128px] h-[128px] lg:w-[152px] lg:h-[152px] flex items-center justify-center"
       >
-        <button
-          type="button"
-          onClick={onToggle}
-          data-state={dataState}
-          aria-label={isConnected ? 'Отключить VPN' : isConnecting ? 'Отменить подключение VPN' : 'Подключить VPN'}
-          aria-busy={isConnecting}
-          className="vt-actuator-housing w-[128px] h-[128px] lg:w-[152px] lg:h-[152px] flex items-center justify-center"
-        >
         {/* Outer SVG Precision Dial + Kinetic State Rings */}
         <svg
           className="absolute inset-0 w-full h-full pointer-events-none"
@@ -172,7 +167,6 @@ export const ConnectButton: React.FC<ConnectButtonProps> = ({ state, busy, hasEr
           </span>
         </div>
       </button>
-      </Tooltip>
     </div>
   )
 }

@@ -628,192 +628,76 @@ html[data-render-mode="performance"] [class*="backdrop-blur"] {
 }
 
 /* ============================================================
-   VALTIS · Living Liquid Titanium Release Mark (Co-designed with GPT 6.3 Astra)
-   Continuous 2.4s 3-layer liquid shimmer + breathing metallic rim
+   VALTIS · Precision Editorial Release Mark (1.5.1 | BETA)
+   Zero neon glow, zero gradients, zero idle animations (WCAG 13.4:1 / 9.2:1)
    ============================================================ */
 
 .vt-beta-badge {
-  --band: 120px;
-  --alloy: #a7f4ff;
-  --pearl: #edfbff;
-
-  position: relative;
-  isolation: isolate;
   display: inline-flex;
   flex: none;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-
-  width: var(--band);
-  height: 26px;
+  align-items: stretch;
+  height: 24px;
   padding: 0;
-  border: 0;
+  overflow: hidden;
+
+  appearance: none;
+  background: #161b22;
+  border: 1px solid #536173;
   border-radius: 6px;
+  box-shadow: none;
 
-  background: linear-gradient(180deg, #1a222c, #0d1219);
-  box-shadow: inset 0 0 0 1px #536173;
-
-  font: 600 11px/1 Inter, "Segoe UI", system-ui, sans-serif;
+  color: #dce3eb;
   white-space: nowrap;
   cursor: pointer;
-  transition: box-shadow 140ms var(--ease-ui), background-color 140ms var(--ease-ui);
-}
-
-@supports (color: color-mix(in srgb, white, black)) {
-  .vt-beta-badge {
-    --alloy: color-mix(in srgb, white 70%, var(--valtis-primary));
-    --pearl: color-mix(in srgb, white 92%, var(--valtis-primary));
-  }
+  transition: border-color 140ms var(--ease-ui), background-color 140ms var(--ease-ui);
 }
 
 .vt-beta-badge > span {
-  position: relative;
-  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .vt-beta-badge > span:first-child {
-  font: 500 11px/1 "JetBrains Mono", Consolas, monospace;
-  color: #c6d5e5;
+  padding: 0 8px;
+  font: 500 11px/1 "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
 }
 
-/* Titanium rim glow + synchronized specular light wave across face & top edge */
-.vt-beta-badge::before,
-.vt-beta-badge::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  pointer-events: none;
-}
-
-.vt-beta-badge::before {
-  border: 1px solid var(--alloy);
-  box-shadow: 0 0 10px rgb(var(--valtis-primary-rgb) / 0.38);
-  opacity: 0.5;
-  animation: vtTiRim 2.4s ease-in-out -0.6s infinite;
-}
-
-.vt-beta-badge::after {
-  background:
-    linear-gradient(
-      90deg,
-      transparent 24%,
-      var(--valtis-primary) 43%,
-      white 50%,
-      var(--alloy) 57%,
-      transparent 76%
-    ) 0 0 / var(--band) 1px repeat-x,
-    linear-gradient(
-      110deg,
-      transparent 25%,
-      rgb(var(--valtis-primary-rgb) / 0.09) 38%,
-      rgb(255 255 255 / 0.14) 47% 53%,
-      transparent 70%
-    ) 0 0 / var(--band) 100% repeat-x;
-  animation: vtTiFlow 2.4s linear -0.6s infinite;
-}
-
-/* Continuous liquid metallic lettering (0% dead pause, 100% seamless tile loop) */
 .vt-beta-ink {
-  --band: 66px;
-
-  width: var(--band);
-  flex: none;
-  text-align: center;
-  letter-spacing: 0.04em;
-  color: #e2edf7;
-}
-
-@supports ((background-clip: text) or (-webkit-background-clip: text)) {
-  .vt-beta-ink {
-    background:
-      linear-gradient(
-        106deg,
-        #a0b4cb 12%,
-        var(--alloy) 30%,
-        var(--pearl) 39%,
-        white 45% 55%,
-        var(--alloy) 70%,
-        #a0b4cb 88%
-      ) 0 0 / var(--band) 100% repeat-x;
-    -webkit-background-clip: text;
-    background-clip: text;
-    color: transparent;
-    animation: vtTiFlow 2.4s linear -0.48s infinite;
-  }
-}
-
-@keyframes vtTiFlow {
-  from {
-    background-position-x: 0;
-  }
-  to {
-    background-position-x: var(--band);
-  }
-}
-
-@keyframes vtTiRim {
-  0%,
-  100% {
-    opacity: 0.34;
-  }
-  50% {
-    opacity: 0.92;
-  }
+  padding: 0 7px;
+  border-inline-start: 1px solid #59462d;
+  background: #302619;
+  color: #f4c477;
+  font: 600 10px/1 Inter, "Segoe UI", system-ui, sans-serif;
+  letter-spacing: 0.065em;
 }
 
 .vt-beta-badge:hover {
-  box-shadow: inset 0 0 0 1px white;
+  border-color: #758191;
 }
 
 .vt-beta-badge:active {
-  background: #0c1118;
+  border-color: #97a5b7;
+  background: #12171e;
 }
 
 .vt-beta-badge:focus-visible {
   outline: 2px solid #d5e7f7;
-  outline-offset: 2px;
-}
-
-/* Complete animation shutdown when user disables UI animations */
-.vt-no-anim .vt-beta-badge::before,
-.vt-no-anim .vt-beta-badge::after,
-.vt-no-anim .vt-beta-ink {
-  animation: none;
-}
-
-.vt-no-anim .vt-beta-badge::after {
-  display: none;
-}
-
-@media (prefers-reduced-motion: reduce), (forced-colors: active) {
-  .vt-beta-badge::before,
-  .vt-beta-badge::after,
-  .vt-beta-ink {
-    animation: none;
-  }
-  .vt-beta-badge::after {
-    display: none;
-  }
+  outline-offset: 3px;
 }
 
 @media (forced-colors: active) {
   .vt-beta-badge,
-  .vt-beta-badge:is(:active, :hover) {
+  .vt-beta-badge > span {
     background: ButtonFace;
-    border: 1px solid ButtonText;
-    box-shadow: none;
-  }
-  .vt-beta-badge::before {
-    display: none;
-  }
-  .vt-beta-badge > span:nth-child(n) {
-    background: none;
     color: ButtonText;
+    border-color: ButtonText;
   }
-  button.vt-beta-badge:focus-visible {
-    outline: 2px solid Highlight;
+
+  .vt-beta-badge:focus-visible {
+    outline-color: Highlight;
   }
 }
 
@@ -1092,7 +976,6 @@ html[data-wallpaper="on"][data-glass="on"] .vt-header.vt-shell {
   text-decoration-color: currentColor;
 }
 
-.vt-beta-badge:focus-visible,
 .vt-about-link:focus-visible,
 .vt-about:focus-visible {
   outline: 2px solid #d5e7f7;

@@ -102,6 +102,7 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
     startQuickPingForSubscription,
     startQuickPingForProfile,
     runAvailabilityOnce,
+    selectPingModeOnly,
     setQuickPingModeAndRun,
     setPingLoadMode,
     forceRefreshAll,
@@ -157,22 +158,38 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
     [profiles, subscriptions],
   )
 
+  // Heavy customization/pool snapshot runs ONLY when subscriptions/profiles list changes (never on every row click!)
   useEffect(() => {
     void (async () => {
       try {
-        const [nodes, subSt, isAuto, cs, ts, ew, sh] = await Promise.all([
+        const [nodes, subSt, isAuto, cs] = await Promise.all([
           GetServerPool(),
           GetSubscriptionHealth(),
           IsAutoModeActive().catch(() => false),
           GetLocationCustomizations().catch(() => null),
-          GetTunnelStatus().catch(() => null),
-          GetExternalVPNWarning().catch(() => null),
-          GetShieldSummary().catch(() => null),
         ])
         const best = (nodes || []).find((n) => n.bestNow)
         setBestServerId(best?.id || '')
         setAutoMode(Boolean(isAuto))
         if (cs) setCustomSnap(cs)
+        if (subSt && subSt.state !== 'idle') {
+          setSubHealthText(lang === 'en' ? subSt.summaryEn : subSt.summaryRu)
+        }
+      } catch {
+        // Ignore outside Wails runtime
+      }
+    })()
+  }, [profilesFingerprint, lang])
+
+  // Lightweight tunnel/shield/conflict refresh runs on connection state transitions only
+  useEffect(() => {
+    void (async () => {
+      try {
+        const [ts, ew, sh] = await Promise.all([
+          GetTunnelStatus().catch(() => null),
+          GetExternalVPNWarning().catch(() => null),
+          GetShieldSummary().catch(() => null),
+        ])
         if (ts) setTunnelStatus(ts)
         setExtWarn(ew)
         if (ew?.detected && !extWarnNotified) {
@@ -185,14 +202,11 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
           })
         }
         if (sh) setShield(sh)
-        if (subSt && subSt.state !== 'idle') {
-          setSubHealthText(lang === 'en' ? subSt.summaryEn : subSt.summaryRu)
-        }
       } catch {
         // Ignore outside Wails runtime
       }
     })()
-  }, [profilesFingerprint, activeProfileId, status?.state, lang])
+  }, [status?.state])
 
   // Re-check external VPN adapters/processes and tunnel status when user returns to VALTIS window
   useEffect(() => {
@@ -358,6 +372,29 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
     void selectProfile(id)
   }
 
+  const handleHighlightOnly = (id: string) => {
+    setAutoMode(false)
+    void selectProfile(id)
+  }
+
+  const handleImportAndConnect = async (raw: string): Promise<boolean> => {
+    const prevIds = new Set(useServersStore.getState().profiles.map((p) => p.id))
+    const ok = await importRaw(raw)
+    if (!ok) return false
+    const nextState = useServersStore.getState()
+    const fresh = nextState.profiles.filter((p) => !prevIds.has(p.id))
+    const pool = fresh.length > 0 ? fresh : nextState.profiles
+    const pick =
+      pool.find((p) => !isLTEProfile(p) && (!isMaxAnon || evaluateProfileForMaxAnonymity(p).allowed)) ||
+      pool.find((p) => !isMaxAnon || evaluateProfileForMaxAnonymity(p).allowed) ||
+      nextState.profiles.find((p) => p.id === nextState.activeProfileId) ||
+      pool[0]
+    if (pick) {
+      await handleConnectSpecific(pick.id)
+    }
+    return true
+  }
+
   const handleQuickRename = async (profile: Profile, nextName: string) => {
     const existing = customSnap?.overrides?.[profile.id]
     try {
@@ -373,7 +410,6 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
     }
   }
 
-  const activeName = activeProfile ? stripFlagEmojis(activeProfile.name) : ''
   const connectedProfile = useMemo(() => {
     if ((isConnected || isConnecting) && connectedProfileId) {
       return profiles.find((p) => p.id === connectedProfileId) || activeProfile
@@ -578,13 +614,13 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
               </div>
             ) : (
               <div className="mt-3.5 w-full vt-panel rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2.5 text-left">
-                {activeProfile ? (
+                {stageProfile ? (
                   <>
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <ServerIcon country={activeProfile.country} customIcon={activeProfile.customIcon} size="sm" />
+                      <ServerIcon country={stageProfile.country} customIcon={stageProfile.customIcon} size="sm" />
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="text-xs font-semibold text-[#F8FAFC] truncate">{activeName}</span>
+                          <span className="text-xs font-semibold text-[#F8FAFC] truncate">{stageName}</span>
                           {autoMode && (
                             <span className="shrink-0 text-[9px] font-mono uppercase px-1 py-0.5 rounded bg-valtis-cyan/15 text-valtis-cyan border border-valtis-cyan/30">
                               Auto
@@ -592,10 +628,10 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
                           )}
                         </div>
                         <div className="text-[10px] font-mono text-[#B8C6D8] truncate">
-                          <span className={isAegisProfile(activeProfile) ? 'text-[#00FFFF]' : ''}>
-                            {formatProtocolLabel(activeProfile)}
+                          <span className={isAegisProfile(stageProfile) ? 'text-[#00FFFF]' : ''}>
+                            {formatProtocolLabel(stageProfile)}
                           </span>{' '}
-                          · {maskActiveIP ? (activeSubLockedIP ? 'IP скрыт владельцем' : 'IP скрыт') : activeProfile.address}
+                          · {(isConnected || isConnecting ? maskConnectedIP : maskActiveIP) ? ((isConnected || isConnecting ? connectedSubLockedIP : activeSubLockedIP) ? 'IP скрыт владельцем' : 'IP скрыт') : stageProfile.address}
                         </div>
                       </div>
                     </div>
@@ -604,7 +640,7 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
                         isConnected ? 'text-[#34D399]' : 'text-[#C4CFDD]'
                       }`}
                     >
-                      {activeLatency || '--'}
+                      {stageLatency || '--'}
                     </span>
                   </>
                 ) : (
@@ -814,6 +850,7 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
         error={serverError}
         notice={notice}
         onSelect={handleRowClick}
+        onHighlightOnly={handleHighlightOnly}
         onConnectProfile={(id) => void handleConnectSpecific(id)}
         onQuickRename={handleQuickRename}
         onSelectAuto={() => {
@@ -903,6 +940,7 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
         }}
         onOpenProbeDetails={handleOpenProbeDetails}
         onImport={importRaw}
+        onImportAndConnect={handleImportAndConnect}
         onRefresh={refreshSubscription}
         activePingMode={probeSettings?.quickPingMode || 'clash_unified'}
         activePingLoadMode={probeSettings?.pingLoadMode || 'default'}
@@ -910,6 +948,7 @@ export const MainPage: React.FC<MainPageProps> = ({ onOpenAdvanced }) => {
         customPingUrl={probeSettings?.customPingUrl || ''}
         onPingAll={() => startQuickPingAll(true)}
         onRunAvailabilityOnce={() => runAvailabilityOnce()}
+        onSelectPingModeOnly={(mode) => selectPingModeOnly(mode)}
         onPingWithMode={(mode) => setQuickPingModeAndRun(mode)}
         onPingLoadModeChange={(lm) => setPingLoadMode(lm)}
         onPingDisplayStyleChange={(st) => void useAppearanceStore.getState().update({ pingDisplayStyle: st })}

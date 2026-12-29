@@ -5,7 +5,9 @@ import (
 	"strings"
 
 	"valtis-next/backend/autoswitch"
+	"valtis-next/backend/dnsconfig"
 	"valtis-next/backend/probe"
+	"valtis-next/backend/routing"
 )
 
 // ProfileAnonymityCheck explains whether a profile is safe to use in Maximum Anonymity Mode
@@ -184,12 +186,57 @@ func (s *CoreService) SetPrivacyMode(mode string) (MaxPrivacySummary, error) {
 		return summary, nil
 	}
 
-	// Switch cleanly back to "standard" mode
+	// Switch cleanly back to "standard" mode and restore pre-MaxAnon Kill Switch, routing, DNS, and Split settings.
+	s.ensureRoutingEngine()
+	s.ensureDNSManager()
 	s.mu.Lock()
 	s.settings.PrivacyMode = "standard"
+	snap := s.settings.MaxAnonSnapshot
+	s.settings.MaxAnonSnapshot = nil
+	if snap != nil {
+		s.settings.KillSwitch = snap.KillSwitch
+		if s.settings.ServiceToggles != nil {
+			cp := *s.settings.ServiceToggles
+			cp.RUDirect = snap.RUDirect
+			s.settings.ServiceToggles = &cp
+		}
+		if snap.SplitMode != "" {
+			s.splitState = SplitTunnelState{
+				Mode:      snap.SplitMode,
+				Processes: append([]string(nil), snap.SplitProcesses...),
+				Locked:    s.splitState.Locked,
+			}
+			s.settings.SplitProcesses = append([]string(nil), snap.SplitProcesses...)
+		}
+	} else {
+		// Safe fallback when upgrading from a pre-snapshot MaxAnon session: do not leave Kill Switch permanently stuck!
+		s.settings.KillSwitch = false
+	}
+	s.mu.Unlock()
+
+	if snap != nil {
+		if snap.RoutingProfile != "" {
+			_ = s.routingEng.SetProfile(routing.ProfileID(snap.RoutingProfile))
+		}
+		if snap.DNSMode != "" {
+			dc := s.dnsMgr.Config()
+			dc.Mode = dnsconfig.Mode(snap.DNSMode)
+			dc.CustomURL = snap.CustomDNS
+			dc.RUDirectDNS = snap.RUDirectDNS
+			_, _ = s.dnsMgr.Update(dc)
+		}
+	} else {
+		_ = s.routingEng.SetProfile(routing.ProfileSmart)
+	}
+
+	s.mu.Lock()
+	s.ruleSet = s.routingEng.ActiveRuleSet()
+	s.settings.DNSMode = string(s.dnsMgr.Config().Mode)
+	s.settings.CustomDNS = s.dnsMgr.Config().ResolvedEndpoint()
 	s.saveToDiskLocked()
 	tMode := s.settings.Mode
 	ks := s.settings.KillSwitch
+	dnsMode := s.settings.DNSMode
 	s.mu.Unlock()
 
 	s.hotReloadIfConnected()
@@ -198,11 +245,11 @@ func (s *CoreService) SetPrivacyMode(mode string) (MaxPrivacySummary, error) {
 		TunnelMode:      tMode,
 		KillSwitch:      ks,
 		RoutingProfile:  string(s.routingEng.ActiveProfileID()),
-		DNSMode:         s.settings.DNSMode,
+		DNSMode:         dnsMode,
 		SendHWID:        true,
 		BlockWebRTCSTUN: s.settings.BlockWebRTCSTUN == nil || *s.settings.BlockWebRTCSTUN,
 		BlockIPv6:       true,
 		SplitMode:       s.GetSplitTunnel().Mode,
-		Summary:         "Стандартный режим восстановлен: все локации, авто-режимы, маршрутизация и Split Tunneling снова доступны.",
+		Summary:         "Стандартный режим восстановлен: прежние настройки Kill Switch, маршрутизации, DNS и все локации снова доступны.",
 	}, nil
 }

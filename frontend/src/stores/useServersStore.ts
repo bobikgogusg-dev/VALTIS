@@ -178,6 +178,7 @@ interface ServersStore {
   startQuickPingForSubscription: (subId: string, force?: boolean) => Promise<void>
   startQuickPingForProfile: (profileId: string, force?: boolean) => Promise<void>
   runAvailabilityOnce: () => Promise<void>
+  selectPingModeOnly: (mode: string) => Promise<boolean>
   setQuickPingModeAndRun: (mode: string) => Promise<void>
   setPingLoadMode: (loadMode: string) => Promise<void>
   patchProbeSettings: (patch: Partial<ProbeSettings>) => Promise<ProbeSettings | null>
@@ -956,12 +957,20 @@ export const useServersStore = create<ServersStore>((set, get) => ({
         profiles: list,
         subscriptions: nextSubs,
         activeProfileId: activeProfileId || '',
+        autoQuickRan: true, // Prevent a follow-up sync() from launching a duplicate startup ping batch!
         busyImport: false,
         notice: `Загружено локаций: ${list.length}`,
       })
       notifyAfterSubFetch(prevSubs, nextSubs, list, settings?.privacyMode)
       if (list.length > 0) {
-        void get().startQuickPingAll(true)
+        // Ping only the newly imported subscription when adding alongside existing keys; otherwise ping all.
+        const prevSubIds = new Set(prevSubs.map((s) => s.id))
+        const addedSubs = nextSubs.filter((s) => !prevSubIds.has(s.id))
+        if (prevSubs.length > 0 && addedSubs.length === 1) {
+          void get().startQuickPingForSubscription(addedSubs[0].id, true)
+        } else {
+          void get().startQuickPingAll(true)
+        }
       }
       return true
     } catch (e: unknown) {
@@ -1280,15 +1289,27 @@ export const useServersStore = create<ServersStore>((set, get) => ({
     await get().startQuickPingWithMode('availability_only', true)
   },
 
+  selectPingModeOnly: async (mode: string) => {
+    const clean = (mode || '').trim()
+    if (!clean) return false
+    try {
+      const saved = await get().patchProbeSettings({ quickPingMode: clean as ProbeSettings['quickPingMode'] })
+      if (!saved || saved.quickPingMode !== clean) {
+        pushToast({ kind: 'error', message: 'Не удалось сохранить режим пинга' })
+        return false
+      }
+      return true
+    } catch (e: unknown) {
+      pushToast({ kind: 'error', message: e instanceof Error ? e.message : 'Не удалось сохранить режим пинга' })
+      return false
+    }
+  },
+
   setQuickPingModeAndRun: async (mode: string) => {
     const clean = (mode || '').trim()
     if (!clean) return
-    // Dropdown selection ALWAYS persists the chosen mode (including availability_only) via serialized queue.
-    try {
-      await get().patchProbeSettings({ quickPingMode: clean as ProbeSettings['quickPingMode'] })
-    } catch (e: unknown) {
-      pushToast({ kind: 'error', message: e instanceof Error ? e.message : 'Не удалось сохранить режим пинга' })
-    }
+    const ok = await get().selectPingModeOnly(clean)
+    if (!ok) return
     // If user chose Custom URL but has not configured one yet, keep the inline Custom URL bar visible without spamming errors
     if (clean === 'custom_cloudflare' && !(get().probeSettings?.customPingUrl || '').trim()) {
       return

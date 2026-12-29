@@ -31,6 +31,7 @@ export {
     LocationCustomizationSnapshot,
     LocationHealthRow,
     LocationTrafficStat,
+    MaxAnonPrevState,
     MaxPrivacySummary,
     Metrics,
     NotificationSettings,

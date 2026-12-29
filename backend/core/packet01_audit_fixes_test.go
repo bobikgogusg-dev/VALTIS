@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"valtis-next/backend/dnsconfig"
 	"valtis-next/backend/routing"
@@ -97,6 +98,10 @@ func TestPacket01_RemoteTUNInactiveTriggersImmediateTeardownAndCrash(t *testing.
 	}
 	if !eng.Metrics().KillSwitchLocked {
 		t.Fatal("expected KillSwitchLocked=true after unexpected service TUN loss with KillSwitch enabled")
+	}
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for crashCount.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
 	}
 	if crashCount.Load() != 1 {
 		t.Fatalf("expected onCrash to fire once, got %d", crashCount.Load())

@@ -715,17 +715,21 @@ func (s *CoreService) startQuickPingScoped(subID, profileID, modeRaw string, for
 			curDone := done
 			doneMu.Unlock()
 
+			ipLocked, rawAddr := s.profileIPRedactionInfoLocked(qr.LocationID)
+			safeName := qr.Name
+			if ipLocked {
+				safeName = scrubLockedProfileName(qr.Name, rawAddr)
+			}
 			s.probeProg = ProbeProgress{
 				BatchID:     batchID,
 				RunToken:    token,
 				Running:     curDone < total && ctx.Err() == nil,
 				Done:        curDone,
 				Total:       total,
-				CurrentName: qr.Name,
+				CurrentName: safeName,
 				TUNActive:   tunActive,
 				TUNAdapters: activeTUNs,
 			}
-			ipLocked, rawAddr := s.profileIPRedactionInfoLocked(qr.LocationID)
 			s.mu.Unlock()
 
 			if s.diagStats != nil && qr.Status != probe.QuickStatusUnknown {
@@ -747,7 +751,7 @@ func (s *CoreService) startQuickPingScoped(subID, profileID, modeRaw string, for
 			qrCopy := qr
 			recCopy := recorded
 			if ipLocked {
-				qrCopy.Name = scrubLockedProfileName(qrCopy.Name, rawAddr)
+				qrCopy.Name = safeName
 				qrCopy.Target = ""
 				qrCopy.ExitIP = ""
 				qrCopy.CloudflareColo = ""
@@ -757,7 +761,7 @@ func (s *CoreService) startQuickPingScoped(subID, profileID, modeRaw string, for
 				BatchID:     batchID,
 				RunToken:    token,
 				LocationID:  qr.LocationID,
-				Name:        qr.Name,
+				Name:        safeName,
 				Mode:        probe.ModeQuick,
 				Layer:       layer,
 				QuickResult: &qrCopy,

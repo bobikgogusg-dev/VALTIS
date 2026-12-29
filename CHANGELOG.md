@@ -2,7 +2,7 @@
 
 Every release has its own unique title, bug-fix breakdown, and usage guide. GitHub Releases automatically pull the matching section from this file.
 
-## [v1.5.1] - 2026-12-28 | BETA-TEST: Minimalist & Pro UI Modes + Living Liquid Titanium Badge
+## [v1.5.1] - 2026-12-29 | BETA: Minimalist & Pro UI, Ping Popover, Studio Badge, Disconnect Reliability & Full Settings/Locks Audit
 
 **Quick Language Switch / Быстрый выбор языка / 快速切换语言:** [English](#english) | [Русский](#russian) | [中文](#chinese)
 
@@ -10,17 +10,26 @@ Every release has its own unique title, bug-fix breakdown, and usage guide. GitH
 
 <a id="english"></a>
 
-### English (v1.5.1 BETA-TEST)
+### English (v1.5.1 BETA)
 
 #### What's New
-- **Two Perfectly Tuned Interface Modes: Minimalist (Default) & Maximally Expanded (Pro):**
-  - **Minimalist (`Минимал`, default):** Studio-grade clean desktop workspace out of the box. Optical vertical centering of an enlarged sculpted Connect button (`168-224px`), clean Active Location card (`Selected` / `Connected` + ping), floating compact Tunnel pill (`TUN`), crisp single action bar (`Servers`, `Paste`, `[Ping Test | Mode v]`, `Refresh`, `+ Key`), clean Search bar, subscription quota bars/expiry badges, and **8 essential Settings tabs** with a 1-click **`All Sections (18)`** expander (and automatic reveal for any deep-linked tab).
-  - **Maximally Expanded (`Профи`):** Full power workstation in 1 click from the top header or **Settings -> Customization**: brings back all quick header actions (`Wallpapers`, `Beginner Guide`, `Commands Ctrl+K`, `TSPU Shield`), interactive 3D/2D Route Map, Traffic Counter Bar, Exit IP & Services tester, Protection Dock, Row 2 Ping Mode/Style/Load bar, Hashtags, Protocol & Transport filters, Protocol column, Status Bar, and all 18 Settings tabs without losing search, active ping, or expanded subscriptions.
-  - **Smart State Preservation & Clean Upgrade:** Existing `v1.5.0` installs upgrade cleanly into the new **Minimalist** default while preserving every custom Pro panel toggle (`Route Map`, `Traffic Bar`, `Protocol Column`, `Status Bar`) and preventing hidden Pro filters from silently filtering servers in Minimalist mode.
-- **Lively `1.5.1 BETA-TEST` Living Liquid Titanium Release Mark:**
-  - Upgraded to a continuous `2.4s` zero-pause 3-layer liquid titanium animation (`vtTiFlow` across lettering, polished plate face, and top edge + `vtTiRim` breathing metallic contour adapted to the active theme accent), immediately visible on desktop monitors while shutting down completely under `prefers-reduced-motion` and UI animations OFF.
-- **Responsive Polish & 1-Click Migration Fix Included:**
-  - Refined header & ServerList container-query layouts down to the minimum `640x460` Wails window with zero button overlap or horizontal scroll; includes the automatic upgrade migration from legacy `always_connect` so 1 click selects when VPN is OFF and switches immediately when VPN is ON; pure **`Valtis/1.5.1`** default User-Agent.
+- **Two Tuned Interface Modes: Minimalist (Default) & Maximally Expanded (Pro):**
+  - **Minimalist (`Минимал`, default):** Clean desktop workspace out of the box with an optically centered Connect button (`168-224px`), clean Active Location card (`Selected` / `Connected` + ping), compact Tunnel pill (`TUN`), single action bar (`Servers`, `Paste`, `[Ping Test | Mode v]`, `Refresh`, `+ Key`), clean Search bar, subscription quota bars/expiry badges, and **14 essential Settings tabs** immediately visible with only 4 niche sections tucked under **`More (4)`** (`Connections`, `Packets`, `Hotkeys`, `Provider`).
+  - **Portal Ping Selector Right in Minimalist Mode:** Clicking `Clash #2 v` opens a crisp viewport-clamped popover (`344px`) with all 11 client ping modes (click row to select and save, `▶` to save and run immediately), response display style, load profile (`Default` / `Blocks` / `Medium` / `All at once`), 1-click Availability check (`3.5s`), and a direct link to Ping settings. Removed duplicate mode selectors in Pro Row 2 and archive drawer leaks in Minimalist.
+  - **1-Click "Paste & Connect" Onboarding:** Empty start screen offers a clean **Paste & Connect** card (reads clipboard or input -> imports -> connects to the first non-LTE node in the newly added key) plus **Add Without Connecting**. Preserves the `switch_when_connected` 1-click default (1 click selects when VPN is OFF, switches immediately when VPN is ON).
+  - **Maximally Expanded (`Профи`):** 1-click toggle in the top header or **Settings -> Customization** restores the 3D/2D Route Map, Traffic Counter Bar, Exit IP & Services tester, TSPU Shield Dock, Quick Ping chips, Hashtags, Protocol/Transport filters, Protocol column, Status Bar, and all 18 Settings tabs without losing state.
+- **Studio `1.5.1 | BETA` Release Mark & Zero Blocking Tooltips:**
+  - Replaced heavy animated neon styling with a crisp editorial `1.5.1 | BETA` tag (`24px`, `6px` radius, `#161b22` surface + amber `BETA`, zero glow, zero idle animations).
+  - Removed the overlapping hover tooltip on the Connect/Disconnect button and hardened global `Tooltip` (keyboard `:focus-visible` only + immediate close on `Escape`, `pointerdown`, `click`, `scroll`, and `blur`).
+
+#### Reliability, Disconnect Freeze Fixes & Full Settings / Admin Locks Audit
+- **Clean Non-Blocking Disconnect & Teardown Hardening:**
+  - Fixed `connectMu` deadlock on remote TUN crash callback (async dispatch with session generation check), made `TrafficSnapshot()` strictly read-only so telemetry timeouts never kill a healthy TUN session, closed Proxy Guard WinINET races with `proxyOpMu` + `guardGen`, and ensured WinINET `Restore()` never clobbers another active VPN client's proxy.
+  - Propagated real `inst.Close()`, `StopTUN()`, and `RemoveKillSwitch()` errors instead of swallowing them; fixed Windows `PowerWatcher` (`RegisterSuspendResumeNotification`, coalescing duplicate resume events, dispatching off the Win32 `wndProc` thread); capped `deleted_cache.json` to 120 compact entries; fixed `useConnectionStore` disconnect/poll sequence races and `runningProfileId` sync.
+- **Full Audit of All 18 Client Settings & Key-Owner Governance Locks:**
+  - **`LockExport` & `HideServerIP` End-to-End:** Enforced `LockExport` across QR export, outbound/full JSON preview & editor, `GetServerPool` URI redaction, portable/WebDAV backups (protected subscriptions excluded cleanly with `excludedProtectedSubs` summary), and 7-day archive restore; scrubbed `HideServerIP` names in `ProbeProgress`, `EventProbePartial`, `probe/full.go` debug logs, and connect notifications; prevented Aegis autopilot from copying protected profile credentials into global `s.aegisCfg`.
+  - **Maximum Anonymity & Kill Switch Accuracy:** `AegisProtocolTab` routes through `SetPrivacyMode`; switching back to Standard restores pre-MaxAnon Kill Switch, routing, DNS, and Split Tunneling via `MaxAnonSnapshot`; continuously blocks routing/DNS/Split weakening while Maximum Anonymity is ON; toggling `KillSwitch` or `BlockWebRTCSTUN` while connected now triggers live hot-reload immediately.
+  - **Owner Locks & Client Polish:** Fixed locked `Global` routing fallback and `SetServiceRoutingToggles` lock checks; enforced independent `LockSplitTunneling` in both core and UI; added canonical `valtis-*` header aliases and multiline `#description:` continuation guards; preserved owner locks field-by-field on fallback User-Agent refreshes; closed delete-during-refresh resurrection race; filtered `AllowedProtocols` in Auto-Select/Auto-Connect without jumping across keys; enforced `LockCustomization` and `LockSpeedTest` consistently; added `TunnelMode`/`TSPU`/`Failed` reporting in presets; fixed `SoundVolume=0` JSON persistence and separated `WindowsNative` from `TrayNotifications`.
 
 #### AI Engineering & Audit Credits
 - **Lead Architect & Subagent Orchestrator:** **Claude Opus 4.6 (XHigh)**
@@ -31,17 +40,26 @@ Every release has its own unique title, bug-fix breakdown, and usage guide. GitH
 
 <a id="russian"></a>
 
-### Русский (v1.5.1 BETA-TEST)
+### Русский (v1.5.1 BETA)
 
 #### Что нового
 - **Два идеально настроенных вида интерфейса: Минималистичный (по умолчанию) и Максимально расширенный (Профи):**
-  - **Минималистичный (`Минимал`, по умолчанию):** чистый спокойный интерфейс без визуального шума сразу после установки. Увеличенная оптически центрированная кнопка подключения (`168-224px`), аккуратная карточка локации (`Выбрано` / `Подключено` + пинг), компактная пилюля туннеля (`TUN`), одна четкая строка действий (`Серверы`, `Из буфера`, `[Тест пинга | режим v]`, `Обновить`, `+ Ключ`), поиск, полоски трафика/срока подписок и **8 основных разделов в Настройках** с кнопкой **`Все разделы (18)`** (а при прямом переходе в любой скрытый раздел он автоматически появляется в списке).
-  - **Максимально расширенный (`Профи`):** переключение в 1 клик прямо в шапке или в **Настройки -> Кастомизация** мгновенно открывает полный набор инструментов: быстрые кнопки шапки (`Фоны`, `Я новичок`, `Команды Ctrl+K`, `Защита ТСПУ`), 3D/2D-карту маршрута, панель счетчиков трафика, проверку Exit IP и сервисов, панель ТСПУ, 2-ю строку режимов/нагрузки пинга, хештеги, фильтры протоколов, колонку протоколов, нижнюю статус-строку и все 18 разделов настроек (без сброса поиска, пинга и раскрытых подписок).
-  - **Безопасное переключение и сохранение настроек:** обновление с `v1.5.0` аккуратно открывается в новом дефолте **Минимал**, сохраняя все ваши индивидуальные тумблеры панелей для режима **Профи**, а активные фильтры из «Профи» не скрывают локации незаметно в режиме «Минимал».
-- **Живая переливающаяся плашка `1.5.1 BETA-TEST` («Живой жидкий титан»):**
-  - Анимация переработана на непрерывный цикл `2.4с` без длинной паузы: 3 синхронных слоя движения (жидкий перелив букв `BETA-TEST`, световая волна по пластине и верхней грани, дыхание металлического контура под акцент темы), хорошо заметна с первого взгляда и полностью останавливается при выключенных анимациях и `prefers-reduced-motion`.
-- **Полировка адаптивности и миграция 1-клика:**
-  - Чистая верстка шапки и панели серверов в обоих режимах вплоть до минимального окна `640x460` без наложений и горизонтального скролла; одноразовая миграция старого авто-дефолта `always_connect` (при выкл. VPN 1 клик выбирает, при вкл. VPN переключает); чистый User-Agent **`Valtis/1.5.1`** по умолчанию.
+  - **Минималистичный (`Минимал`, по умолчанию):** чистый спокойный интерфейс сразу после установки: оптически центрированная кнопка подключения (`168-224px`), аккуратная карточка локации (`Выбрано` / `Подключено` + пинг), компактная пилюля туннеля (`TUN`), одна четкая строка действий (`Серверы`, `Из буфера`, `[Тест пинга | режим v]`, `Обновить`, `+ Ключ`), поиск, шкалы квот и **14 основных разделов Настроек сразу на виду** (под кнопкой **`Еще (4)`** скрыты только 4 узких раздела: `Соединения`, `Пакеты`, `Горячие клавиши`, `Провайдер`).
+  - **Выбор пинга прямо в Минимальном режиме:** клик по `Clash #2 v` открывает аккуратный портальный поповер (`344px`) со всеми 11 режимами пинга (клик по строке выбирает и сохраняет без запуска, кнопка `▶` сразу сохраняет и запускает тест), выбором вида отклика, режима нагрузки, проверкой доступности (`3.5с`) и переходом в «Настройки пинга». В «Профи» убран дублирующий выпадающий список, а в «Минимале» закрыта утечка панели архива.
+  - **Быстрый старт «зашел, вставил ключ и все»:** на пустом экране без ключей отображается чистая стартовая карточка с кнопкой **«Вставить и подключиться»** (читает буфер или поле -> импортирует -> подключает первый не-LTE узел из нового ключа) и **«Добавить без подключения»**. Поведение 1-го клика сохранено по умолчанию: при выключенном VPN клик выбирает, при включенном сразу переключает (`switch_when_connected`).
+  - **Максимально расширенный (`Профи`):** переключение в 1 клик из шапки или **Настройки -> Кастомизация** открывает 3D/2D-карту маршрута, счетчики трафика, проверку Exit IP и сервисов, панель ТСПУ, быстрые чипы пинга, хештеги, фильтры протоколов, колонку протоколов, статус-бар и все 18 разделов настроек без сброса состояния.
+- **Студийный бейдж `1.5.1 | BETA` и отсутствие мешающих подсказок:**
+  - Вместо неоновых переливов сделан строгий студийный тег `1.5.1 | BETA` (`24px`, радиус `6px`, графит `#161b22` + спокойный янтарный `BETA`, без фоновых анимаций и свечения).
+  - Полностью убран перекрывающий тултип с большой кнопки вкл/выкл VPN; глобальный `Tooltip` переведен на клавиатурный `:focus-visible` и мгновенно закрывается по `Escape`, клику, скроллу и потере фокуса.
+
+#### Стабильность выключения без зависаний и полный аудит настроек / замков ключа
+- **Устранение причин зависания при выключении VPN:**
+  - Исправлен дедлок `connectMu` при аварийном колбэке удаленного TUN; `TrafficSnapshot()` сделан строго read-only (таймауты телеметрии больше не рвут живой TUN); закрыта гонка Proxy Guard (`proxyOpMu` + `guardGen`); `Restore()` проверяет владельца WinINET-прокси и не ломает сторонний VPN-клиент.
+  - Реальные ошибки `inst.Close()`, `StopTUN()` и `RemoveKillSwitch()` теперь честно возвращаются наверх; исправлен `PowerWatcher` Windows (`RegisterSuspendResumeNotification`, схлопывание дублей выхода из сна, вынос работы из Win32 `wndProc`); архив `deleted_cache.json` ограничен 120 компактными записями; в `useConnectionStore` разделены последовательности команд и поллинга (`commandSeq`/`pollSeq`) и синхронизирован `runningProfileId`.
+- **Полный аудит всех 18 клиентских настроек и админ-замков ключа:**
+  - **Сквозные `LockExport` и `HideServerIP`:** запрет экспорта закрывает QR, просмотр/редактирование JSON, URI в `ServerPool`, портативные и WebDAV-бэкапы (защищенные ключи исключаются с отчетом `excludedProtectedSubs`) и восстановление из архива; `HideServerIP` очищает IP в `ProbeProgress`, `EventProbePartial`, логах `probe/full.go` и уведомлениях подключения; автопилот Aegis не копирует данные защищенного профиля в глобальный `s.aegisCfg`.
+  - **Максимальная анонимность и Kill Switch:** переключатель в `VALTIS-Aegis` идет через `SetPrivacyMode`; при возврате в Стандартный режим восстанавливаются прежние Kill Switch, маршрутизация, DNS и Split Tunneling (`MaxAnonSnapshot`); пока активна Макс. анонимность, ослабление маршрутов, DNS и Split непрерывно блокируется; переключение `KillSwitch` или `BlockWebRTCSTUN` при активном VPN сразу делает hot-reload.
+  - **Политики владельца и клиентская полировка:** залоченный `Global` больше не теряется; `SetServiceRoutingToggles` проверяет `LockRouting`; независимый `LockSplitTunneling` работает в ядре и в интерфейсе; добавлены канонические заголовки `valtis-*`; при обновлении через fallback User-Agent замки сохраняются попольно; закрыта гонка воскрешения удаленной подписки; `AllowedProtocols` учитывается в автовыборе без перескока на чужой ключ; `LockCustomization` и `LockSpeedTest` проверяются на всех точках входа; пресеты сохраняют `TunnelMode` и `TSPU` и отделяют ошибки от замков; исправлены `SoundVolume=0`, раздельные слайдеры и независимость `WindowsNative` от `TrayNotifications`.
 
 #### Команда ИИ-разработки и аудита
 - **Ведущий архитектор и руководитель саб-агентов:** **Claude Opus 4.6 (XHigh)**
@@ -52,17 +70,22 @@ Every release has its own unique title, bug-fix breakdown, and usage guide. GitH
 
 <a id="chinese"></a>
 
-### 中文 (v1.5.1 BETA-TEST)
+### 中文 (v1.5.1 BETA)
 
-#### 新增功能
-- **两套开箱即用的精细界面模式：极简模式（默认）与专业全功能模式：**
-  - **极简模式（`Минимал`，默认）：** 视觉纯净、专注核心连接体验。放大并光学居中的连接按钮（`168-224px`）、简洁节点卡片（状态 + 延迟）、底部紧凑隧道胶囊（`TUN`）、单行操作栏（`服务器`、`剪贴板导入`、`[测速 | 模式 v]`、`刷新`、`+ 密钥`）、简洁搜索栏、订阅流量条与到期标签，以及 **8 个核心设置页签**（附一键展开 **`全部 18 项`**，深链跳转自动显现对应页签）。
-  - **专业全功能模式（`Профи`）：** 在顶栏或 **设置 -> 自定义** 一键切换，完整呈现全部专业面板：顶栏快捷入口（壁纸、新手引导、`Ctrl+K` 命令面板、抗封锁护盾）、3D/2D 路由地图、实时流量统计栏、出口 IP 与服务检测、第二行测速/样式/负载控制栏、智能标签、协议过滤、协议列、底部状态栏以及全部 18 个设置页签，切换时不丢失搜索、测速进度与滚动位置。
-  - **平滑升级与状态保护：** 从 `v1.5.0` 覆盖升级自动进入默认极简模式，同时完整保留您在专业模式中的各项面板开关，且专业模式中的筛选器不会在极简模式下悄悄隐藏节点。
-- **焕新动态 `1.5.1 BETA-TEST` 液态钛金徽章：**
-  - 升级为无停顿 `2.4s` 连续三层动效（液态金属文字流光、表面与顶边镜面光波、随主题强调色呼吸的金属边框），在桌面显示器上一眼可见，且完全遵循 `prefers-reduced-motion` 与关闭动画设置。
-- **小屏自适应与交互优化：**
-  - 优化 `640x460` 最小窗口下的双模式顶栏与工具栏排版，零重叠、零横向溢出；内置旧版单击配置自动迁移（未连接时单击仅选中，已连接时单击即热切换）；默认纯正 **`Valtis/1.5.1`** User-Agent。
+#### 新增功能与界面优化
+- **两套精细调校的界面模式：极简模式（默认）与专业全功能模式：**
+  - **极简模式（`Минимал`，默认）：** 开箱即用的简洁桌面布局，光学居中的大号连接按钮（`168-224px`）、清爽节点卡片、底部紧凑 `TUN` 胶囊、单行操作栏，以及 **默认直接展示 14 个核心设置页签**，仅将 4 个进阶页签收纳在 **`更多 (4)`** 下（`连接`、`数据包`、`快捷键`、`服务商`）。
+  - **极简模式内置弹出式测速选择器：** 点击 `Clash #2 v` 弹出自适应视口面板（`344px`），完整支持 11 种客户端测速模式（点击切换并保存，点 `▶` 立即保存并测速）、延迟显示样式、负载模式、一键可用性检测（`3.5s`）以及测速设置直达入口；同时移除专业模式第二行重复下拉框并防止回收站抽屉泄漏到极简模式。
+  - **一键「粘贴并连接」欢迎页：** 无密钥状态下直接提供 **粘贴并连接** 按钮（读取剪贴板或输入框 -> 导入 -> 自动连接新密钥中首个非 LTE 节点）及 **仅添加不连接**；保持默认单击逻辑（未连接时单击选中，已连接时单击立即切换）。
+  - **工作室级 `1.5.1 | BETA` 标识与无遮挡提示：** 升级为克制的工程风 `1.5.1 | BETA` 标签（`24px`，零霓虹发光、零常驻动画）；移除主连接按钮上遮挡其他标签的悬浮提示，并将全局 `Tooltip` 改为仅响应键盘 `:focus-visible` 且在点击/滚动/`Escape` 时立即关闭。
+
+#### 断开稳定性修复与全量设置 / 密钥权限审计
+- **彻底修复断开 VPN 时的卡顿与死锁风险：**
+  - 修复远程 TUN 异常回调导致的 `connectMu` 死锁；`TrafficSnapshot()` 改为严格只读以避免遥测超时误杀健康 TUN；通过 `proxyOpMu` + `guardGen` 消除 Proxy Guard 竞态，WinINET `Restore()` 校验代理归属避免覆盖其他 VPN 客户端；向上传递 `inst.Close()` / `StopTUN()` / `RemoveKillSwitch()` 真实错误；改进 Windows `PowerWatcher` 休眠唤醒去重与异步派发；限制 `deleted_cache.json` 为 120 条紧凑记录；修复前端 `useConnectionStore` 指令与轮询竞态。
+- **全量 18 项客户端设置与密钥所有者权限锁审计修复：**
+  - 全链路强制执行 `LockExport`（QR、JSON 预览/编辑、节点池 URI、便携/WebDAV 备份排除受保护订阅、回收站恢复拦截）与 `HideServerIP` 脱敏；阻止 Aegis 自动驾驶将受保护配置写入全局 `s.aegisCfg`。
+  - 最高匿名模式通过 `SetPrivacyMode` 统一入口并保存 `MaxAnonSnapshot`，切回标准模式时完整恢复原 Kill Switch / 路由 / DNS / 分流设置，开启期间持续拦截降级修改；连接中切换 `KillSwitch` / `BlockWebRTCSTUN` 立即热重载生效。
+  - 修复锁定 `Global` 路由回退、`SetServiceRoutingToggles` 锁校验、独立 `LockSplitTunneling`、标准 `valtis-*` 头别名、回退 UA 逐字段保留锁定、删除订阅刷新竞态、自动选服 `AllowedProtocols` 过滤、`LockCustomization`/`LockSpeedTest` 完整性以及 `SoundVolume=0` 持久化。
 
 #### AI 协同开发与审计致谢
 - **主架构师与子智能体总协调：** **Claude Opus 4.6 (XHigh)**

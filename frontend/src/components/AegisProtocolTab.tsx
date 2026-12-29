@@ -16,7 +16,6 @@ import {
   Waves,
 } from 'lucide-react'
 import {
-  ApplyMaximumPrivacyPreset,
   ConfigureRUEUBridge,
   CreateAegisProfile,
   DeleteAegisFeature,
@@ -375,8 +374,7 @@ export const AegisProtocolTab: React.FC = () => {
     setApplyingPrivacy(true)
     try {
       const nextMode = privacySummary?.enabled ? 'standard' : 'maximum'
-      const res =
-        nextMode === 'maximum' ? await ApplyMaximumPrivacyPreset() : await SetPrivacyMode('standard')
+      const res = await SetPrivacyMode(nextMode)
       setPrivacySummary(res)
       setStatusMsg(res.summary)
       await Promise.all([

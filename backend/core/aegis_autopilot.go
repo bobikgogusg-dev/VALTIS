@@ -786,7 +786,17 @@ func (s *CoreService) runAegisAutopilotCycle(ctx context.Context, profID, expect
 	if reloadErr == nil {
 		committed.ToGear = targetGear
 		committed.Switched = targetGear != dec.FromGear
-		s.aegisCfg.ActiveGear = targetGear
+		subProtected := false
+		for _, pr := range s.profiles {
+			if pr.ID == profID {
+				expLocked, _ := s.isSubExportLockedLocked(pr.SubID)
+				subProtected = s.isSubIPLockedLocked(pr.SubID) || expLocked
+				break
+			}
+		}
+		if !subProtected {
+			s.aegisCfg.ActiveGear = targetGear
+		}
 		s.saveToDiskLocked()
 		ap.cfg = nextCfg
 		ap.profileURI = nextURI
@@ -869,9 +879,14 @@ func (s *CoreService) reloadActiveProfileFenced(ctx context.Context, profID, exp
 		prevOutbound := s.profiles[idx].Outbound
 		prevAddr := s.profiles[idx].Address
 		prevPort := s.profiles[idx].Port
+		expLocked, _ := s.isSubExportLockedLocked(s.profiles[idx].SubID)
+		subProtected := s.isSubIPLockedLocked(s.profiles[idx].SubID) || expLocked
 		// M3 fix: mark reloadInFlight so concurrent startup/manual probe cannot consume the uncommitted staged URI!
 		ap.reloadInFlight = true
-		s.aegisCfg = nextCfg
+		// Never copy credentials/IPs from a protected subscription profile into global s.aegisCfg!
+		if !subProtected {
+			s.aegisCfg = nextCfg
+		}
 		s.profiles[idx].RawURI = nextURI
 		s.profiles[idx].Outbound = nextProf.Outbound
 		// H3 fix: update Address & Port to match the new gear (e.g. CDN / RU-Bridge) so Windows Kill Switch & Xray bypass stay accurate!
@@ -899,7 +914,9 @@ func (s *CoreService) reloadActiveProfileFenced(ctx context.Context, profID, exp
 					s.profiles[i].Outbound = prevOutbound
 					s.profiles[i].Address = prevAddr
 					s.profiles[i].Port = prevPort
-					s.aegisCfg = prevCfg
+					if !subProtected {
+						s.aegisCfg = prevCfg
+					}
 					s.saveToDiskLocked()
 					break
 				}

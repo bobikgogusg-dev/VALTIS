@@ -100,16 +100,19 @@ func (s *CoreService) ResetToSafeDefaults() error {
 }
 
 // GetLocationCustomizations returns all local renames, tags, groups, drag-and-drop order, and 7-day deleted items.
+// Redacts deleted items strictly per-record/per-subscription (HideServerIP or LockExport) without over-masking unrelated keys.
 func (s *CoreService) GetLocationCustomizations() LocationCustomizationSnapshot {
 	s.mu.Lock()
 	s.ensureCustomStoreLocked()
 	st := s.customStore
-	anyLockedIP := false
 	lockedSubIP := make(map[string]bool, len(s.subscriptions))
+	lockedSubExport := make(map[string]bool, len(s.subscriptions))
 	for _, sub := range s.subscriptions {
 		if sub.HideServerIP {
-			anyLockedIP = true
 			lockedSubIP[sub.ID] = true
+		}
+		if sub.HideServerIP || (sub.OwnerPolicy != nil && sub.OwnerPolicy.LockExport) {
+			lockedSubExport[sub.ID] = true
 		}
 	}
 	s.mu.Unlock()
@@ -117,10 +120,14 @@ func (s *CoreService) GetLocationCustomizations() LocationCustomizationSnapshot 
 	if len(deleted) > 0 {
 		redacted := make([]custom.DeletedLocation, len(deleted))
 		for i, d := range deleted {
-			if d.HideServerIP || anyLockedIP || (d.SubID != "" && lockedSubIP[d.SubID]) {
+			hideIP := d.HideServerIP || (d.SubID != "" && lockedSubIP[d.SubID])
+			lockExp := d.LockExport || hideIP || (d.SubID != "" && lockedSubExport[d.SubID])
+			if hideIP {
 				d.Name = scrubLockedProfileName(d.Name, d.Address)
 				d.Address = "IP скрыт владельцем"
 				d.Port = 0
+			}
+			if lockExp {
 				d.RawURI = ""
 				d.RawXrayJSON = ""
 			}
@@ -158,8 +165,30 @@ func (s *CoreService) SetLocationOverride(profileID string, ov custom.LocationOv
 }
 
 // SetLocationOrder persists drag-and-drop server ordering into user_order.json and reorders profiles.
+// Enforces owner LockCustomization when reordering profiles inside a locked subscription (P1-24).
 func (s *CoreService) SetLocationOrder(ids []string) ([]Profile, error) {
 	s.mu.Lock()
+	subByProf := make(map[string]string, len(s.profiles))
+	curBySub := make(map[string][]string)
+	for _, p := range s.profiles {
+		subByProf[p.ID] = p.SubID
+		curBySub[p.SubID] = append(curBySub[p.SubID], p.ID)
+	}
+	reqBySub := make(map[string][]string)
+	for _, id := range ids {
+		if sid, ok := subByProf[id]; ok {
+			reqBySub[sid] = append(reqBySub[sid], id)
+		}
+	}
+	for sid, reqSeq := range reqBySub {
+		if locked, reason := s.isSubCustomizationLockedLocked(sid); locked {
+			curSeq := curBySub[sid]
+			if !slices.Equal(reqSeq, curSeq) {
+				s.mu.Unlock()
+				return s.GetProfiles(), errors.New(reason)
+			}
+		}
+	}
 	s.ensureCustomStoreLocked()
 	st := s.customStore
 	if err := st.SetOrder(ids); err != nil {
@@ -195,7 +224,7 @@ func (s *CoreService) RestoreDeletedLocations(ids []string) ([]Profile, error) {
 	blockedLocked := false
 	for _, id := range ids {
 		if d, ok := delByID[id]; ok {
-			if d.HideServerIP && (d.SubID == "" || !activeSubs[d.SubID]) {
+			if (d.HideServerIP || d.LockExport) && (d.SubID == "" || !activeSubs[d.SubID]) {
 				blockedLocked = true
 				continue
 			}
@@ -204,7 +233,7 @@ func (s *CoreService) RestoreDeletedLocations(ids []string) ([]Profile, error) {
 	}
 	if len(allowedIDs) == 0 {
 		if blockedLocked {
-			return s.GetProfiles(), errors.New("невозможно восстановить локацию удаленной подписки с защитой IP (добавьте подписку заново)")
+			return s.GetProfiles(), errors.New("невозможно восстановить локацию удаленной подписки с защитой IP/экспорта (добавьте подписку заново)")
 		}
 		return s.GetProfiles(), nil
 	}
@@ -241,12 +270,26 @@ func (s *CoreService) ExportLocationOverridesJSON() (string, error) {
 	return st.ExportJSON()
 }
 
-// ImportLocationOverridesJSON imports exported renames, tags, groups, and order JSON.
+// ImportLocationOverridesJSON imports exported renames, tags, groups, and order JSON,
+// refusing to mutate profiles belonging to subscriptions with owner LockCustomization (P1-24).
 func (s *CoreService) ImportLocationOverridesJSON(raw string) (LocationCustomizationSnapshot, error) {
 	s.mu.Lock()
 	s.ensureCustomStoreLocked()
 	st := s.customStore
+	lockedProfIDs := make(map[string]string)
+	for _, p := range s.profiles {
+		if locked, reason := s.isSubCustomizationLockedLocked(p.SubID); locked {
+			lockedProfIDs[p.ID] = reason
+		}
+	}
 	s.mu.Unlock()
+	if len(lockedProfIDs) > 0 {
+		for id, reason := range lockedProfIDs {
+			if strings.Contains(raw, `"`+id+`"`) {
+				return s.GetLocationCustomizations(), errors.New(reason)
+			}
+		}
+	}
 	if err := st.ImportJSON(raw); err != nil {
 		return s.GetLocationCustomizations(), err
 	}

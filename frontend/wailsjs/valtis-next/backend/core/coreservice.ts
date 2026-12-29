@@ -483,7 +483,8 @@ export function GetAppearanceSettings(): $CancellablePromise<$models.AppearanceS
 
 /**
  * GetAutoConnectProfileID picks a safe startup auto-connect profile ID, NEVER auto-selecting
- * an LTE / mobile-quota / whitelist-only location on app startup (LTE is manual-only).
+ * an LTE / mobile-quota / whitelist-only location on app startup (LTE is manual-only) and never
+ * jumping across subscriptions when the active subscription is known (P1-14 / P1-15).
  */
 export function GetAutoConnectProfileID(): $CancellablePromise<string> {
     return $Call.ByID(2449768754);
@@ -701,6 +702,7 @@ export function GetLeakPolicy(): $CancellablePromise<leaks$0.Policy> {
 
 /**
  * GetLocationCustomizations returns all local renames, tags, groups, drag-and-drop order, and 7-day deleted items.
+ * Redacts deleted items strictly per-record/per-subscription (HideServerIP or LockExport) without over-masking unrelated keys.
  */
 export function GetLocationCustomizations(): $CancellablePromise<$models.LocationCustomizationSnapshot> {
     return $Call.ByID(1291359150).then(($result: any) => {
@@ -1090,7 +1092,8 @@ export function ImportCustomRuleSet(rawInput: string, name: string, action: stri
 }
 
 /**
- * ImportLocationOverridesJSON imports exported renames, tags, groups, and order JSON.
+ * ImportLocationOverridesJSON imports exported renames, tags, groups, and order JSON,
+ * refusing to mutate profiles belonging to subscriptions with owner LockCustomization (P1-24).
  */
 export function ImportLocationOverridesJSON(raw: string): $CancellablePromise<$models.LocationCustomizationSnapshot> {
     return $Call.ByID(3968504130, raw).then(($result: any) => {
@@ -1301,6 +1304,8 @@ export function RefreshServerPoolHealth(): $CancellablePromise<pool$0.Node[]> {
 
 /**
  * RefreshSingleSubscription re-fetches one saved remote subscription by ID without affecting others.
+ * Captures subRefreshSeq before network I/O and commits via replaceSubscriptionProfilesIfFresh so deleting
+ * the subscription mid-refresh can never resurrect it (P1-12).
  */
 export function RefreshSingleSubscription(subID: string): $CancellablePromise<$models.Profile[]> {
     return $Call.ByID(1821864129, subID).then(($result: any) => {
@@ -1736,6 +1741,7 @@ export function SetLocationClickAction(action: string): $CancellablePromise<$mod
 
 /**
  * SetLocationOrder persists drag-and-drop server ordering into user_order.json and reorders profiles.
+ * Enforces owner LockCustomization when reordering profiles inside a locked subscription (P1-24).
  */
 export function SetLocationOrder(ids: string[]): $CancellablePromise<$models.Profile[]> {
     return $Call.ByID(1401200996, ids).then(($result: any) => {
@@ -2192,7 +2198,8 @@ export function UpdateProbeSettings(cfg: probe$0.Settings): $CancellablePromise<
 }
 
 /**
- * UpdateSettings updates backend settings cleanly.
+ * UpdateSettings updates backend settings cleanly and hot-reloads the live session when
+ * runtime security flags (Kill Switch or WebRTC/STUN block) change while connected (P0-08).
  */
 export function UpdateSettings(next: $models.ClientSettings): $CancellablePromise<$models.ClientSettings> {
     return $Call.ByID(3096756561, next).then(($result: any) => {

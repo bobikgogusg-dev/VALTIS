@@ -16,24 +16,27 @@ const (
 	wmClose               = 0x0010
 	wmDestroy             = 0x0002
 	wmQuit                = 0x0012
-	pbtApmSuspend         = 0x0004
-	pbtApmResumeSuspend   = 0x0007
-	pbtApmResumeAutomatic = 0x0012
-	hwndMessage           = ^uintptr(2) // HWND_MESSAGE = (HWND)-3
+	pbtApmSuspend            = 0x0004
+	pbtApmResumeSuspend      = 0x0007
+	pbtApmResumeAutomatic    = 0x0012
+	hwndMessage              = ^uintptr(2) // HWND_MESSAGE = (HWND)-3
+	deviceNotifyWindowHandle = 0x00000000
 )
 
 var (
-	user32               = windows.NewLazySystemDLL("user32.dll")
-	kernel32             = windows.NewLazySystemDLL("kernel32.dll")
-	procRegisterClassExW = user32.NewProc("RegisterClassExW")
-	procCreateWindowExW  = user32.NewProc("CreateWindowExW")
-	procDefWindowProcW   = user32.NewProc("DefWindowProcW")
-	procGetMessageW      = user32.NewProc("GetMessageW")
-	procDispatchMessageW = user32.NewProc("DispatchMessageW")
-	procPostMessageW     = user32.NewProc("PostMessageW")
-	procPostQuitMessage  = user32.NewProc("PostQuitMessage")
-	procDestroyWindow    = user32.NewProc("DestroyWindow")
-	procGetModuleHandleW = kernel32.NewProc("GetModuleHandleW")
+	user32                            = windows.NewLazySystemDLL("user32.dll")
+	kernel32                          = windows.NewLazySystemDLL("kernel32.dll")
+	procRegisterClassExW              = user32.NewProc("RegisterClassExW")
+	procCreateWindowExW               = user32.NewProc("CreateWindowExW")
+	procDefWindowProcW                = user32.NewProc("DefWindowProcW")
+	procGetMessageW                   = user32.NewProc("GetMessageW")
+	procDispatchMessageW              = user32.NewProc("DispatchMessageW")
+	procPostMessageW                  = user32.NewProc("PostMessageW")
+	procPostQuitMessage               = user32.NewProc("PostQuitMessage")
+	procDestroyWindow                 = user32.NewProc("DestroyWindow")
+	procRegisterSuspendResumeNotify   = user32.NewProc("RegisterSuspendResumeNotification")
+	procUnregisterSuspendResumeNotify = user32.NewProc("UnregisterSuspendResumeNotification")
+	procGetModuleHandleW              = kernel32.NewProc("GetModuleHandleW")
 )
 
 type wndClassExW struct {
@@ -111,7 +114,8 @@ func powerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		w := activeWatcher
 		activeWatcherMu.RUnlock()
 		if w != nil {
-			w.DispatchPowerEvent(wParam)
+			// Dispatch off the Win32 message thread so WM_POWERBROADCAST returns immediately.
+			go w.DispatchPowerEvent(wParam)
 		}
 		return 1
 	case wmClose:
@@ -180,6 +184,12 @@ func (p *PowerWatcher) Start() error {
 		p.mu.Lock()
 		p.hwnd = hwnd
 		p.mu.Unlock()
+		// HWND_MESSAGE windows do not receive broadcast WM_POWERBROADCAST on Windows 10/11
+		// unless explicitly registered via RegisterSuspendResumeNotification!
+		var notifyHandle uintptr
+		if procRegisterSuspendResumeNotify.Find() == nil {
+			notifyHandle, _, _ = procRegisterSuspendResumeNotify.Call(hwnd, deviceNotifyWindowHandle)
+		}
 		ready <- nil
 
 		var m winMsg
@@ -189,6 +199,9 @@ func (p *PowerWatcher) Start() error {
 				break
 			}
 			_, _, _ = procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
+		}
+		if notifyHandle != 0 && procUnregisterSuspendResumeNotify.Find() == nil {
+			_, _, _ = procUnregisterSuspendResumeNotify.Call(notifyHandle)
 		}
 		p.mu.Lock()
 		if p.hwnd == hwnd {

@@ -60,7 +60,7 @@ export const TunnelTab: React.FC = () => {
   const [diagBusy, setDiagBusy] = useState(false)
   const [showLanWizard, setShowLanWizard] = useState(false)
   const connState = useConnectionStore((s) => s.status?.state || 'IDLE')
-  const globalKillSwitchEnabled = useSettingsStore((s) => s.settings?.killSwitch !== false)
+  const globalKillSwitchEnabled = Boolean(useSettingsStore((s) => s.settings?.killSwitch))
 
   const syncDraftWithInputs = (cfg: TunnelConfig) => {
     const next = TunnelConfig.createFrom(cfg)
@@ -432,7 +432,9 @@ export const TunnelTab: React.FC = () => {
                 ? draft.mode !== status.config.mode || Boolean(draft.mixed?.enableTun) !== Boolean(status.config.mixed?.enableTun)
                   ? 'Черновик: после нажатия «Применить» будет доступна полная защита Kill Switch через TUN'
                   : connState === 'CONNECTED'
-                    ? 'Kill Switch активен (полная защита через TUN)'
+                    ? status.killSwitchActive
+                      ? 'Kill Switch активен (полная защита через TUN)'
+                      : 'Kill Switch включен в настройках, но в активной сессии не поднят (проверьте службу TUN)'
                     : 'Kill Switch готов к работе (включится при подключении через TUN)'
                 : ksPreviewSupport === KillSwitchSupportLevel.KillSwitchPartial
                   ? 'Kill Switch: частичная защита (TProxy)'

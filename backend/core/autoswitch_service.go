@@ -112,30 +112,52 @@ func (s *CoreService) switchRunningProfileIfConnected(targetID string) error {
 }
 
 // GetAutoConnectProfileID picks a safe startup auto-connect profile ID, NEVER auto-selecting
-// an LTE / mobile-quota / whitelist-only location on app startup (LTE is manual-only).
+// an LTE / mobile-quota / whitelist-only location on app startup (LTE is manual-only) and never
+// jumping across subscriptions when the active subscription is known (P1-14 / P1-15).
 func (s *CoreService) GetAutoConnectProfileID() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	activeID := strings.TrimSpace(s.activeProfileID)
 	activeSubID := ""
+	isAllowed := func(p Profile) bool {
+		if autoswitch.IsLTELocationName(p.Name) {
+			return false
+		}
+		if !s.IsProtocolAllowedByProvider(p.Protocol) {
+			return false
+		}
+		if s.checkSubAllowedProtocolLocked(p.SubID, p.Protocol) != nil {
+			return false
+		}
+		if s.isMaxAnonymityActiveLocked() && !EvaluateProfileForMaxAnonymity(p).Allowed {
+			return false
+		}
+		return true
+	}
 	for _, p := range s.profiles {
 		if p.ID == activeID {
-			if !autoswitch.IsLTELocationName(p.Name) {
+			if isAllowed(p) {
 				return p.ID
 			}
 			activeSubID = p.SubID
 			break
 		}
 	}
-	// If activeProfileID was LTE (from previous manual session), fall back to first non-LTE in the same subscription.
+	// If activeProfileID was LTE or disallowed, fall back strictly inside the same subscription (never jump keys!).
 	if activeSubID != "" {
 		for _, p := range s.profiles {
-			if p.SubID == activeSubID && !autoswitch.IsLTELocationName(p.Name) {
+			if p.SubID == activeSubID && isAllowed(p) {
 				return p.ID
 			}
 		}
+		return ""
 	}
-	return pickFirstNonLTEProfileID(s.profiles)
+	for _, p := range s.profiles {
+		if isAllowed(p) {
+			return p.ID
+		}
+	}
+	return ""
 }
 
 // GetSwitchCount returns total automatic failovers executed this session.
@@ -169,6 +191,12 @@ func (s *CoreService) buildSwitchCandidates() []autoswitch.Candidate {
 func (s *CoreService) buildSwitchCandidatesForSub(targetSubID string) ([]autoswitch.Candidate, int) {
 	s.mu.RLock()
 	profs := append([]Profile(nil), s.profiles...)
+	allowedSubProto := make(map[string]bool, len(profs))
+	for _, p := range profs {
+		if p.SubID == targetSubID {
+			allowedSubProto[p.ID] = s.checkSubAllowedProtocolLocked(p.SubID, p.Protocol) == nil
+		}
+	}
 	s.mu.RUnlock()
 	probes := map[string]probe.ProbeResult{}
 	if s.probeOrch != nil {
@@ -186,8 +214,8 @@ func (s *CoreService) buildSwitchCandidatesForSub(targetSubID string) ([]autoswi
 			skippedLTE++
 			continue
 		}
-		// Respect provider protocol allowlist so Auto-Select/Auto-Switch never picks a disallowed protocol.
-		if !s.IsProtocolAllowedByProvider(p.Protocol) {
+		// Respect provider AND subscription-owner protocol allowlist so Auto-Select/Auto-Switch never picks a disallowed protocol.
+		if !s.IsProtocolAllowedByProvider(p.Protocol) || !allowedSubProto[p.ID] {
 			continue
 		}
 		health := probe.HealthGreen

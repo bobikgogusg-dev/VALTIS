@@ -36,11 +36,13 @@ export const AutomationTab: React.FC = () => {
   const [switches, setSwitches] = useState(0)
   const [msg, setMsg] = useState('')
   const [msgErr, setMsgErr] = useState(false)
-  const sliderRef = useRef<number | null>(null)
+  const switchSliderRef = useRef<number | null>(null)
+  const intervalSliderRef = useRef<number | null>(null)
 
   useEffect(() => {
     return () => {
-      if (sliderRef.current !== null) window.clearTimeout(sliderRef.current)
+      if (switchSliderRef.current !== null) window.clearTimeout(switchSliderRef.current)
+      if (intervalSliderRef.current !== null) window.clearTimeout(intervalSliderRef.current)
     }
   }, [])
 
@@ -193,9 +195,9 @@ export const AutomationTab: React.FC = () => {
             onChange={(e) => {
               const next = { ...cfg, triggerTimeoutSec: Number(e.target.value) }
               setCfg(next)
-              if (sliderRef.current !== null) window.clearTimeout(sliderRef.current)
-              sliderRef.current = window.setTimeout(() => {
-                sliderRef.current = null
+              if (switchSliderRef.current !== null) window.clearTimeout(switchSliderRef.current)
+              switchSliderRef.current = window.setTimeout(() => {
+                switchSliderRef.current = null
                 void saveAutoSwitch(next)
               }, 240)
             }}
@@ -431,9 +433,9 @@ export const AutomationTab: React.FC = () => {
                 onChange={(e) => {
                   const next = { ...autoCfg, subIntervalHours: Number(e.target.value) }
                   setAutoCfg(next)
-                  if (sliderRef.current !== null) window.clearTimeout(sliderRef.current)
-                  sliderRef.current = window.setTimeout(() => {
-                    sliderRef.current = null
+                  if (intervalSliderRef.current !== null) window.clearTimeout(intervalSliderRef.current)
+                  intervalSliderRef.current = window.setTimeout(() => {
+                    intervalSliderRef.current = null
                     void saveAutomation(next)
                   }, 240)
                 }}

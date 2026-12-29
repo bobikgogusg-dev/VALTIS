@@ -137,16 +137,20 @@ func (s *CoreService) redactPoolNodes(nodes []pool.Node) []pool.Node {
 		return nodes
 	}
 	s.mu.RLock()
-	lockedIDs := make(map[string]bool, len(s.profiles))
+	ipLockedIDs := make(map[string]bool, len(s.profiles))
+	exportLockedIDs := make(map[string]bool, len(s.profiles))
 	for _, p := range s.profiles {
 		if s.isSubIPLockedLocked(p.SubID) {
-			lockedIDs[p.ID] = true
+			ipLockedIDs[p.ID] = true
+			exportLockedIDs[p.ID] = true
+		} else if locked, _ := s.isSubExportLockedLocked(p.SubID); locked {
+			exportLockedIDs[p.ID] = true
 		}
 	}
 	s.mu.RUnlock()
 	out := make([]pool.Node, len(nodes))
 	for i, n := range nodes {
-		if lockedIDs[n.ID] {
+		if ipLockedIDs[n.ID] {
 			addrHost := n.Address
 			if idx := strings.LastIndex(addrHost, ":"); idx > 0 {
 				addrHost = addrHost[:idx]
@@ -154,6 +158,8 @@ func (s *CoreService) redactPoolNodes(nodes []pool.Node) []pool.Node {
 			n.Name = scrubLockedProfileName(n.Name, addrHost)
 			n.URI = ""
 			n.Address = "IP скрыт владельцем"
+		} else if exportLockedIDs[n.ID] {
+			n.URI = ""
 		}
 		out[i] = n
 	}

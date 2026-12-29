@@ -18,8 +18,8 @@ func (s *CoreService) GetProfileOutboundJSON(profileID string) (string, error) {
 	defer s.mu.RUnlock()
 	for _, p := range s.profiles {
 		if p.ID == id {
-			if s.isSubIPLockedLocked(p.SubID) {
-				return "", errors.New("просмотр и экспорт конфига запрещен владельцем подписки")
+			if locked, reason := s.isSubExportLockedLocked(p.SubID); locked {
+				return "", errors.New(reason)
 			}
 			if strings.TrimSpace(p.RawXrayJSON) != "" {
 				var doc any
@@ -50,9 +50,9 @@ func (s *CoreService) PreviewProfileFullSingBoxJSON(profileID string) (string, e
 	var chosen *Profile
 	for i := range s.profiles {
 		if s.profiles[i].ID == id {
-			if s.isSubIPLockedLocked(s.profiles[i].SubID) {
+			if locked, reason := s.isSubExportLockedLocked(s.profiles[i].SubID); locked {
 				s.mu.RUnlock()
-				return "", errors.New("просмотр полного конфига запрещен владельцем подписки")
+				return "", errors.New(reason)
 			}
 			cp := s.profiles[i]
 			chosen = &cp
@@ -77,9 +77,11 @@ func (s *CoreService) PreviewProfileFullSingBoxJSON(profileID string) (string, e
 		}
 		if eid != "" && eid != chosen.ID {
 			for _, pr := range s.profiles {
-				if pr.ID == eid && s.isSubIPLockedLocked(pr.SubID) {
-					entryHidden = true
-					break
+				if pr.ID == eid {
+					if locked, _ := s.isSubExportLockedLocked(pr.SubID); locked {
+						entryHidden = true
+						break
+					}
 				}
 			}
 		}
@@ -165,9 +167,12 @@ func (s *CoreService) SaveProfileOutboundJSON(profileID, rawJSON string) (Profil
 	}
 	s.mu.RLock()
 	for _, p := range s.profiles {
-		if p.ID == id && s.isSubIPLockedLocked(p.SubID) {
-			s.mu.RUnlock()
-			return Profile{}, errors.New("редактирование конфига запрещено владельцем подписки")
+		if p.ID == id {
+			if locked, reason := s.isSubExportLockedLocked(p.SubID); locked {
+				s.mu.RUnlock()
+				return Profile{}, errors.New(reason)
+			}
+			break
 		}
 	}
 	s.mu.RUnlock()

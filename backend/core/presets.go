@@ -43,6 +43,7 @@ type PresetApplyReport struct {
 	TargetScope   string   `json:"targetScope"` // "global" or subscription name
 	Applied       []string `json:"applied"`
 	SkippedLocked []string `json:"skippedLocked"`
+	Failed        []string `json:"failed,omitempty"`
 }
 
 // migrateLegacyProfilesLocked automatically repairs pre-1.4.4 saved XHTTP profiles whose stored
@@ -357,18 +358,38 @@ func (s *CoreService) ApplyUserPreset(id, targetSubID string) (PresetApplyReport
 	s.UpdateProbeSettings(pSettings)
 	rep.Applied = append(rep.Applied, "Режим и порядок пинг-теста")
 
+	isPolicyLockErr := func(err error) bool {
+		if err == nil {
+			return false
+		}
+		low := strings.ToLower(err.Error())
+		return strings.Contains(low, "locked") || strings.Contains(low, "заблокирован") ||
+			strings.Contains(low, "запретил") || strings.Contains(low, "владельцем") ||
+			strings.Contains(low, "анонимности")
+	}
+
 	rtLocked := s.GetRoutingState().Locked
 	if rtLocked {
 		rep.SkippedLocked = append(rep.SkippedLocked, "Маршрутизация и правила сервисов (заблокированы политикой)")
 	} else {
 		if preset.RoutingProfile != "" {
 			if _, err := s.SetRoutingProfile(preset.RoutingProfile); err != nil {
-				rep.SkippedLocked = append(rep.SkippedLocked, "Профиль маршрутизации (заблокирован политикой)")
+				if isPolicyLockErr(err) {
+					rep.SkippedLocked = append(rep.SkippedLocked, "Профиль маршрутизации ("+err.Error()+")")
+				} else {
+					rep.Failed = append(rep.Failed, "Профиль маршрутизации: "+err.Error())
+				}
 			} else {
 				rep.Applied = append(rep.Applied, "Маршрутизация ("+preset.RoutingProfile+")")
 			}
 		}
-		if _, err := s.SetServiceRoutingToggles(preset.ServiceToggles); err == nil {
+		if _, err := s.SetServiceRoutingToggles(preset.ServiceToggles); err != nil {
+			if isPolicyLockErr(err) {
+				rep.SkippedLocked = append(rep.SkippedLocked, "Правила сервисов ("+err.Error()+")")
+			} else {
+				rep.Failed = append(rep.Failed, "Правила сервисов: "+err.Error())
+			}
+		} else {
 			rep.Applied = append(rep.Applied, "Правила сервисов (YouTube / AI / RU / Ads)")
 		}
 	}
@@ -380,14 +401,49 @@ func (s *CoreService) ApplyUserPreset(id, targetSubID string) (PresetApplyReport
 			dc.CustomURL = preset.CustomDNS
 		}
 		if _, err := s.UpdateDNSConfig(dc); err != nil {
-			rep.SkippedLocked = append(rep.SkippedLocked, "DNS (заблокирован политикой)")
+			if isPolicyLockErr(err) {
+				rep.SkippedLocked = append(rep.SkippedLocked, "DNS ("+err.Error()+")")
+			} else {
+				rep.Failed = append(rep.Failed, "DNS: "+err.Error())
+			}
 		} else {
 			rep.Applied = append(rep.Applied, "DNS ("+preset.DNSMode+")")
 		}
 	}
 
+	if preset.TunnelMode != "" {
+		if _, err := s.SetTunnelMode(preset.TunnelMode); err != nil {
+			if isPolicyLockErr(err) {
+				rep.SkippedLocked = append(rep.SkippedLocked, "Режим туннеля ("+err.Error()+")")
+			} else {
+				rep.Failed = append(rep.Failed, "Режим туннеля: "+err.Error())
+			}
+		} else {
+			rep.Applied = append(rep.Applied, "Режим туннеля ("+preset.TunnelMode+")")
+		}
+	}
+
+	if preset.TSPU != nil {
+		activeSubID := s.activeSubscriptionID()
+		if activeSubID != "" {
+			if _, err := s.UpdateSubscriptionTSPU(activeSubID, *preset.TSPU); err != nil {
+				if isPolicyLockErr(err) {
+					rep.SkippedLocked = append(rep.SkippedLocked, "Защита ТСПУ 16 КБ ("+err.Error()+")")
+				} else {
+					rep.Failed = append(rep.Failed, "Защита ТСПУ 16 КБ: "+err.Error())
+				}
+			} else {
+				rep.Applied = append(rep.Applied, "Настройки ТСПУ 16 КБ")
+			}
+		}
+	}
+
 	if _, err := s.UpdateAutomationConfig(preset.AutoConfig); err != nil {
-		rep.SkippedLocked = append(rep.SkippedLocked, "Автоматизация (заблокирована политикой)")
+		if isPolicyLockErr(err) {
+			rep.SkippedLocked = append(rep.SkippedLocked, "Автоматизация ("+err.Error()+")")
+		} else {
+			rep.Failed = append(rep.Failed, "Автоматизация: "+err.Error())
+		}
 	} else {
 		rep.Applied = append(rep.Applied, "Автозапуск, фоновое обновление и авто-пинг")
 	}

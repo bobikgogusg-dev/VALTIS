@@ -201,15 +201,12 @@ const SIDEBAR_GROUPS: { group: string; items: { id: AdvTab; label: string; icon:
   },
 ]
 
-const ESSENTIAL_TABS = new Set<AdvTab>([
-  'security',
-  'tunnel',
-  'keyinfo',
-  'routing',
-  'split',
-  'custom',
-  'notifications',
-  'system',
+// 4 niche/admin tabs tucked under "Еще (4)" in Minimalist mode; all 14 essential user tabs stay immediately visible.
+const EXTRA_TABS = new Set<AdvTab>([
+  'connections',
+  'packets',
+  'shortcuts',
+  'provider',
 ])
 
 const VALID_TABS = new Set<AdvTab>(SIDEBAR_GROUPS.flatMap((g) => g.items.map((i) => i.id)))
@@ -220,18 +217,22 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ aboutRef, initialTab
     initialTab && VALID_TABS.has(initialTab as AdvTab) ? (initialTab as AdvTab) : 'security'
   const [tab, setTab] = useState<AdvTab>(normalizedInitial)
   const [selectedSubId, setSelectedSubId] = useState<string>(initialSubId || '')
-  const [showAllTabs, setShowAllTabs] = useState(false)
+  const [showExtraTabs, setShowExtraTabs] = useState<boolean>(() => EXTRA_TABS.has(normalizedInitial))
   const appearance = useAppearanceStore((s) => s.appearance)
   const { expanded: uiExpanded } = resolveInterface(appearance)
-  const fullNavigation = uiExpanded || showAllTabs
+  const extraRevealed = uiExpanded || showExtraTabs || EXTRA_TABS.has(tab)
   const visibleGroups = SIDEBAR_GROUPS.map((group) => ({
     ...group,
-    items: group.items.filter((item) => fullNavigation || ESSENTIAL_TABS.has(item.id) || item.id === tab),
+    items: group.items.filter((item) => uiExpanded || !EXTRA_TABS.has(item.id)),
   })).filter((group) => group.items.length > 0)
+  const extraItems = SIDEBAR_GROUPS.flatMap((group) => group.items).filter((item) => EXTRA_TABS.has(item.id))
 
   useEffect(() => {
     if (initialTab && VALID_TABS.has(initialTab as AdvTab)) {
       setTab(initialTab as AdvTab)
+      if (EXTRA_TABS.has(initialTab as AdvTab)) {
+        setShowExtraTabs(true)
+      }
     }
   }, [initialTab, navigationSeq])
 
@@ -269,7 +270,7 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ aboutRef, initialTab
   // Core protocol & system preferences
   const [protocolMode, setProtocolMode] = useState(settings?.protocolMode || 'native')
   const [preferredProto, setPreferredProto] = useState(settings?.preferredProto || 'valtis-aegis')
-  const [killSwitch, setKillSwitch] = useState(settings?.killSwitch ?? true)
+  const [killSwitch, setKillSwitch] = useState(settings?.killSwitch ?? false)
   const [batteryMode, setBatteryMode] = useState(settings?.batteryMode ?? false)
   const [closeToTray, setCloseToTray] = useState(settings?.closeToTray ?? true)
   const [proxyGuard, setProxyGuard] = useState(settings?.proxyGuard ?? true)
@@ -411,14 +412,17 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ aboutRef, initialTab
   }, [settings])
 
   const saveGeneralPatch = async (overrides: Partial<{ killSwitch: boolean; protocolMode: string; preferredProto: string; batteryMode: boolean; seed: number }>) => {
-    await patchSettings((fresh) => ({
+    const ok = await patchSettings((fresh) => ({
       ...fresh,
-      protocolMode: overrides.protocolMode ?? protocolMode,
-      preferredProto: overrides.preferredProto ?? preferredProto,
-      killSwitch: overrides.killSwitch ?? killSwitch,
-      batteryMode: overrides.batteryMode ?? batteryMode,
-      seed: overrides.seed ?? (Number(seed) || fresh.seed || 42),
+      ...(overrides.protocolMode !== undefined ? { protocolMode: overrides.protocolMode } : {}),
+      ...(overrides.preferredProto !== undefined ? { preferredProto: overrides.preferredProto } : {}),
+      ...(overrides.killSwitch !== undefined ? { killSwitch: overrides.killSwitch } : {}),
+      ...(overrides.batteryMode !== undefined ? { batteryMode: overrides.batteryMode } : {}),
+      ...(overrides.seed !== undefined ? { seed: overrides.seed } : {}),
     }))
+    if (!ok) {
+      pushToast({ kind: 'error', message: 'Не удалось сохранить настройки. Попробуйте снова.' })
+    }
   }
 
   const handleTestDraftCustomURL = async () => {
@@ -611,22 +615,45 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ aboutRef, initialTab
             </button>
           )
         })}
+        {!uiExpanded && extraRevealed && extraItems.map((item) => {
+          const Icon = item.icon
+          const active = tab === item.id
+          return (
+            <button
+              key={item.id}
+              type="button"
+              aria-current={active ? 'page' : undefined}
+              onClick={() => setTab(item.id)}
+              className={`vt-btn shrink-0 px-2.5 py-1.5 rounded-lg text-[11px] ${
+                active
+                  ? 'bg-[#171C24] text-[#F8FAFC] font-medium border border-valtis-cyan/35'
+                  : 'text-[#B8C6D8] hover:text-[#F8FAFC] bg-transparent border border-white/[0.06]'
+              }`}
+            >
+              <Icon
+                className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-valtis-cyan' : 'text-[#94A3B8]'}`}
+                strokeWidth={1.6}
+              />
+              <span>{item.label}</span>
+            </button>
+          )
+        })}
         {!uiExpanded && (
           <button
             type="button"
-            aria-expanded={showAllTabs}
-            onClick={() => setShowAllTabs((v) => !v)}
+            aria-expanded={extraRevealed}
+            onClick={() => setShowExtraTabs((v) => !v)}
             className="vt-btn shrink-0 px-2.5 py-1.5 rounded-lg text-[11px] text-[var(--valtis-primary)] border border-[rgb(var(--valtis-primary-rgb)/0.35)] bg-[rgb(var(--valtis-primary-rgb)/0.08)]"
           >
-            {showAllTabs ? (
+            {extraRevealed ? (
               <>
                 <ChevronUp className="w-3.5 h-3.5 shrink-0" strokeWidth={1.7} />
-                <span>Только основные</span>
+                <span>Скрыть доп. ({extraItems.length})</span>
               </>
             ) : (
               <>
                 <ChevronDown className="w-3.5 h-3.5 shrink-0" strokeWidth={1.7} />
-                <span>Все разделы (18)</span>
+                <span>Еще ({extraItems.length})</span>
               </>
             )}
           </button>
@@ -669,25 +696,52 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ aboutRef, initialTab
           </div>
         ))}
         {!uiExpanded && (
-          <div className="pt-2 border-t border-white/[0.08]">
+          <div className="pt-2 border-t border-white/[0.08] space-y-1">
             <button
               type="button"
-              aria-expanded={showAllTabs}
-              onClick={() => setShowAllTabs((v) => !v)}
+              aria-expanded={extraRevealed}
+              onClick={() => setShowExtraTabs((v) => !v)}
               className="vt-btn w-full justify-start px-2.5 py-2 rounded-lg text-xs text-[var(--valtis-primary)] hover:bg-[rgb(var(--valtis-primary-rgb)/0.10)] border border-[rgb(var(--valtis-primary-rgb)/0.28)]"
             >
-              {showAllTabs ? (
+              {extraRevealed ? (
                 <>
                   <ChevronUp className="w-4 h-4 shrink-0" strokeWidth={1.7} />
-                  <span className="truncate">Только основные</span>
+                  <span className="truncate">Скрыть доп. ({extraItems.length})</span>
                 </>
               ) : (
                 <>
                   <ChevronDown className="w-4 h-4 shrink-0" strokeWidth={1.7} />
-                  <span className="truncate">Все разделы (18)</span>
+                  <span className="truncate">Еще ({extraItems.length})</span>
                 </>
               )}
             </button>
+            {extraRevealed && (
+              <div className="space-y-0.5 pt-1">
+                {extraItems.map((item) => {
+                  const Icon = item.icon
+                  const active = tab === item.id
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      aria-current={active ? 'page' : undefined}
+                      onClick={() => setTab(item.id)}
+                      className={`vt-btn w-full justify-start px-2.5 py-2 rounded-lg text-xs ${
+                        active
+                          ? 'bg-[#171C24] text-[#F8FAFC] font-medium border border-white/10 shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_1px_3px_rgba(0,0,0,0.45)]'
+                          : 'text-[#B8C6D8] hover:text-[#F8FAFC] hover:bg-white/[0.04] border border-transparent'
+                      }`}
+                    >
+                      <Icon
+                        className={`w-4 h-4 shrink-0 ${active ? 'text-valtis-cyan' : 'text-[#94A3B8]'}`}
+                        strokeWidth={1.6}
+                      />
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            )}
           </div>
         )}
       </aside>
@@ -2392,7 +2446,7 @@ export const AdvancedPage: React.FC<AdvancedPageProps> = ({ aboutRef, initialTab
                 />
                 <div className="min-w-0">
                   <h3 id="vt-about-heading" className="text-xs font-semibold text-[#F1F5F9] break-words">
-                    О программе · {brand.name && brand.name !== 'VALTIS_NEXT' ? brand.name : 'VALTIS'} {version} · BETA-TEST
+                    О программе · {brand.name && brand.name !== 'VALTIS_NEXT' ? brand.name : 'VALTIS'} {version} · BETA
                   </h3>
                   <p className="mt-1 font-mono text-[11px] leading-4 text-[#B8C6D8]">
                     GPL-3.0 · sing-box 1.14.9 + Xray 26.11.9 · Windows / Linux / macOS

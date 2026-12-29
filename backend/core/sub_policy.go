@@ -216,24 +216,24 @@ func parseOwnerPolicyMetadata(pickMeta func(...string) string, sub *Subscription
 	hasAny := false
 
 	// 1. Ping directives & lock
-	if raw := pickMeta("ping-mode", "x-valtis-ping-mode", "quick-ping-mode"); raw != "" {
+	if raw := pickMeta("ping-mode", "x-valtis-ping-mode", "valtis-ping-mode", "quick-ping-mode"); raw != "" {
 		op.PingMode = normalizeOptionalPingMode(raw)
 		hasAny = true
 	}
-	if raw := pickMeta("ping-endpoint", "x-valtis-ping-endpoint", "ping-url", "x-valtis-ping-url", "custom-ping-url"); raw != "" {
+	if raw := pickMeta("ping-endpoint", "x-valtis-ping-endpoint", "valtis-ping-endpoint", "ping-url", "x-valtis-ping-url", "valtis-ping-url", "custom-ping-url"); raw != "" {
 		allowLB := probe.IsLoopbackProbeURLAllowedForTest()
 		if clean, err := probe.ValidateProbeURL(raw, false, allowLB); err == nil && clean != "" {
 			op.PingEndpoint = clean
 			hasAny = true
 		}
 	}
-	if raw := pickMeta("lock-ping-settings", "x-valtis-lock-ping", "lock-ping"); raw != "" {
+	if raw := pickMeta("lock-ping-settings", "x-valtis-lock-ping", "valtis-lock-ping", "lock-ping"); raw != "" {
 		if v, ok := parseMetaBool(raw); ok && v {
 			op.LockPing = true
 			hasAny = true
 		}
 	}
-	if reason := pickMeta("lock-ping-reason", "x-valtis-lock-ping-reason"); reason != "" {
+	if reason := pickMeta("lock-ping-reason", "x-valtis-lock-ping-reason", "valtis-lock-ping-reason"); reason != "" {
 		op.LockPingReason = sanitizeMetadataText(reason, 512)
 		hasAny = true
 	}
@@ -243,25 +243,25 @@ func parseOwnerPolicyMetadata(pickMeta func(...string) string, sub *Subscription
 		op.RoutingProfile = sub.RoutingProfile
 		hasAny = true
 	}
-	if raw := pickMeta("lock-routing-settings", "x-valtis-lock-routing", "lock-routing"); raw != "" {
+	if raw := pickMeta("lock-routing-settings", "x-valtis-lock-routing", "valtis-lock-routing", "lock-routing"); raw != "" {
 		if v, ok := parseMetaBool(raw); ok && v {
 			op.LockRouting = true
 			hasAny = true
 		}
 	}
-	if reason := pickMeta("lock-routing-reason", "x-valtis-lock-routing-reason"); reason != "" {
+	if reason := pickMeta("lock-routing-reason", "x-valtis-lock-routing-reason", "valtis-lock-routing-reason"); reason != "" {
 		op.LockRoutingReason = sanitizeMetadataText(reason, 512)
 		hasAny = true
 	}
 
 	// 3. DNS directives & lock
-	if raw := pickMeta("dns-mode", "x-valtis-dns-mode"); raw != "" {
+	if raw := pickMeta("dns-mode", "x-valtis-dns-mode", "valtis-dns-mode"); raw != "" {
 		if m := normalizeDNSModeValue(raw); m != "" {
 			op.DNSMode = m
 			hasAny = true
 		}
 	}
-	if raw := pickMeta("dns-custom", "x-valtis-dns-custom", "custom-dns"); raw != "" {
+	if raw := pickMeta("dns-custom", "x-valtis-dns-custom", "valtis-dns-custom", "custom-dns"); raw != "" {
 		cand := sanitizeMetadataText(raw, 256)
 		if cand != "" {
 			candCfg := dnsconfig.DefaultConfig()
@@ -273,37 +273,37 @@ func parseOwnerPolicyMetadata(pickMeta func(...string) string, sub *Subscription
 			}
 		}
 	}
-	if raw := pickMeta("lock-dns-settings", "x-valtis-lock-dns", "lock-dns"); raw != "" {
+	if raw := pickMeta("lock-dns-settings", "x-valtis-lock-dns", "valtis-lock-dns", "lock-dns"); raw != "" {
 		if v, ok := parseMetaBool(raw); ok && v {
 			op.LockDNS = true
 			hasAny = true
 		}
 	}
-	if reason := pickMeta("lock-dns-reason", "x-valtis-lock-dns-reason"); reason != "" {
+	if reason := pickMeta("lock-dns-reason", "x-valtis-lock-dns-reason", "valtis-lock-dns-reason"); reason != "" {
 		op.LockDNSReason = sanitizeMetadataText(reason, 512)
 		hasAny = true
 	}
 
 	// 4. Tunnel directives & lock
-	if raw := pickMeta("tunnel-mode", "x-valtis-tunnel-mode"); raw != "" {
+	if raw := pickMeta("tunnel-mode", "x-valtis-tunnel-mode", "valtis-tunnel-mode"); raw != "" {
 		if m := normalizeTunnelModeValue(raw); m != "" {
 			op.TunnelMode = m
 			hasAny = true
 		}
 	}
-	if raw := pickMeta("lock-tunnel-settings", "x-valtis-lock-tunnel", "lock-tunnel"); raw != "" {
+	if raw := pickMeta("lock-tunnel-settings", "x-valtis-lock-tunnel", "valtis-lock-tunnel", "lock-tunnel"); raw != "" {
 		if v, ok := parseMetaBool(raw); ok && v {
 			op.LockTunnel = true
 			hasAny = true
 		}
 	}
-	if reason := pickMeta("lock-tunnel-reason", "x-valtis-lock-tunnel-reason"); reason != "" {
+	if reason := pickMeta("lock-tunnel-reason", "x-valtis-lock-tunnel-reason", "valtis-lock-tunnel-reason"); reason != "" {
 		op.LockTunnelReason = sanitizeMetadataText(reason, 512)
 		hasAny = true
 	}
 
 	// 5. Auto-refresh directives & lock
-	if raw := pickMeta("auto-refresh", "x-valtis-auto-refresh", "sub-auto-update"); raw != "" {
+	if raw := pickMeta("auto-refresh", "x-valtis-auto-refresh", "valtis-auto-refresh", "sub-auto-update"); raw != "" {
 		if v, ok := parseMetaBool(raw); ok {
 			cp := v
 			op.AutoUpdateEnabled = &cp
@@ -314,20 +314,20 @@ func parseOwnerPolicyMetadata(pickMeta func(...string) string, sub *Subscription
 		op.UpdateIntervalHours = sub.UpdateIntervalHours
 		hasAny = true
 	}
-	if raw := pickMeta("lock-auto-refresh", "x-valtis-lock-auto-refresh", "lock-auto"); raw != "" {
+	if raw := pickMeta("lock-auto-refresh", "x-valtis-lock-auto-refresh", "valtis-lock-auto-refresh", "lock-auto"); raw != "" {
 		if v, ok := parseMetaBool(raw); ok && v {
 			op.LockAutoRefresh = true
 			hasAny = true
 		}
 	}
-	if reason := pickMeta("lock-auto-refresh-reason", "x-valtis-lock-auto-refresh-reason"); reason != "" {
+	if reason := pickMeta("lock-auto-refresh-reason", "x-valtis-lock-auto-refresh-reason", "valtis-lock-auto-refresh-reason"); reason != "" {
 		op.LockAutoRefreshReason = sanitizeMetadataText(reason, 512)
 		hasAny = true
 	}
 
 	// 6. Optional numeric interval fallback if header used custom alias
 	if op.UpdateIntervalHours == 0 {
-		if raw := pickMeta("update-interval-hours", "x-valtis-interval-hours"); raw != "" {
+		if raw := pickMeta("update-interval-hours", "x-valtis-interval-hours", "valtis-interval-hours"); raw != "" {
 			if hrs, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && hrs >= 1 && hrs <= 168 {
 				op.UpdateIntervalHours = hrs
 				sub.UpdateIntervalHours = hrs
@@ -362,53 +362,53 @@ func parseOwnerPolicyMetadata(pickMeta func(...string) string, sub *Subscription
 		}
 		return false
 	}
-	if parseLockOrAllow([]string{"lock-export", "x-valtis-lock-export"}, []string{"allow-export", "x-valtis-allow-export"}) {
+	if parseLockOrAllow([]string{"lock-export", "x-valtis-lock-export", "valtis-lock-export"}, []string{"allow-export", "x-valtis-allow-export", "valtis-allow-export"}) {
 		op.LockExport = true
 		hasAny = true
 	}
-	if r := pickMeta("lock-export-reason", "x-valtis-lock-export-reason"); r != "" {
+	if r := pickMeta("lock-export-reason", "x-valtis-lock-export-reason", "valtis-lock-export-reason"); r != "" {
 		op.LockExportReason = sanitizeMetadataText(r, 512)
 		hasAny = true
 	}
-	if parseLockOrAllow([]string{"lock-speedtest", "x-valtis-lock-speedtest"}, []string{"allow-speedtest", "x-valtis-allow-speedtest"}) {
+	if parseLockOrAllow([]string{"lock-speedtest", "x-valtis-lock-speedtest", "valtis-lock-speedtest"}, []string{"allow-speedtest", "x-valtis-allow-speedtest", "valtis-allow-speedtest"}) {
 		op.LockSpeedTest = true
 		hasAny = true
 	}
-	if r := pickMeta("lock-speedtest-reason", "x-valtis-lock-speedtest-reason"); r != "" {
+	if r := pickMeta("lock-speedtest-reason", "x-valtis-lock-speedtest-reason", "valtis-lock-speedtest-reason"); r != "" {
 		op.LockSpeedTestReason = sanitizeMetadataText(r, 512)
 		hasAny = true
 	}
-	if parseLockOrAllow([]string{"lock-customization", "x-valtis-lock-customization", "lock-location-edit"}, []string{"allow-customization", "x-valtis-allow-customization"}) {
+	if parseLockOrAllow([]string{"lock-customization", "x-valtis-lock-customization", "valtis-lock-customization", "lock-location-edit"}, []string{"allow-customization", "x-valtis-allow-customization", "valtis-allow-customization"}) {
 		op.LockCustomization = true
 		hasAny = true
 	}
-	if r := pickMeta("lock-customization-reason", "x-valtis-lock-customization-reason"); r != "" {
+	if r := pickMeta("lock-customization-reason", "x-valtis-lock-customization-reason", "valtis-lock-customization-reason"); r != "" {
 		op.LockCustomizationReason = sanitizeMetadataText(r, 512)
 		hasAny = true
 	}
-	if parseLockOrAllow([]string{"lock-autoswitch", "x-valtis-lock-autoswitch"}, []string{"allow-autoswitch", "x-valtis-allow-autoswitch"}) {
+	if parseLockOrAllow([]string{"lock-autoswitch", "x-valtis-lock-autoswitch", "valtis-lock-autoswitch"}, []string{"allow-autoswitch", "x-valtis-allow-autoswitch", "valtis-allow-autoswitch"}) {
 		op.LockAutoSwitch = true
 		hasAny = true
 	}
-	if r := pickMeta("lock-autoswitch-reason", "x-valtis-lock-autoswitch-reason"); r != "" {
+	if r := pickMeta("lock-autoswitch-reason", "x-valtis-lock-autoswitch-reason", "valtis-lock-autoswitch-reason"); r != "" {
 		op.LockAutoSwitchReason = sanitizeMetadataText(r, 512)
 		hasAny = true
 	}
-	if parseLockOrAllow([]string{"lock-split", "x-valtis-lock-split", "lock-split-tunneling"}, []string{"allow-split-tunneling", "x-valtis-allow-split"}) {
+	if parseLockOrAllow([]string{"lock-split", "x-valtis-lock-split", "valtis-lock-split", "lock-split-tunneling", "valtis-lock-split-tunneling"}, []string{"allow-split-tunneling", "x-valtis-allow-split", "valtis-allow-split"}) {
 		op.LockSplitTunneling = true
 		hasAny = true
 	}
-	if r := pickMeta("lock-split-reason", "x-valtis-lock-split-reason"); r != "" {
+	if r := pickMeta("lock-split-reason", "x-valtis-lock-split-reason", "valtis-lock-split-reason"); r != "" {
 		op.LockSplitTunnelingReason = sanitizeMetadataText(r, 512)
 		hasAny = true
 	}
-	if raw := pickMeta("lock-updates-hide", "x-valtis-lock-updates-hide", "force-updates"); raw != "" {
+	if raw := pickMeta("lock-updates-hide", "x-valtis-lock-updates-hide", "valtis-lock-updates-hide", "force-updates"); raw != "" {
 		if v, ok := parseMetaBool(raw); ok && v {
 			op.LockUpdatesHide = true
 			hasAny = true
 		}
 	}
-	if raw := pickMeta("allowed-protocols", "x-valtis-allowed-protocols"); raw != "" {
+	if raw := pickMeta("allowed-protocols", "x-valtis-allowed-protocols", "valtis-allowed-protocols"); raw != "" {
 		seenP := make(map[string]bool)
 		var protos []string
 		for _, tok := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ';' || r == ' ' }) {
@@ -794,6 +794,28 @@ func (s *CoreService) isSubSpeedTestLockedLocked(subID string) (bool, string) {
 		reason = fmt.Sprintf("Владелец ключа «%s» отключил тест скорости (Speed Test 100 КБ) для экономии трафика/нагрузки.", subOwnerDisplayName(*sub))
 	}
 	return true, reason
+}
+
+func (s *CoreService) isSubSplitTunnelingLockedLocked(subID string) (bool, string) {
+	sub := s.findSubByIDLocked(subID)
+	if sub == nil || sub.OwnerPolicy == nil {
+		return false, ""
+	}
+	if sub.OwnerPolicy.LockSplitTunneling {
+		reason := sub.OwnerPolicy.LockSplitTunnelingReason
+		if reason == "" {
+			reason = fmt.Sprintf("Владелец ключа «%s» запретил Split Tunneling для этой подписки.", subOwnerDisplayName(*sub))
+		}
+		return true, reason
+	}
+	if sub.OwnerPolicy.LockRouting {
+		reason := sub.OwnerPolicy.LockRoutingReason
+		if reason == "" {
+			reason = fmt.Sprintf("Владелец ключа «%s» зафиксировал маршрутизацию (Split Tunneling отключен).", subOwnerDisplayName(*sub))
+		}
+		return true, reason
+	}
+	return false, ""
 }
 
 func (s *CoreService) isSubAutoSwitchLockedLocked(subID string) (bool, string) {
@@ -1328,6 +1350,12 @@ func (s *CoreService) effectiveRoutingForSubLocked(subID string) string {
 	for _, sub := range s.subscriptions {
 		if sub.ID == subID {
 			eff := resolveEffectiveSubPolicy(global, sub)
+			locked := sub.OwnerPolicy != nil && sub.OwnerPolicy.LockRouting
+			if locked && eff.RoutingProfile != "" {
+				// P0-09: ALWAYS return the owner-locked profile explicitly even when equal to global
+				// so callers never mistake "" for unlocked or fall back to Smart when Global is locked!
+				return eff.RoutingProfile
+			}
 			if eff.RoutingProfile != "" && eff.RoutingProfile != global.RoutingProfile {
 				return eff.RoutingProfile
 			}

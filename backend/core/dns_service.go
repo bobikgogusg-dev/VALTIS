@@ -1,6 +1,10 @@
 package core
 
-import "valtis-next/backend/dnsconfig"
+import (
+	"errors"
+
+	"valtis-next/backend/dnsconfig"
+)
 
 func (s *CoreService) ensureDNSManager() {
 	s.mu.Lock()
@@ -34,6 +38,12 @@ func (s *CoreService) UpdateDNSConfig(cfg dnsconfig.Config) (dnsconfig.Config, e
 	defer s.dnsOpMu.Unlock()
 
 	s.ensureDNSManager()
+	s.mu.RLock()
+	maxAnon := s.isMaxAnonymityActiveLocked()
+	s.mu.RUnlock()
+	if maxAnon && (cfg.Mode == dnsconfig.ModeDefault || cfg.RUDirectDNS) {
+		return s.dnsMgr.Config(), errors.New("в режиме Максимальной анонимности запрещен системный DNS и обход DNS для РФ; переключите режим в Настройках -> Безопасность")
+	}
 	prev := s.dnsMgr.Config()
 	updated, err := s.dnsMgr.Update(cfg)
 	if err != nil {

@@ -28,11 +28,23 @@ export const SplitTunnelTab: React.FC = () => {
   const profiles = useServersStore((s) => s.profiles)
   const subscriptions = useServersStore((s) => s.subscriptions)
   const activeProfileId = useServersStore((s) => s.activeProfileId)
-  const activeOwnerRoutingLocked = useMemo(() => {
+  const activeOwnerSplitLock = useMemo(() => {
     const p = profiles.find((x) => x.id === activeProfileId)
-    if (!p?.subId) return false
+    if (!p?.subId) return { locked: false, reason: '' }
     const sub = subscriptions.find((s) => s.id === p.subId)
-    return Boolean(sub?.ownerPolicy?.lockRouting)
+    if (sub?.ownerPolicy?.lockSplitTunneling) {
+      return {
+        locked: true,
+        reason: sub.ownerPolicy.lockSplitTunnelingReason || 'Владелец подписки запретил Split Tunneling',
+      }
+    }
+    if (sub?.ownerPolicy?.lockRouting) {
+      return {
+        locked: true,
+        reason: sub.ownerPolicy.lockRoutingReason || 'Владелец подписки зафиксировал маршрутизацию (Split Tunneling отключен)',
+      }
+    }
+    return { locked: false, reason: '' }
   }, [profiles, subscriptions, activeProfileId])
 
   const load = useCallback(async () => {
@@ -80,7 +92,7 @@ export const SplitTunnelTab: React.FC = () => {
     return procs.filter((p) => p.name.toLowerCase().includes(q))
   }, [procs, query])
 
-  const effectiveLocked = Boolean(cfg?.locked || activeOwnerRoutingLocked)
+  const effectiveLocked = Boolean(cfg?.locked || activeOwnerSplitLock.locked)
 
   const toggleProc = (name: string) => {
     if (!cfg || effectiveLocked) return
@@ -145,7 +157,7 @@ export const SplitTunnelTab: React.FC = () => {
             <span>Split Tunneling (Windows WFP ALE_APP_ID + sing-box)</span>
             {effectiveLocked && (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/35 text-amber-200 text-[10px] font-mono">
-                <Lock className="w-3 h-3" /> {cfg.locked ? 'Provider locked' : 'Заблокировано владельцем подписки'}
+                <Lock className="w-3 h-3" /> {cfg.locked ? 'Provider locked' : activeOwnerSplitLock.reason}
               </span>
             )}
           </div>

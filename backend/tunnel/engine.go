@@ -31,6 +31,7 @@ func (e *ConflictError) Error() string { return e.Message }
 // enforces Provider Policy, checks port/TUN conflicts, builds sing-box inbounds, and manages WinINET System Proxy.
 type Engine struct {
 	mu               sync.Mutex
+	proxyOpMu        sync.Mutex
 	cfg              TunnelConfig
 	policy           ProviderPolicy
 	sysProxy         *SystemProxyManager
@@ -44,6 +45,7 @@ type Engine struct {
 	lastConflict     *ConflictError
 	proxyGuard       bool
 	guardStop        chan struct{}
+	guardGen         uint64
 	guardTargetAddr  string
 
 	// Injectable probes for deterministic testing without touching host NICs or sockets.
@@ -489,6 +491,8 @@ func (e *Engine) checkProviderPolicyLocked(mode TunnelMode) *ConflictError {
 
 // ApplyPostStart activates OS-side state (e.g. WinINET System Proxy) after sing-box binds cleanly.
 func (e *Engine) ApplyPostStart(eff TunnelConfig, killSwitchRequested bool) error {
+	e.proxyOpMu.Lock()
+	defer e.proxyOpMu.Unlock()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -561,9 +565,11 @@ func (e *Engine) SetProxyGuardEnabled(enabled bool) {
 func (e *Engine) startProxyGuardLocked(addr string) {
 	e.stopProxyGuardLocked()
 	e.guardTargetAddr = addr
+	e.guardGen++
+	gen := e.guardGen
 	stopCh := make(chan struct{})
 	e.guardStop = stopCh
-	go func(target string, stop chan struct{}) {
+	go func(target string, stop chan struct{}, expectedGen uint64) {
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
 		for {
@@ -571,29 +577,34 @@ func (e *Engine) startProxyGuardLocked(addr string) {
 			case <-stop:
 				return
 			case <-ticker.C:
-				// Snapshot state under e.mu, then execute OS VerifyLive/Apply OUTSIDE e.mu so slow macOS/Linux tools never stall UI!
+				// Serialize all WinINET VerifyLive/Apply calls under proxyOpMu (ALWAYS acquired BEFORE e.mu)
+				// so Stop() can NEVER race with a late Guard Apply() re-enabling a dead loopback proxy!
+				e.proxyOpMu.Lock()
 				e.mu.Lock()
 				policyOK := (!e.policy.Locked || e.activeMode == e.cfg.Mode) && e.policy.IsAllowed(e.activeMode)
-				stillActive := e.guardStop == stop && e.active && e.proxyGuard && e.guardTargetAddr == target && policyOK
+				stillActive := e.guardGen == expectedGen && e.guardStop == stop && e.active && e.proxyGuard && e.guardTargetAddr == target && policyOK
 				sp := e.sysProxy
 				e.mu.Unlock()
 				if !stillActive {
+					e.proxyOpMu.Unlock()
 					return
 				}
 				if sp != nil && !sp.VerifyLive(target) {
 					e.mu.Lock()
-					stillOK := e.guardStop == stop && e.active && e.proxyGuard && e.guardTargetAddr == target
+					stillOK := e.guardGen == expectedGen && e.guardStop == stop && e.active && e.proxyGuard && e.guardTargetAddr == target
 					e.mu.Unlock()
 					if stillOK {
 						_ = sp.Apply(target)
 					}
 				}
+				e.proxyOpMu.Unlock()
 			}
 		}
-	}(addr, stopCh)
+	}(addr, stopCh, gen)
 }
 
 func (e *Engine) stopProxyGuardLocked() {
+	e.guardGen++
 	if e.guardStop != nil {
 		close(e.guardStop)
 		e.guardStop = nil
@@ -602,6 +613,9 @@ func (e *Engine) stopProxyGuardLocked() {
 
 // Stop tears down OS-side proxy state (guaranteed WinINET restore!) and resets active tracking.
 func (e *Engine) Stop() error {
+	// Acquire proxyOpMu BEFORE e.mu to match Guard lock order and guarantee no in-flight Guard Apply runs after Restore!
+	e.proxyOpMu.Lock()
+	defer e.proxyOpMu.Unlock()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.stopProxyGuardLocked()

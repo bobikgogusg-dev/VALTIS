@@ -141,6 +141,7 @@ type wfpAPI struct {
 	isElevated     func() bool
 	engineOpen     func(session *fwpmSession0) (uintptr, uint32)
 	engineClose    func(handle uintptr)
+	engineCloseRC  func(handle uintptr) uint32
 	subLayerAdd    func(handle uintptr, sl *fwpmSubLayer0) uint32
 	subLayerDelete func(handle uintptr, key *windows.GUID)
 	filterAdd      func(handle uintptr, flt *fwpmFilter0) (uint64, uint32)
@@ -167,6 +168,10 @@ func realWFPAPI() wfpAPI {
 		},
 		engineClose: func(handle uintptr) {
 			_, _, _ = procFwpmEngineClose0.Call(handle)
+		},
+		engineCloseRC: func(handle uintptr) uint32 {
+			r, _, _ := procFwpmEngineClose0.Call(handle)
+			return uint32(r)
 		},
 		subLayerAdd: func(handle uintptr, sl *fwpmSubLayer0) uint32 {
 			r, _, _ := procFwpmSubLayerAdd0.Call(handle, uintptr(unsafe.Pointer(sl)), 0)
@@ -440,29 +445,60 @@ func (w *WFPFirewallBackend) InstallKillSwitch(allowedServerIP string, tunInterf
 	return nil
 }
 
-// RemoveKillSwitch deletes all installed WFP filters and closes the WFP session cleanly.
+// RemoveKillSwitch deletes all installed WFP filters and closes the WFP session cleanly,
+// propagating any Win32 WFP error instead of falsely reporting success.
 func (w *WFPFirewallBackend) RemoveKillSwitch() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.removeLocked()
-	return nil
+	return w.removeLockedErr()
 }
 
 func (w *WFPFirewallBackend) removeLocked() {
+	_ = w.removeLockedErr()
+}
+
+func (w *WFPFirewallBackend) removeLockedErr() error {
 	if w.engineHandle == 0 {
-		return
+		return nil
 	}
+	var firstErr error
+	var remaining []uint64
 	// Delete filters in reverse order so BLOCK-ALL rules are removed BEFORE PERMIT rules.
 	for i := len(w.filterIDs) - 1; i >= 0; i-- {
-		w.api.filterDelete(w.engineHandle, w.filterIDs[i])
+		id := w.filterIDs[i]
+		if w.api.filterDeleteRC != nil {
+			rc := w.api.filterDeleteRC(w.engineHandle, id)
+			if rc != 0 && rc != fwpErrFilterNotFound {
+				if firstErr == nil {
+					firstErr = fmt.Errorf("wfp: FwpmFilterDeleteById0(%d) failed: 0x%08x", id, rc)
+				}
+				remaining = append(remaining, id)
+			}
+		} else if w.api.filterDelete != nil {
+			w.api.filterDelete(w.engineHandle, id)
+		}
 	}
-	w.filterIDs = nil
+	w.filterIDs = remaining
 	if w.subLayerUp {
 		w.api.subLayerDelete(w.engineHandle, &valtisSubLayerKey)
 		w.subLayerUp = false
 	}
-	w.api.engineClose(w.engineHandle)
+	if w.api.engineCloseRC != nil {
+		rc := w.api.engineCloseRC(w.engineHandle)
+		if rc != 0 {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("wfp: FwpmEngineClose0 failed: 0x%08x", rc)
+			}
+			// Keep handle non-zero on close failure so retry remains possible.
+			return firstErr
+		}
+	} else if w.api.engineClose != nil {
+		w.api.engineClose(w.engineHandle)
+	}
 	w.engineHandle = 0
+	// Closing the dynamic WFP session deletes any dynamic filters on success.
+	w.filterIDs = nil
+	return firstErr
 }
 
 func (w *WFPFirewallBackend) addPermitLoopbackFlagLocked(label string, layer windows.GUID, weight uint8) error {

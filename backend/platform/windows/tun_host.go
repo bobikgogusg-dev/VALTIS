@@ -176,9 +176,10 @@ func (h *SingBoxTUNHost) stopLocked() error {
 	if h.inst != nil {
 		inst := h.inst
 		done := make(chan struct{})
+		closeErrCh := make(chan error, 1)
 		h.closingDone = done
 		go func() {
-			_ = inst.Close()
+			closeErrCh <- inst.Close()
 			close(done)
 		}()
 		select {
@@ -186,6 +187,9 @@ func (h *SingBoxTUNHost) stopLocked() error {
 			h.closingDone = nil
 			h.inst = nil
 			h.iface = ""
+			if cerr := <-closeErrCh; cerr != nil {
+				return fmt.Errorf("tun-host close adapter: %w", cerr)
+			}
 		case <-time.After(8 * time.Second):
 			// Keep ownership marked busy until inst.Close() finishes so StartTUN cannot create a duplicate valtis-tun0!
 			return errors.New("tun-host stop timed out waiting for Wintun adapter release")

@@ -37,7 +37,7 @@ type NotificationSettings struct {
 	NotifySubscription bool              `json:"notifySubscription"`
 	NotifyDegradation  bool              `json:"notifyDegradation"`
 	SoundPreset        string            `json:"soundPreset,omitempty"`      // "glass" (default) | "soft" | "minimal" | "tech" | "classic" | "silent"
-	SoundVolume        int               `json:"soundVolume,omitempty"`      // 0..100 (default 75)
+	SoundVolume        int               `json:"soundVolume"`                // 0..100 (default 70; no omitempty so 0% persists cleanly)
 	CustomSounds       map[string]string `json:"customSounds,omitempty"`     // event -> stored filename in <storageDir>/sounds/
 	ToastPosition      string            `json:"toastPosition,omitempty"`    // "bottom-right" | "top-right" | "bottom-left" | "top-left"
 	ToastDurationSec   int               `json:"toastDurationSec,omitempty"` // 2..10 (default 4)
@@ -369,7 +369,7 @@ func (s *CoreService) shouldSendNativeLocked(kind string) bool {
 	if s.notifyCfg.DoNotDisturb {
 		return false
 	}
-	if !s.notifyCfg.WindowsNative || !s.notifyCfg.TrayNotifications {
+	if !s.notifyCfg.WindowsNative {
 		return false
 	}
 	switch strings.ToLower(strings.TrimSpace(kind)) {

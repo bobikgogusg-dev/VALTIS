@@ -26,7 +26,19 @@ interface ConnectionStore {
   refreshKillSwitchService: () => Promise<void>
 }
 
-let connOpSeq = 0
+let commandSeq = 0
+let pollSeq = 0
+
+function resolveConnectedProfileId(
+  statusState: string,
+  metrics: Metrics | null | undefined,
+  fallbackId: string,
+): string {
+  const keepId = statusState === 'CONNECTED' || statusState === 'CONNECTING' || statusState === 'RECONNECTING'
+  if (!keepId) return ''
+  const fromBackend = (metrics as (Metrics & { runningProfileId?: string }) | null | undefined)?.runningProfileId
+  return fromBackend || fallbackId
+}
 
 export const useConnectionStore = create<ConnectionStore>((set, get) => ({
   status: null,
@@ -38,40 +50,43 @@ export const useConnectionStore = create<ConnectionStore>((set, get) => ({
   error: '',
 
   sync: async () => {
-    const seq = ++connOpSeq
+    const startCmd = commandSeq
+    const seq = ++pollSeq
     try {
       const [status, metrics, killSwitchService] = await Promise.all([
         GetState(),
         GetMetrics(),
         GetKillSwitchServiceStatus(),
       ])
-      if (seq !== connOpSeq) return
+      // Never overwrite state from a poll that started before a connect/disconnect command or newer poll
+      if (startCmd !== commandSeq || seq !== pollSeq || get().busy) return
       const st = status?.state || 'IDLE'
-      const keepId = st === 'CONNECTED' || st === 'CONNECTING' || st === 'RECONNECTING'
       set({
         status,
         metrics,
         killSwitchService,
-        connectedProfileId: keepId ? get().connectedProfileId : '',
+        connectedProfileId: resolveConnectedProfileId(st, metrics, get().connectedProfileId),
         error: '',
       })
     } catch (e: unknown) {
-      if (seq !== connOpSeq) return
+      if (startCmd !== commandSeq || seq !== pollSeq || get().busy) return
       set({ error: e instanceof Error ? e.message : String(e) })
     }
   },
 
   syncLive: async () => {
-    const seq = connOpSeq
+    if (get().busy) return
+    const startCmd = commandSeq
+    const seq = ++pollSeq
     try {
       const [status, metrics] = await Promise.all([GetState(), GetMetrics()])
-      if (seq !== connOpSeq) return
+      // Stale poll started before a Disconnect/Connect command MUST NEVER flip IDLE back to CONNECTED!
+      if (startCmd !== commandSeq || seq !== pollSeq || get().busy) return
       const st = status?.state || 'IDLE'
-      const keepId = st === 'CONNECTED' || st === 'CONNECTING' || st === 'RECONNECTING'
       set({
         status,
         metrics,
-        connectedProfileId: keepId ? get().connectedProfileId : '',
+        connectedProfileId: resolveConnectedProfileId(st, metrics, get().connectedProfileId),
       })
     } catch {
       // Preserve last known live snapshot on transient poll errors
@@ -79,72 +94,66 @@ export const useConnectionStore = create<ConnectionStore>((set, get) => ({
   },
 
   connect: async (uriOrId: string) => {
-    const seq = ++connOpSeq
+    const seq = ++commandSeq
     set({ busy: true, error: '', connectedProfileId: uriOrId })
+    let nextErr = ''
+    let nextMetrics = get().metrics
     try {
-      const metrics = await StartProfile(uriOrId)
+      nextMetrics = await StartProfile(uriOrId)
+    } catch (e: unknown) {
+      nextErr = e instanceof Error ? e.message : String(e)
+      nextMetrics = await GetMetrics().catch(() => get().metrics)
+    }
+    try {
       const [status, killSwitchService] = await Promise.all([
         GetState().catch(() => get().status),
         GetKillSwitchServiceStatus().catch(() => get().killSwitchService),
       ])
-      if (seq !== connOpSeq) return
+      if (seq !== commandSeq) return
       const st = status?.state || 'IDLE'
-      const keepId = st === 'CONNECTED' || st === 'CONNECTING' || st === 'RECONNECTING'
+      const fallbackId = nextErr ? get().connectedProfileId : uriOrId
       set({
         status,
-        metrics,
+        metrics: nextMetrics,
         killSwitchService,
-        connectedProfileId: keepId ? uriOrId : '',
-        busy: false,
-        error: '',
+        connectedProfileId: resolveConnectedProfileId(st, nextMetrics, fallbackId),
+        error: nextErr,
       })
-    } catch (e: unknown) {
-      const [status, metrics, killSwitchService] = await Promise.all([
-        GetState().catch(() => get().status),
-        GetMetrics().catch(() => get().metrics),
-        GetKillSwitchServiceStatus().catch(() => get().killSwitchService),
-      ])
-      if (seq !== connOpSeq) return
-      const st = status?.state || 'IDLE'
-      const keepId = st === 'CONNECTED' || st === 'CONNECTING' || st === 'RECONNECTING'
-      set({
-        status,
-        metrics,
-        killSwitchService,
-        connectedProfileId: keepId ? get().connectedProfileId : '',
-        busy: false,
-        error: e instanceof Error ? e.message : String(e),
-      })
+    } finally {
+      if (seq === commandSeq) {
+        set({ busy: false })
+      }
     }
   },
 
   disconnect: async () => {
-    const seq = ++connOpSeq
+    const seq = ++commandSeq
     set({ busy: true, error: '' })
+    let nextErr = ''
     try {
       await Stop()
-      const [status, metrics, killSwitchService] = await Promise.all([
-        GetState().catch(() => get().status),
-        GetMetrics().catch(() => get().metrics),
-        GetKillSwitchServiceStatus().catch(() => get().killSwitchService),
-      ])
-      if (seq !== connOpSeq) return
-      set({ status, metrics, killSwitchService, connectedProfileId: '', busy: false, error: '' })
     } catch (e: unknown) {
+      nextErr = e instanceof Error ? e.message : String(e)
+    }
+    try {
       const [status, metrics, killSwitchService] = await Promise.all([
         GetState().catch(() => get().status),
         GetMetrics().catch(() => get().metrics),
         GetKillSwitchServiceStatus().catch(() => get().killSwitchService),
       ])
-      if (seq !== connOpSeq) return
+      if (seq !== commandSeq) return
+      const st = status?.state || 'IDLE'
       set({
         status,
         metrics,
         killSwitchService,
-        connectedProfileId: '',
-        busy: false,
-        error: e instanceof Error ? e.message : String(e),
+        connectedProfileId: resolveConnectedProfileId(st, metrics, ''),
+        error: nextErr,
       })
+    } finally {
+      if (seq === commandSeq) {
+        set({ busy: false })
+      }
     }
   },
 

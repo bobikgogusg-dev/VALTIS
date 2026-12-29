@@ -13,7 +13,10 @@ import (
 	"valtis-next/backend/secretstore"
 )
 
-const DeletedRetention = 7 * 24 * time.Hour
+const (
+	DeletedRetention       = 7 * 24 * time.Hour
+	MaxDeletedArchiveItems = 120
+)
 
 // LocationOverride stores local rename, tags, and group folder surviving subscription refreshes (Invariant #16).
 type LocationOverride struct {
@@ -27,6 +30,7 @@ type DeletedLocation struct {
 	ID           string    `json:"id"`
 	SubID        string    `json:"subId,omitempty"`
 	HideServerIP bool      `json:"hideServerIp,omitempty"`
+	LockExport   bool      `json:"lockExport,omitempty"`
 	Name         string    `json:"name"`
 	Protocol     string    `json:"protocol"`
 	Address      string    `json:"address"`
@@ -249,11 +253,39 @@ func (s *Store) ArchiveDeleted(items []DeletedLocation) error {
 		}
 		s.deleted[item.ID] = item
 	}
+	s.capDeletedArchiveLocked()
 	if err := s.saveDeletedLocked(); err != nil {
 		s.deleted = prevDeleted
 		return err
 	}
 	return nil
+}
+
+// capDeletedArchiveLocked bounds deleted_cache.json to the most recent MaxDeletedArchiveItems entries
+// so repeated subscription refreshes never bloat disk/IPC payloads into megabytes.
+func (s *Store) capDeletedArchiveLocked() bool {
+	if len(s.deleted) <= MaxDeletedArchiveItems {
+		return false
+	}
+	list := make([]DeletedLocation, 0, len(s.deleted))
+	for _, d := range s.deleted {
+		list = append(list, d)
+	}
+	slices.SortFunc(list, func(a, b DeletedLocation) int {
+		if a.DeletedAt.After(b.DeletedAt) {
+			return -1
+		}
+		if a.DeletedAt.Before(b.DeletedAt) {
+			return 1
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	kept := make(map[string]DeletedLocation, MaxDeletedArchiveItems)
+	for _, d := range list[:MaxDeletedArchiveItems] {
+		kept[d.ID] = d
+	}
+	s.deleted = kept
+	return true
 }
 
 // ListDeleted returns all restorable locations deleted within the past 7 days and purges expired entries from disk.
@@ -468,9 +500,10 @@ func (s *Store) loadAllLocked() {
 		}
 		s.deleted = del
 		pruned := s.pruneExpiredDeletedLocked(s.nowFn())
+		capped := s.capDeletedArchiveLocked()
 		// Immediately migrate legacy plaintext deleted_cache.json to encrypted DPAPI/AES-GCM on startup,
-		// and persist expired secret pruning immediately so old secrets never linger on disk.
-		if !secretstore.IsProtected(raw) || pruned {
+		// and persist expired/oversized pruning immediately so old secrets never linger on disk.
+		if !secretstore.IsProtected(raw) || pruned || capped {
 			_ = s.saveDeletedLocked()
 		}
 	} else if err != nil && !os.IsNotExist(err) {
@@ -552,7 +585,8 @@ func (s *Store) saveDeletedLocked() error {
 	if s.dir == "" {
 		return nil
 	}
-	b, err := json.MarshalIndent(s.deleted, "", "  ")
+	// Compact JSON cuts archive encryption and disk write overhead significantly.
+	b, err := json.Marshal(s.deleted)
 	if err != nil {
 		return err
 	}
