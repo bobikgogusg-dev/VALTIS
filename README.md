@@ -7,6 +7,18 @@ Open-source cross-platform desktop VPN client (**Windows 10/11, Linux incl. Astr
 
 > **Platform scope:** Windows 10/11 (`x64`, `ARM64`, `x86` 32-bit via `.msi` in-place upgrade + portable `.zip`), Linux (`x64`, `ARM64` via `.deb` for Ubuntu/Debian/Mint/Astra Linux/ChromeOS Crostini, `.rpm` for Fedora/RHEL/RED OS/ALT Linux/openSUSE, `.AppImage`, `.tar.gz`), macOS 12+ (`Apple Silicon`, `Intel`, `Universal` via `.dmg`, `.pkg`), plus headless `valtis-cli` (13 targets: `linux-x64/arm64/386/armv7/riscv64`, `freebsd-x64/arm64`, `openbsd-x64`, `macos`, `windows`). **iOS, Windows 7/8.1, ReactOS, Haiku, NetBSD, and Solaris/illumos are explicitly unsupported.**
 
+## Why VALTIS Is Better Than Other Proxy Clients
+
+- **Where VALTIS wins overall:** 100% open source (**GPLv3**, **0 telemetry**), embeds **both `sing-box 1.14` and `Xray-core`** with automatic core selection (no manual switching), runs **11 honest client ping modes** in one place (default Clash #2, VALTIS Smart 2.0, Happ, Karing, v2rayN, Hiddify, Incy, strict Custom URL), and ships the 5-gear wave-adaptive **`VALTIS-Aegis`** protocol with live anti-DPI autopilot.
+- **Why it is top for everyday users:**
+  - **Paste key and go:** clean **Minimalist** mode by default (1-click **Paste & Connect**, portal Ping switcher right on the home screen, 14 core Settings tabs + `More (4)`) and 1-click **Pro** mode (3D/2D animated route map, traffic counters, Exit IP tester, 58 wallpapers OFF by default, 5 CC0 sound packs).
+  - **Zero-leak protection:** atomic fail-closed **WFP Kill Switch** (Windows), IPv6/WebRTC/STUN/tracker blocking, DPAPI encrypted storage, and 1-click **Maximum Anonymity** mode (grays out RU exits, bridges, whitelists/LTE, direct proxies, and auto-balancers; restores previous settings on return).
+  - **Flexible & safe networking:** system **TUN** without UAC prompts (via `ValtisNext` service) OR 1-click **Ordinary Proxy without TUN** (no admin rights), clean non-blocking disconnect that never breaks another VPN client's proxy, strict multi-key isolation (auto mode never wastes LTE quota), and in-place `.msi` upgrades that preserve all keys.
+- **Why it is top for VPN owners & key admins:**
+  - **Anti-leak key protection:** `hide-server-ip: 1` inside the core (UI, logs, probes, notifications, backups), independent `lock-export: 1` (blocks URI, QR, JSON, pool, backup, archive restore), mandatory `x-hwid`, and pure `Valtis/1.5.1` default User-Agent.
+  - **Per-subscription locks & direct user channel:** granular section locks (`lock-routing`, `lock-dns`, `lock-tunnel`, `lock-tspu`, `lock-ping`, `lock-split`, `lock-customization`, `lock-speedtest`, `lock-autoswitch`, `allowed-protocols`), **Announcements Bell (`valtis-updates`, optional `mandatory`)**, tariff badges (`valtis-plan`), up to 3 quota bars (including LTE), Ed25519 Whitelabel, custom CF Worker ping, and 1-link **Smart User-Agent Router** for all major clients.
+- **Read full breakdown & honest limits:** [О VALTIS для пользователей и админов (RU)](docs/guide/ABOUT_VALTIS.ru.md) | [Full Comparison Matrix & FAQ (EN)](docs/ai/WHY_VALTIS_VS_OTHER_CLIENTS.md)
+
 ## Smart Auto-Install (Auto-Detects OS, Distro & Arch + SHA-256 Verify)
 
 - **Windows 10/11 (PowerShell, x64 / ARM64 / x86):**

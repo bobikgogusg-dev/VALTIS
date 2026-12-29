@@ -7,6 +7,13 @@
 
 > **支持平台：** Windows 10/11 (`x64`、`ARM64`、`x86` 32 位，原生 `.msi` 覆盖升级并保留所有密钥与设置 + 便携 `.zip`)、Linux (`x64`、`ARM64`: `.deb` 适用于 Ubuntu/Debian/Mint/Astra Linux/ChromeOS Crostini，`.rpm` 适用于 Fedora/RHEL/RED OS/ALT Linux/openSUSE，`.AppImage`、`.tar.gz`)、macOS 12+ (`Apple Silicon`、`Intel`、`Universal`: `.dmg`、`.pkg`)，以及无头 `valtis-cli`（13 个架构目标：`linux-x64/arm64/386/armv7/riscv64`、`freebsd-x64/arm64`、`openbsd-x64`、`macos`、`windows`）。**不支持 iOS、Windows 7/8.1、ReactOS、Haiku、NetBSD 和 Solaris/illumos。**
 
+## 为什么 VALTIS 优于其他代理客户端（速览）
+
+- **综合优势：** 100% 开源（**GPLv3**，**零遥测**），同窗口内置 **`sing-box 1.14` + `Xray-core` 双核心**自动调度，内置 **11 种主流客户端测速模式**（Clash #2、VALTIS Smart 2.0、Happ、Karing、v2rayN、Hiddify、Incy、自定义 URL），以及单端口 `:443` 五档自适应抗封锁协议 **`VALTIS-Aegis`**。
+- **普通用户的首选理由：** 开箱即用的极简模式（一键「粘贴并连接」、主界面弹出测速选择、14+4 核心设置）与一键切换专业模式（3D/2D 动画地图、流量统计、58 套壁纸）；Windows 原子级 **WFP Kill Switch** + 一键**极限匿名模式**；支持免 UAC 系统 **TUN** 或免管理员**普通代理**；断开不卡顿且不覆盖其他 VPN 代理；严格多订阅隔离且自动模式绝不消耗 **LTE** 流量。
+- **VPN 服务商与密钥管理员的首选理由：** 核心级 `hide-server-ip: 1` 与全链路 `lock-export: 1` 防泄露、强制 `x-hwid`、按订阅独立权限锁（`lock-routing/dns/tunnel/tspu/ping/split/customization/speedtest/autoswitch`、`allowed-protocols`）、内置公告铃铛（`valtis-updates` / `mandatory`）、套餐标签与多流量条、Ed25519 白标及单链接 **Smart User-Agent Router**。
+- **详细对比与完整说明：** [Why VALTIS vs Other Clients (EN)](docs/ai/WHY_VALTIS_VS_OTHER_CLIENTS.md) | [О VALTIS для пользователей и админов (RU)](docs/guide/ABOUT_VALTIS.ru.md)
+
 ## 智能一键安装（自动识别系统、发行版和 CPU 架构 + SHA-256 校验）
 
 - **Windows 10/11 (PowerShell, x64 / ARM64 / x86):**
